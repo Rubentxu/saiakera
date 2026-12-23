@@ -1005,6 +1005,98 @@ Published assets: **none**. No GitHub Release exists for this
 candidate; the GitHub auto-generated source ZIP/tarball is not
 the product artifact and must never be presented as one.
 
+## Managed FFmpeg provider (SAI-215)
+
+A clean install has no system `ffmpeg`/`ffprobe`. The
+managed provider closes that gap privately — no
+administrator rights, no shell, no `sudo`, no global `PATH`
+change and no write to external provider locations:
+
+```text
+saiakera tools install --for guide.mp4 --catalog CATALOG.json \
+  [--from SOURCE] [--cache DIR] [--project DIR] \
+  [--maintenance-grant] [--plan] [--json]
+saiakera tools sync --locked --offline [--for guide.mp4] \
+  [--project DIR] [--cache DIR]
+```
+
+`tools install` is the only maintenance surface and
+requires the explicit `--maintenance-grant` flag (the
+library requires a `jobs::MaintenanceGrant::owner`; a
+read-only grant is refused with `permiso_denegado`).
+`doctor`, recipes, MCP and guest surfaces hold no such
+grant and can never trigger an install silently. Before
+activation the plan shows origin, version, license,
+platform, expanded size, bundle/metadata digests, expiry,
+affected operations (`guide.mp4` encode) and recovery;
+`--plan` shows it and writes nothing.
+
+**Trust root.** The operator names a catalog JSON
+(`saiakera.managed-catalog.v1`) with `--catalog`; this
+build pins no bundle itself, so no catalog means no
+install. A catalog entry pins, per target: `id`, approved
+`origin`, `version`, `license`, `platform`, `expires_on`,
+optional `revoked`, `metadata_digest` (Blake3 of the
+bundle's `metadata.json` bytes) and `bundle_digest`
+(Blake3 of `metadata_digest`, version, platform, license
+and one `program:size:blake3` line per component). The
+bundle (`saiakera.managed-bundle.v1`) carries exactly the
+`ffmpeg`/`ffprobe` pair with sizes and Blake3 digests.
+Only the catalog origin is an approved source; only the
+trusted license list (`GPL-3.0-or-later`,
+`LGPL-2.1-or-later`, `LGPL-3.0-or-later`, `BSD-3-Clause`),
+the host platform (`x86_64-unknown-linux-*`) and
+unexpired, unrevoked metadata may install. A catalog or
+bundle inside the project directory, and data-only
+project requirements carrying directives (SAI-214), are
+rejected: projects never supply trust or code.
+
+**Sources in this increment.** Local import (bundle
+directory or uncompressed `.tar`), `file://`, and a
+loopback `http://127.0.0.1|localhost` fixture (the
+controlled network source; exactly one bounded,
+`Content-Length`-delimited request, no redirects).
+Real `https:` downloading and compressed archives
+(`.tar.xz`/`.gz`) are **NOT_RUN** here — no TLS/compression
+backend is introduced — and non-loopback hosts are
+refused before connecting. Archives are extracted under
+strict bounds (entry allowlist `ffmpeg`, `ffprobe`,
+`metadata.json`, `LICENSE*`; no absolute/escaping names,
+links or special files; per-file, total-expansion and
+entry-count caps checked from headers before content is
+trusted), and every component digest is verified before
+any staged binary is launched.
+
+**Cache and recovery.** The per-user cache
+(`$SAIAKERA_TOOLS_CACHE`, else `$XDG_CACHE_HOME/saiakera/tools`,
+else `~/.cache/saiakera/tools`, or `--cache DIR`) holds
+`versions/<bundle_digest>/`, `active.json` and
+`install.lock`. Staging is a private (`0700`) temporary
+directory under a cache lock (concurrent installs are
+refused); the staged pair must pass the real profile
+probe (exact `libx264` listing, sibling `ffprobe`, and a
+synthetic encode/decode round trip) before commit.
+Commit order is version directory (atomic rename), active
+selection (atomic rename), then the portable SAI-214
+project lock (`origin: managed`, bundle digest as trusted
+artifact). A crash or failure before each rename keeps
+the previous working selection; re-running the same
+install completes the commit idempotently; no partial
+executable is ever reachable. A `managed` lock resolves
+its guide pair from the cache verbatim and
+`tools sync --locked --offline` validates it there with
+zero requests and zero changes; a missing cache fails
+explicitly (`managed_cache_missing`) instead of
+substituting another provider.
+
+**Bundle portability limit.** A bundle must be
+self-contained on the target host. The verification
+fixture copies this host's dynamically linked system
+binaries, which therefore still need their host shared
+libraries; a redistributable bundle must ship static or
+relocatable binaries (and its license texts) and be
+re-verified on a host without the system media tools.
+
 ## Publish steps left (NOT_RUN — need explicit authorization)
 
 Publishing is the gated `publish` stage of

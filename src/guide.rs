@@ -8,7 +8,8 @@
 //! (`film::query`); never from decoded video, which only serves to compare pixels with tolerance.
 use crate::film::{Film, FrameRate, Placement};
 use crate::headless_encode::{
-    FFPROBE_PROGRAM, GUIDE_ENCODER, ResolvedProvider, VERIFIER_UNAVAILABLE, probe_provider_facts_at,
+    FFMPEG_PROGRAM, FFPROBE_PROGRAM, GUIDE_ENCODER, ResolvedProvider, VERIFIER_UNAVAILABLE,
+    probe_encoder_facts_at, probe_provider_facts_at, verify_synthetic_guide,
 };
 use crate::operation::{OperationContext, OperationError};
 use crate::planner::{Brief, Patch};
@@ -19,7 +20,7 @@ use crate::project::{
 use crate::render;
 use crate::scene::{H, View, W};
 use crate::sound;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -1204,10 +1205,26 @@ fn run_impl(
             (provider, receipt)
         }
         Err(e) => {
-            return Err(GuideError::new(
-                ENCODER_UNAVAILABLE,
-                format!("[{}] {}", e.code, e.message),
-            ));
+            // SAI-215: a `managed` lock whose pair is absent
+            // from PATH is restored from the private user
+            // cache and validated verbatim there (same lock
+            // resolution, cache directory as the only PATH
+            // entry). A missing cache fails with its own
+            // explicit code; an observed-only lock never
+            // falls back, and no other version is substituted.
+            match resolve_managed_cache(&project_dir, &target_name, None) {
+                Ok(Some(locked)) => {
+                    let receipt = receipt_for_locked(&locked, &target_name);
+                    (locked.provider, receipt)
+                }
+                Ok(None) => {
+                    return Err(GuideError::new(
+                        ENCODER_UNAVAILABLE,
+                        format!("[{}] {}", e.code, e.message),
+                    ));
+                }
+                Err(cache_error) => return Err(cache_error),
+            }
         }
     };
     // The sister track is written and validated before encoding: an out-of-range mark
@@ -1393,6 +1410,1651 @@ fn run_impl(
         sound: sound_path.as_ref().map(|path| path.display().to_string()),
         provider_resolution,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Managed FFmpeg provider install (SAI-215).
+//
+// A private, verified, recoverable installation of the
+// ffmpeg/ffprobe pair into a per-user cache: an operator
+// supplies a trusted catalog (the trust root, named
+// explicitly with `--catalog`) pinning one bundle by
+// origin, metadata digest and bundle digest; the bundle
+// (a local directory, a local `.tar`, a `file://` source or
+// a loopback `http://` fixture source in this increment)
+// is verified end to end — authenticated metadata, archive
+// entries, component digests — before any staged binary is
+// launched. Staging is private (0700) inside the cache,
+// the staged pair must pass the real SAI-211 profile probe
+// (exact `libx264` listing plus a synthetic encode/decode),
+// and commit order is version directory (atomic rename),
+// active selection (atomic rename), then the portable
+// project lock through the SAI-214 adoption, so a crash at
+// any point leaves either the previous working selection
+// or a complete-but-inactive version that a re-run of the
+// same install activates — never a partial executable or
+// two competing selections. No shell, sudo, global PATH
+// change or write to external providers happens anywhere:
+// the cache is the only write, beside the project lock.
+// ---------------------------------------------------------------------------
+
+/// Schema of the managed-tools catalog document.
+pub const MANAGED_CATALOG_SCHEMA: &str = "saiakera.managed-catalog.v1";
+/// Schema of a managed bundle's metadata document.
+pub const MANAGED_BUNDLE_SCHEMA: &str = "saiakera.managed-bundle.v1";
+/// Schema of the active-selection file inside the cache.
+pub const MANAGED_ACTIVE_SCHEMA: &str = "saiakera.managed-active.v1";
+/// Schema of the `tools install` report.
+pub const MANAGED_INSTALL_SCHEMA: &str = "saiakera.tools-install.v1";
+/// Environment variable naming the managed tools cache root.
+pub const MANAGED_CACHE_ENV: &str = "SAIAKERA_TOOLS_CACHE";
+/// Stable code: the source is not the catalog-approved origin.
+pub const MANAGED_SOURCE_NOT_APPROVED: &str = "managed_source_not_approved";
+/// Stable code: the catalog document is invalid.
+pub const MANAGED_CATALOG_INVALID: &str = "managed_catalog_invalid";
+/// Stable code: the bundle metadata is invalid.
+pub const MANAGED_METADATA_INVALID: &str = "managed_metadata_invalid";
+/// Stable code: the bundle metadata (or catalog entry) expired.
+pub const MANAGED_METADATA_EXPIRED: &str = "managed_metadata_expired";
+/// Stable code: the bundle metadata (or catalog entry) was revoked.
+pub const MANAGED_METADATA_REVOKED: &str = "managed_metadata_revoked";
+/// Stable code: the bundle platform is not this host's.
+pub const MANAGED_PLATFORM_MISMATCH: &str = "managed_platform_mismatch";
+/// Stable code: the bundle license is outside the trusted policy.
+pub const MANAGED_LICENSE_UNSUPPORTED: &str = "unsupported_license";
+/// Stable code: a digest (metadata, bundle or component) differs.
+pub const MANAGED_DIGEST_MISMATCH: &str = "managed_digest_mismatch";
+/// Stable code: an archive entry escapes, links or is unexpected.
+pub const MANAGED_ARCHIVE_UNSAFE: &str = "managed_archive_unsafe";
+/// Stable code: expansion exceeds the declared bound.
+pub const MANAGED_EXPANSION_EXCEEDED: &str = "managed_expansion_exceeded";
+/// Stable code: the project tried to supply catalog/bundle/hooks.
+pub const MANAGED_PROJECT_HOOK_REJECTED: &str = "managed_project_hook_rejected";
+/// Stable code: the managed cache does not hold the locked bundle.
+pub const MANAGED_CACHE_MISSING: &str = "managed_cache_missing";
+/// Stable code: another install holds the cache lock.
+pub const MANAGED_INSTALL_IN_PROGRESS: &str = "managed_install_in_progress";
+/// Stable code: the declared space budget cannot hold the bundle.
+pub const MANAGED_INSUFFICIENT_SPACE: &str = "managed_insufficient_space";
+/// Stable code: the staged pair failed the real profile probe.
+pub const MANAGED_PROBE_FAILED: &str = "managed_probe_failed";
+/// Stable code: a simulated crash aborted the install at a seam.
+pub const MANAGED_INJECTED_CRASH: &str = "managed_injected_crash";
+/// Byte cap of a catalog document read from disk.
+pub const MANAGED_CATALOG_MAX_BYTES: u64 = 1024 * 1024;
+/// Byte cap of a bundle metadata document.
+pub const MANAGED_METADATA_MAX_BYTES: u64 = 256 * 1024;
+/// Byte cap of one bundle component file.
+pub const MANAGED_FILE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Byte cap of a fetched/stored archive.
+pub const MANAGED_ARCHIVE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// Byte cap of the total expanded bundle (all entries).
+pub const MANAGED_EXPANDED_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// Entry-count cap of a bundle archive.
+pub const MANAGED_ENTRIES_MAX: usize = 64;
+/// Licenses the trusted catalog policy admits for a managed
+/// bundle; anything else is rejected before staging.
+pub const MANAGED_ALLOWED_LICENSES: &[&str] = &[
+    "GPL-3.0-or-later",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-or-later",
+    "BSD-3-Clause",
+];
+
+fn managed_valid_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+fn managed_read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, GuideError> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| GuideError::new(IO_ERROR, format!("cannot read {}: {e}", path.display())))?;
+    let mut raw = Vec::new();
+    Read::take(&mut file, max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| GuideError::new(IO_ERROR, format!("cannot read {}: {e}", path.display())))?;
+    if raw.len() as u64 > max_bytes {
+        return Err(GuideError::new(
+            INPUT_TOO_LARGE,
+            format!(
+                "{} exceeds the {max_bytes} byte managed-provider bound; it was not fully read",
+                path.display()
+            ),
+        ));
+    }
+    Ok(raw)
+}
+
+/// One component identity inside bundle metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedComponent {
+    /// Program name (`ffmpeg` or `ffprobe`).
+    pub program: String,
+    /// Component size in bytes.
+    pub size_bytes: u64,
+    /// Blake3 of the component bytes (64 lowercase hex).
+    pub blake3_hex: String,
+}
+
+/// The bundle metadata document (`metadata.json` inside the
+/// bundle): identity, policy fields and component digests.
+/// It authenticates only against the metadata digest a
+/// trusted catalog entry pins for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedBundleMetadata {
+    /// Metadata schema identifier.
+    pub schema: String,
+    /// Bundle version (for example `9.0.2`).
+    pub version: String,
+    /// License identifier from the trusted policy list.
+    pub license: String,
+    /// Platform identity (`x86_64-unknown-linux-gnu` shape).
+    pub platform: String,
+    /// Expiry date (`YYYY-MM-DD`, inclusive).
+    pub expires_on: String,
+    /// Revocation flag; revoked bundles are always refused.
+    pub revoked: bool,
+    /// Approved origin this bundle was published for.
+    pub origin: String,
+    /// Paired components: exactly `ffmpeg` and `ffprobe`.
+    pub components: Vec<ManagedComponent>,
+}
+
+/// The canonical bundle digest: Blake3 over the metadata
+/// digest, version, platform and license, then one
+/// `program:size:blake3` line per component in metadata
+/// order. A catalog entry pins this digest, so any change
+/// to metadata or components changes the bundle identity.
+pub fn managed_bundle_digest(metadata_digest: &str, metadata: &ManagedBundleMetadata) -> String {
+    let mut canonical = format!(
+        "{metadata_digest}\n{}\n{}\n{}\n",
+        metadata.version, metadata.platform, metadata.license
+    );
+    for component in &metadata.components {
+        canonical.push_str(&format!(
+            "{}:{}:{}\n",
+            component.program, component.size_bytes, component.blake3_hex
+        ));
+    }
+    blake3::hash(canonical.as_bytes()).to_hex().to_string()
+}
+
+/// One trusted catalog entry: the operator-supplied trust
+/// root pins origin, metadata digest and bundle digest for
+/// one target. Project files can never supply a catalog.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedCatalogEntry {
+    id: String,
+    target: String,
+    origin: String,
+    version: String,
+    license: String,
+    platform: String,
+    metadata_digest: String,
+    bundle_digest: String,
+    expires_on: String,
+    #[serde(default)]
+    revoked: bool,
+}
+
+/// The managed-tools catalog document.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedCatalog {
+    schema: String,
+    entries: Vec<ManagedCatalogEntry>,
+}
+
+/// The verified install plan, shown before activation:
+/// origin, version, license, size, bundle identity,
+/// affected operations and the recovery path.
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedInstallPlan {
+    /// Locked target (`guide.mp4`).
+    pub target: String,
+    /// Approved origin the bundle was fetched/imported from.
+    pub origin: String,
+    /// Bundle version.
+    pub version: String,
+    /// Bundle license.
+    pub license: String,
+    /// Bundle platform.
+    pub platform: String,
+    /// Total expanded bundle size in bytes (components + metadata).
+    pub size_bytes: u64,
+    /// Blake3 of the authenticated metadata bytes.
+    pub metadata_digest: String,
+    /// Canonical bundle digest (see [`managed_bundle_digest`]).
+    pub bundle_digest: String,
+    /// Bundle expiry date.
+    pub expires_on: String,
+    /// Operations this provider will serve once active.
+    pub affected_operations: Vec<&'static str>,
+    /// How a failed or interrupted install recovers.
+    pub recovery: String,
+    /// Network/file requests the verification itself made.
+    pub requests_made: u32,
+}
+
+/// Work counters of one managed verification/install.
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedInstallCounters {
+    /// Archive entries inspected and admitted.
+    pub entries_verified: usize,
+    /// Bytes hashed while verifying components.
+    pub bytes_verified: u64,
+    /// Requests made to the approved source (0 for local).
+    pub requests_made: u32,
+}
+
+/// Simulated crash seams for install tests (SAI-215 AC3):
+/// returning at a seam leaves exactly the files a real
+/// crash there would leave, so recovery can be exercised.
+/// The CLI never sets one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedCrashPoint {
+    /// Crash after staging is fully written (nothing committed).
+    AfterStage,
+    /// Crash after the version rename (active file untouched).
+    AfterVersionCommit,
+    /// Crash after the active-selection write (lock untouched).
+    AfterActiveWrite,
+}
+
+/// One managed install request. `today` is injected
+/// (`YYYY-MM-DD`) so expiry checks are deterministic;
+/// `space_budget_bytes` bounds the expanded bundle the
+/// cache may accept (the simulated low-space seam).
+#[derive(Clone, Debug)]
+pub struct ManagedInstallRequest {
+    /// Project directory that receives the SAI-214 lock.
+    pub project_dir: PathBuf,
+    /// Target to lock (`guide.mp4`).
+    pub target: String,
+    /// Approved source: local directory, local `.tar`,
+    /// `file://` URL or loopback `http://` URL. `None` asks
+    /// for the catalog's sole entry for the target.
+    pub source: Option<String>,
+    /// Trusted catalog file (explicit operator trust root).
+    pub catalog_path: PathBuf,
+    /// Managed cache root override; `None` resolves the
+    /// default per-user cache (see [`managed_cache_root`]).
+    pub cache_dir: Option<PathBuf>,
+    /// Maintenance grant covering the install.
+    pub grant: crate::jobs::MaintenanceGrant,
+    /// Reference date (`YYYY-MM-DD`) for expiry checks.
+    pub today: String,
+    /// Expanded-size budget in bytes; `None` is the cap.
+    pub space_budget_bytes: Option<u64>,
+    /// Simulated crash seam (tests only; CLI never sets it).
+    pub crash_after: Option<ManagedCrashPoint>,
+}
+
+/// Successful managed install report (path-free, like the
+/// SAI-214 reports): the plan plus the committed pair and
+/// lock identities and the observed counters.
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedInstallReport {
+    /// Report schema (`saiakera.tools-install.v1`).
+    pub schema: &'static str,
+    /// The plan shown before activation.
+    #[serde(flatten)]
+    pub plan: ManagedInstallPlan,
+    /// Pair digest of the adopted locked pair.
+    pub pair_digest: String,
+    /// Lock fingerprint of the committed project entry.
+    pub lock_digest: String,
+    /// Whether the cache active selection names this bundle.
+    pub active: bool,
+    /// Path-free locked components of the adopted pair.
+    pub components: Vec<LockedComponent>,
+    /// Observed work counters.
+    pub counters: ManagedInstallCounters,
+}
+
+/// The per-user managed tools cache root: the explicit
+/// override, else `$SAIAKERA_TOOLS_CACHE`, else
+/// `$XDG_CACHE_HOME/saiakera/tools`, else
+/// `$HOME/.cache/saiakera/tools`. Resolving the root
+/// writes nothing and never consults `PATH`.
+pub fn managed_cache_root(explicit: Option<&Path>) -> PathBuf {
+    if let Some(dir) = explicit {
+        return dir.to_path_buf();
+    }
+    if let Ok(value) = std::env::var(MANAGED_CACHE_ENV)
+        && !value.is_empty()
+    {
+        return PathBuf::from(value);
+    }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("saiakera").join("tools");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".cache")
+            .join("saiakera")
+            .join("tools");
+    }
+    PathBuf::from(".cache").join("saiakera").join("tools")
+}
+
+/// Directory of one committed bundle version inside the cache.
+pub fn managed_version_dir(cache_root: &Path, bundle_digest: &str) -> PathBuf {
+    cache_root.join("versions").join(bundle_digest)
+}
+
+/// The active-selection document inside the cache.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedActive {
+    schema: String,
+    bundle_digest: String,
+    version: String,
+    pair_digest: String,
+}
+
+fn managed_err(code: &'static str, message: String) -> GuideError {
+    GuideError::new(code, message)
+}
+
+fn managed_allowlisted_entry(name: &str) -> bool {
+    matches!(name, "ffmpeg" | "ffprobe" | "metadata.json") || name.starts_with("LICENSE")
+}
+
+/// Normalizes an origin for the approved-source comparison:
+/// URLs compare verbatim; local paths compare canonically
+/// when they exist (a missing local path simply never
+/// matches a catalog origin that exists, and vice versa).
+fn managed_normalize_origin(origin: &str) -> String {
+    if origin.contains("://") {
+        return origin.to_string();
+    }
+    match fs::canonicalize(origin) {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(_) => origin.to_string(),
+    }
+}
+
+/// True when this host is a Linux x86_64 target a managed
+/// bundle may serve (the SAI-215 platform scope).
+fn managed_host_supported() -> bool {
+    let platform = crate::project::current_platform();
+    platform.starts_with("x86_64-") && platform.contains("-linux-")
+}
+
+fn managed_check_expiry(expires_on: &str, today: &str, what: &str) -> Result<(), GuideError> {
+    if !crate::calendar::is_valid_date(expires_on) {
+        return Err(managed_err(
+            MANAGED_METADATA_INVALID,
+            format!("{what} expiry `{expires_on}` is not a YYYY-MM-DD date"),
+        ));
+    }
+    if expires_on < today {
+        return Err(managed_err(
+            MANAGED_METADATA_EXPIRED,
+            format!(
+                "{what} expired on {expires_on} (today is {today}); refusing to install expired metadata — obtain a renewed catalog entry"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Fetches one approved loopback HTTP source (the controlled
+/// network fixture of this increment). Only `127.0.0.1` and
+/// `localhost` authorities are approved; any other host or
+/// scheme is refused before connecting. No redirect is
+/// followed and the body is bounded by
+/// [`MANAGED_ARCHIVE_MAX_BYTES`].
+fn managed_fetch_http_loopback(url: &str) -> Result<Vec<u8>, GuideError> {
+    use std::io::{Read as _, Write as _};
+    use std::net::ToSocketAddrs as _;
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        managed_err(
+            MANAGED_SOURCE_NOT_APPROVED,
+            format!(
+                "source `{url}` uses an unsupported scheme; this increment approves only local imports and loopback http:// fixtures (real https sources are NOT_RUN)"
+            ),
+        )
+    })?;
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, tail)) => (authority, format!("/{tail}")),
+        None => (rest, "/".to_string()),
+    };
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port_text)) => {
+            let port: u16 = port_text.parse().map_err(|_| {
+                managed_err(
+                    MANAGED_SOURCE_NOT_APPROVED,
+                    format!("source `{url}` carries an invalid port"),
+                )
+            })?;
+            (host.to_string(), port)
+        }
+        None => (authority.to_string(), 80),
+    };
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err(managed_err(
+            MANAGED_SOURCE_NOT_APPROVED,
+            format!(
+                "source host `{host}` is not an approved loopback fixture origin; refusing to connect"
+            ),
+        ));
+    }
+    let mut addrs = (host.as_str(), port).to_socket_addrs().map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot resolve approved source `{url}`: {e}"),
+        )
+    })?;
+    let addr = addrs
+        .next()
+        .ok_or_else(|| managed_err(IO_ERROR, format!("cannot resolve approved source `{url}`")))?;
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(10))
+            .map_err(|e| managed_err(IO_ERROR, format!("cannot connect to `{url}`: {e}")))?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| managed_err(IO_ERROR, format!("cannot fetch `{url}`: {e}")))?;
+    // Read the header first (bounded), then exactly the body.
+    let mut raw: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if raw.len() > 64 * 1024 {
+            return Err(managed_err(
+                MANAGED_ARCHIVE_UNSAFE,
+                "approved source sent an oversized HTTP header; refusing it".to_string(),
+            ));
+        }
+        let read = stream
+            .read(&mut chunk)
+            .map_err(|e| managed_err(IO_ERROR, format!("cannot fetch `{url}`: {e}")))?;
+        if read == 0 {
+            return Err(managed_err(
+                IO_ERROR,
+                format!("approved source `{url}` closed before sending a complete response"),
+            ));
+        }
+        raw.extend_from_slice(&chunk[..read]);
+    };
+    let header = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+    let mut lines = header.lines();
+    let status_line = lines.next().unwrap_or_default();
+    if !status_line.starts_with("HTTP/1.1 200") && !status_line.starts_with("HTTP/1.0 200") {
+        return Err(managed_err(
+            IO_ERROR,
+            format!(
+                "approved source `{url}` answered `{status_line}`; only a 200 bundle is accepted"
+            ),
+        ));
+    }
+    let mut content_length: Option<u64> = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
+                return Err(managed_err(
+                    MANAGED_SOURCE_NOT_APPROVED,
+                    "approved source used chunked transfer encoding, which this increment does not accept; serve the bundle with a Content-Length".to_string(),
+                ));
+            }
+            if name == "content-length" {
+                content_length = value.parse().ok();
+            }
+        }
+    }
+    if let Some(length) = content_length
+        && length > MANAGED_ARCHIVE_MAX_BYTES
+    {
+        return Err(managed_err(
+            MANAGED_EXPANSION_EXCEEDED,
+            format!(
+                "approved source declares {length} bytes, above the {MANAGED_ARCHIVE_MAX_BYTES} byte archive bound; refusing to read it"
+            ),
+        ));
+    }
+    let mut body = raw[header_end..].to_vec();
+    let limit = content_length.unwrap_or(MANAGED_ARCHIVE_MAX_BYTES);
+    while (body.len() as u64) < limit {
+        let want = ((limit - body.len() as u64).min(chunk.len() as u64)) as usize;
+        let read = stream
+            .read(&mut chunk[..want])
+            .map_err(|e| managed_err(IO_ERROR, format!("cannot fetch `{url}`: {e}")))?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    if let Some(length) = content_length
+        && body.len() as u64 != length
+    {
+        return Err(managed_err(
+            IO_ERROR,
+            format!(
+                "approved source sent {} of {length} declared bytes; a truncated bundle is refused",
+                body.len()
+            ),
+        ));
+    }
+    if body.len() as u64 > MANAGED_ARCHIVE_MAX_BYTES {
+        return Err(managed_err(
+            MANAGED_EXPANSION_EXCEEDED,
+            format!(
+                "approved source sent {} bytes, above the {MANAGED_ARCHIVE_MAX_BYTES} byte archive bound",
+                body.len()
+            ),
+        ));
+    }
+    Ok(body)
+}
+
+fn managed_tar_octal(field: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(field)
+        .ok()?
+        .trim_matches(|c| c == '\0' || c == ' ');
+    if text.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(text, 8).ok()
+}
+
+/// Parses an uncompressed tar archive into named regular
+/// files. Every header is validated before its content is
+/// trusted: checksum, no absolute or escaping names, no
+/// links or special entries (only regular files and
+/// directories plus the allowlisted names), declared sizes
+/// counted against the expansion bound before extraction.
+fn managed_parse_tar(
+    bytes: &[u8],
+) -> Result<std::collections::BTreeMap<String, Vec<u8>>, GuideError> {
+    use std::collections::BTreeMap;
+    let unsafe_err = |detail: String| managed_err(MANAGED_ARCHIVE_UNSAFE, detail);
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut offset = 0usize;
+    let mut entries = 0usize;
+    let mut total: u64 = 0;
+    loop {
+        if offset + 512 > bytes.len() {
+            if bytes[offset..].iter().all(|b| *b == 0) {
+                break;
+            }
+            return Err(unsafe_err(
+                "tar archive ends mid-header; a truncated bundle is refused".to_string(),
+            ));
+        }
+        let block = &bytes[offset..offset + 512];
+        if block.iter().all(|b| *b == 0) {
+            break;
+        }
+        entries += 1;
+        if entries > MANAGED_ENTRIES_MAX {
+            return Err(managed_err(
+                MANAGED_EXPANSION_EXCEEDED,
+                format!(
+                    "tar archive exceeds the {MANAGED_ENTRIES_MAX} entry bound; refusing unbounded expansion"
+                ),
+            ));
+        }
+        // Header checksum: sum with the checksum field blanked.
+        let stored = managed_tar_octal(&block[148..156])
+            .ok_or_else(|| unsafe_err("tar header checksum field is not octal".to_string()))?;
+        let computed: u64 = block
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                if (148..156).contains(&i) {
+                    32
+                } else {
+                    u64::from(*b)
+                }
+            })
+            .sum();
+        if stored != computed {
+            return Err(unsafe_err(format!(
+                "tar header checksum mismatch (stored {stored}, computed {computed}); tampered archives are refused"
+            )));
+        }
+        let name_bytes = &block[0..100];
+        let name_end = name_bytes.iter().position(|b| *b == 0).unwrap_or(100);
+        let mut name = String::from_utf8_lossy(&name_bytes[..name_end]).into_owned();
+        let magic = &block[257..263];
+        if magic == b"ustar\0" || magic == b"ustar " {
+            let prefix = &block[345..500];
+            let prefix_end = prefix.iter().position(|b| *b == 0).unwrap_or(prefix.len());
+            let prefix = String::from_utf8_lossy(&prefix[..prefix_end]).into_owned();
+            if !prefix.is_empty() {
+                if name.is_empty() {
+                    name = prefix;
+                } else {
+                    name = format!("{prefix}/{name}");
+                }
+            }
+        }
+        if name.is_empty() {
+            return Err(unsafe_err("tar entry with an empty name".to_string()));
+        }
+        if name.starts_with('/') || name.split('/').any(|part| part == "..") {
+            return Err(unsafe_err(format!(
+                "tar entry `{name}` escapes the bundle root; refusing it"
+            )));
+        }
+        let typeflag = block[156];
+        let size = managed_tar_octal(&block[124..136])
+            .ok_or_else(|| unsafe_err(format!("tar entry `{name}` size field is not octal")))?;
+        if size > MANAGED_FILE_MAX_BYTES {
+            return Err(managed_err(
+                MANAGED_EXPANSION_EXCEEDED,
+                format!(
+                    "tar entry `{name}` declares {size} bytes, above the {MANAGED_FILE_MAX_BYTES} byte per-file bound"
+                ),
+            ));
+        }
+        total = total.saturating_add(size);
+        if total > MANAGED_EXPANDED_MAX_BYTES {
+            return Err(managed_err(
+                MANAGED_EXPANSION_EXCEEDED,
+                format!(
+                    "tar archive expands beyond the {MANAGED_EXPANDED_MAX_BYTES} byte bound at entry `{name}`; refusing unbounded expansion"
+                ),
+            ));
+        }
+        let padded = size.div_ceil(512).saturating_mul(512) as usize;
+        let data_start = offset + 512;
+        if data_start + padded > bytes.len() {
+            return Err(unsafe_err(format!(
+                "tar entry `{name}` declares {size} bytes but the archive ends early"
+            )));
+        }
+        match typeflag {
+            b'0' | 0 => {
+                let key = name.trim_end_matches('/').to_string();
+                if !managed_allowlisted_entry(&key) {
+                    return Err(unsafe_err(format!(
+                        "tar entry `{key}` is not an allowlisted bundle file (ffmpeg, ffprobe, metadata.json, LICENSE*)"
+                    )));
+                }
+                if files.contains_key(&key) {
+                    return Err(unsafe_err(format!("duplicate tar entry `{key}`")));
+                }
+                files.insert(key, bytes[data_start..data_start + size as usize].to_vec());
+            }
+            b'5' => {
+                // Directory entries carry no content; only
+                // flat bundle files are expected, so a
+                // directory is admitted only as a no-op.
+            }
+            other => {
+                return Err(unsafe_err(format!(
+                    "tar entry `{name}` has unsafe typeflag `{}` (links and special files are refused)",
+                    other as char
+                )));
+            }
+        }
+        offset = data_start + padded;
+    }
+    Ok(files)
+}
+
+/// Reads a local directory bundle: flat regular files only
+/// (no symlinks, no subdirectories), every entry
+/// allowlisted, sizes bounded before any byte is read.
+fn managed_read_dir_bundle(
+    dir: &Path,
+) -> Result<std::collections::BTreeMap<String, Vec<u8>>, GuideError> {
+    use std::collections::BTreeMap;
+    let unsafe_err = |detail: String| managed_err(MANAGED_ARCHIVE_UNSAFE, detail);
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut total: u64 = 0;
+    let mut seen = 0usize;
+    let entries = fs::read_dir(dir).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot read bundle directory {}: {e}", dir.display()),
+        )
+    })?;
+    let mut paths: Vec<(String, PathBuf, u64)> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            managed_err(
+                IO_ERROR,
+                format!("cannot list bundle directory {}: {e}", dir.display()),
+            )
+        })?;
+        seen += 1;
+        if seen > MANAGED_ENTRIES_MAX {
+            return Err(managed_err(
+                MANAGED_EXPANSION_EXCEEDED,
+                format!("bundle directory exceeds the {MANAGED_ENTRIES_MAX} entry bound"),
+            ));
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let meta = entry.metadata().map_err(|e| {
+            managed_err(IO_ERROR, format!("cannot stat bundle entry `{name}`: {e}"))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(unsafe_err(format!(
+                "bundle entry `{name}` is a symbolic link; refusing unsafe links"
+            )));
+        }
+        if !meta.is_file() {
+            return Err(unsafe_err(format!(
+                "bundle entry `{name}` is not a regular file; subdirectories and special files are refused"
+            )));
+        }
+        if !managed_allowlisted_entry(&name) {
+            return Err(unsafe_err(format!(
+                "bundle entry `{name}` is not an allowlisted bundle file (ffmpeg, ffprobe, metadata.json, LICENSE*)"
+            )));
+        }
+        if meta.len() > MANAGED_FILE_MAX_BYTES {
+            return Err(managed_err(
+                MANAGED_EXPANSION_EXCEEDED,
+                format!(
+                    "bundle entry `{name}` is {} bytes, above the {MANAGED_FILE_MAX_BYTES} byte per-file bound",
+                    meta.len()
+                ),
+            ));
+        }
+        total = total.saturating_add(meta.len());
+        if total > MANAGED_EXPANDED_MAX_BYTES {
+            return Err(managed_err(
+                MANAGED_EXPANSION_EXCEEDED,
+                format!(
+                    "bundle expands beyond the {MANAGED_EXPANDED_MAX_BYTES} byte bound at entry `{name}`"
+                ),
+            ));
+        }
+        paths.push((name, entry.path(), meta.len()));
+    }
+    for (name, path, len) in paths {
+        let cap = if name == "metadata.json" {
+            MANAGED_METADATA_MAX_BYTES
+        } else {
+            MANAGED_FILE_MAX_BYTES
+        };
+        let bytes = managed_read_bounded(&path, cap.max(len))?;
+        if bytes.len() as u64 != len {
+            return Err(unsafe_err(format!(
+                "bundle entry `{name}` changed size while being read"
+            )));
+        }
+        files.insert(name, bytes);
+    }
+    Ok(files)
+}
+
+/// A bundle verified end to end but not yet activated:
+/// plan, payload files and counters, ready to stage.
+struct ManagedVerified {
+    plan: ManagedInstallPlan,
+    metadata: ManagedBundleMetadata,
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+    counters: ManagedInstallCounters,
+}
+
+/// Runs every read-only verification of a managed install
+/// (grant, catalog, approval, metadata authentication,
+/// archive safety, component digests, space budget) and
+/// returns the plan. Shared by `--plan` and activation, so
+/// the plan shown before activation is exactly what stages.
+fn managed_verify_bundle(request: &ManagedInstallRequest) -> Result<ManagedVerified, GuideError> {
+    use std::collections::BTreeMap;
+    request
+        .grant
+        .require_maintenance()
+        .map_err(|e| GuideError::new(e.code, e.message))?;
+    if request.target != crate::project::GUIDE_TARGET {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!(
+                "tools install only supports --for {} in this increment; got `{}`",
+                crate::project::GUIDE_TARGET,
+                request.target
+            ),
+        ));
+    }
+    if !crate::calendar::is_valid_date(&request.today) {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!("today `{}` is not a YYYY-MM-DD date", request.today),
+        ));
+    }
+    let project_dir = &request.project_dir;
+    let project_canonical = fs::canonicalize(project_dir).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!(
+                "project directory {} is not usable: {e}",
+                project_dir.display()
+            ),
+        )
+    })?;
+    if !project_canonical.is_dir() {
+        return Err(managed_err(
+            IO_ERROR,
+            format!(
+                "project directory {} is not a directory",
+                project_dir.display()
+            ),
+        ));
+    }
+    // Project hooks: neither the catalog nor a local bundle
+    // source may live inside the project directory. Project
+    // files are data (SAI-214); they never supply the trust
+    // root or the code to install.
+    let catalog_canonical = fs::canonicalize(&request.catalog_path).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!(
+                "catalog {} is not readable: {e}",
+                request.catalog_path.display()
+            ),
+        )
+    })?;
+    if catalog_canonical.starts_with(&project_canonical) {
+        return Err(managed_err(
+            MANAGED_PROJECT_HOOK_REJECTED,
+            "the catalog lives inside the project directory; projects never supply their own trust root — move the catalog outside the project and name it with --catalog".to_string(),
+        ));
+    }
+    if let Some(source) = &request.source
+        && !source.contains("://")
+        && let Ok(source_canonical) = fs::canonicalize(source)
+        && source_canonical.starts_with(&project_canonical)
+    {
+        return Err(managed_err(
+            MANAGED_PROJECT_HOOK_REJECTED,
+            "the bundle source lives inside the project directory; projects never supply installable code — import the bundle from outside the project".to_string(),
+        ));
+    }
+    if !managed_host_supported() {
+        return Err(managed_err(
+            MANAGED_PLATFORM_MISMATCH,
+            format!(
+                "managed install supports Linux x86_64 hosts only; this host is `{}`",
+                crate::project::current_platform()
+            ),
+        ));
+    }
+    let catalog_bytes = managed_read_bounded(&request.catalog_path, MANAGED_CATALOG_MAX_BYTES)?;
+    let catalog: ManagedCatalog = serde_json::from_slice(&catalog_bytes).map_err(|e| {
+        managed_err(
+            MANAGED_CATALOG_INVALID,
+            format!("catalog does not parse as a managed catalog: {e}"),
+        )
+    })?;
+    if catalog.schema != MANAGED_CATALOG_SCHEMA {
+        return Err(managed_err(
+            MANAGED_CATALOG_INVALID,
+            format!(
+                "catalog schema is `{}`; expected `{MANAGED_CATALOG_SCHEMA}`",
+                catalog.schema
+            ),
+        ));
+    }
+    // Select the entry: by approved origin when a source was
+    // named, else the sole entry for the target.
+    let wanted = request.source.as_deref().map(managed_normalize_origin);
+    let mut matches: Vec<&ManagedCatalogEntry> = catalog
+        .entries
+        .iter()
+        .filter(|entry| entry.target == request.target)
+        .filter(|entry| {
+            wanted
+                .as_deref()
+                .is_none_or(|want| managed_normalize_origin(&entry.origin) == want)
+        })
+        .collect();
+    if matches.len() != 1 {
+        let detail = if request.source.is_some() {
+            format!(
+                "source `{}` is not an approved origin for `{}` in this catalog; refusing it (approved sources are exactly the catalog origins)",
+                request.source.as_deref().unwrap_or_default(),
+                request.target
+            )
+        } else {
+            format!(
+                "catalog holds {} entries for `{}`; name one approved source with --from",
+                matches.len(),
+                request.target
+            )
+        };
+        return Err(managed_err(MANAGED_SOURCE_NOT_APPROVED, detail));
+    }
+    let entry = matches.pop().expect("exactly one match");
+    if entry.revoked {
+        return Err(managed_err(
+            MANAGED_METADATA_REVOKED,
+            format!(
+                "catalog entry `{}` is revoked; refusing its bundle {}",
+                entry.id, entry.version
+            ),
+        ));
+    }
+    managed_check_expiry(&entry.expires_on, &request.today, "catalog entry")?;
+    if !managed_valid_hex(&entry.metadata_digest) || !managed_valid_hex(&entry.bundle_digest) {
+        return Err(managed_err(
+            MANAGED_CATALOG_INVALID,
+            format!(
+                "catalog entry `{}` pins a malformed digest (64 lowercase hex required)",
+                entry.id
+            ),
+        ));
+    }
+    if entry.platform != crate::project::current_platform() {
+        return Err(managed_err(
+            MANAGED_PLATFORM_MISMATCH,
+            format!(
+                "catalog entry `{}` targets platform `{}` but this host is `{}`; refusing a wrong-platform bundle",
+                entry.id,
+                entry.platform,
+                crate::project::current_platform()
+            ),
+        ));
+    }
+    if !MANAGED_ALLOWED_LICENSES.contains(&entry.license.as_str()) {
+        return Err(managed_err(
+            MANAGED_LICENSE_UNSUPPORTED,
+            format!(
+                "catalog entry `{}` license `{}` is outside the trusted policy {:?}; refusing it",
+                entry.id, entry.license, MANAGED_ALLOWED_LICENSES
+            ),
+        ));
+    }
+    let source = request
+        .source
+        .clone()
+        .unwrap_or_else(|| entry.origin.clone());
+    if managed_normalize_origin(&source) != managed_normalize_origin(&entry.origin) {
+        return Err(managed_err(
+            MANAGED_SOURCE_NOT_APPROVED,
+            format!(
+                "source `{source}` does not match the approved origin `{}` for catalog entry `{}`",
+                entry.origin, entry.id
+            ),
+        ));
+    }
+    // Load the bundle payload (still nothing launched).
+    let mut requests_made: u32 = 0;
+    let files: BTreeMap<String, Vec<u8>> = if let Some(url) = source.strip_prefix("http://") {
+        let _ = url;
+        requests_made += 1;
+        let tar = managed_fetch_http_loopback(&source)?;
+        managed_parse_tar(&tar)?
+    } else if let Some(path_text) = source.strip_prefix("file://") {
+        let path = PathBuf::from(path_text);
+        managed_load_local_bundle(&path)?
+    } else if source.starts_with("https://") {
+        return Err(managed_err(
+            MANAGED_SOURCE_NOT_APPROVED,
+            format!(
+                "source `{source}` uses https, which this increment does not implement (NOT_RUN for real network sources); use an approved local import or the loopback http fixture"
+            ),
+        ));
+    } else {
+        managed_load_local_bundle(Path::new(&source))?
+    };
+    let metadata_bytes = files.get("metadata.json").cloned().ok_or_else(|| {
+        managed_err(
+            MANAGED_METADATA_INVALID,
+            "bundle holds no metadata.json; refusing an unidentified bundle".to_string(),
+        )
+    })?;
+    if metadata_bytes.len() as u64 > MANAGED_METADATA_MAX_BYTES {
+        return Err(managed_err(
+            MANAGED_METADATA_INVALID,
+            "bundle metadata exceeds the managed metadata bound".to_string(),
+        ));
+    }
+    let metadata_digest = blake3::hash(&metadata_bytes).to_hex().to_string();
+    if metadata_digest != entry.metadata_digest {
+        return Err(managed_err(
+            MANAGED_DIGEST_MISMATCH,
+            format!(
+                "bundle metadata digest {metadata_digest} does not match the catalog-pinned {} for entry `{}`; unauthenticated metadata is refused",
+                entry.metadata_digest, entry.id
+            ),
+        ));
+    }
+    let metadata: ManagedBundleMetadata = serde_json::from_slice(&metadata_bytes).map_err(|e| {
+        managed_err(
+            MANAGED_METADATA_INVALID,
+            format!("bundle metadata does not parse: {e}"),
+        )
+    })?;
+    if metadata.schema != MANAGED_BUNDLE_SCHEMA {
+        return Err(managed_err(
+            MANAGED_METADATA_INVALID,
+            format!(
+                "bundle metadata schema is `{}`; expected `{MANAGED_BUNDLE_SCHEMA}`",
+                metadata.schema
+            ),
+        ));
+    }
+    if metadata.revoked {
+        return Err(managed_err(
+            MANAGED_METADATA_REVOKED,
+            format!(
+                "bundle metadata for version {} is revoked; refusing it regardless of the catalog",
+                metadata.version
+            ),
+        ));
+    }
+    managed_check_expiry(&metadata.expires_on, &request.today, "bundle metadata")?;
+    if metadata.version != entry.version
+        || metadata.license != entry.license
+        || metadata.platform != entry.platform
+        || metadata.expires_on != entry.expires_on
+        || managed_normalize_origin(&metadata.origin) != managed_normalize_origin(&entry.origin)
+    {
+        return Err(managed_err(
+            MANAGED_METADATA_INVALID,
+            format!(
+                "bundle metadata (version/license/platform/expiry/origin) disagrees with catalog entry `{}`; refusing inconsistent metadata",
+                entry.id
+            ),
+        ));
+    }
+    if !MANAGED_ALLOWED_LICENSES.contains(&metadata.license.as_str()) {
+        return Err(managed_err(
+            MANAGED_LICENSE_UNSUPPORTED,
+            format!(
+                "bundle license `{}` is outside the trusted policy {:?}",
+                metadata.license, MANAGED_ALLOWED_LICENSES
+            ),
+        ));
+    }
+    // Component shape: exactly the ffmpeg/ffprobe pair.
+    let mut programs: Vec<&str> = metadata
+        .components
+        .iter()
+        .map(|c| c.program.as_str())
+        .collect();
+    programs.sort_unstable();
+    if programs != [FFMPEG_PROGRAM, FFPROBE_PROGRAM] {
+        return Err(managed_err(
+            MANAGED_METADATA_INVALID,
+            format!(
+                "bundle components {programs:?} are not exactly the {FFMPEG_PROGRAM}/{FFPROBE_PROGRAM} pair"
+            ),
+        ));
+    }
+    for component in &metadata.components {
+        if component.size_bytes == 0 || !managed_valid_hex(&component.blake3_hex) {
+            return Err(managed_err(
+                MANAGED_METADATA_INVALID,
+                format!(
+                    "component `{}` identity is malformed (positive size and 64-hex digest required)",
+                    component.program
+                ),
+            ));
+        }
+    }
+    let expanded: u64 = metadata
+        .components
+        .iter()
+        .map(|c| c.size_bytes)
+        .sum::<u64>()
+        .saturating_add(metadata_bytes.len() as u64);
+    let budget = request
+        .space_budget_bytes
+        .unwrap_or(MANAGED_EXPANDED_MAX_BYTES);
+    if expanded > budget {
+        return Err(managed_err(
+            MANAGED_INSUFFICIENT_SPACE,
+            format!(
+                "bundle needs {expanded} bytes expanded but the space budget allows {budget}; refusing to stage into insufficient space (no partial install was written)"
+            ),
+        ));
+    }
+    // Component bytes against the authenticated metadata.
+    let mut bytes_verified: u64 = 0;
+    for component in &metadata.components {
+        let Some(bytes) = files.get(&component.program) else {
+            return Err(managed_err(
+                MANAGED_DIGEST_MISMATCH,
+                format!(
+                    "bundle is missing component `{}` named by its authenticated metadata",
+                    component.program
+                ),
+            ));
+        };
+        if bytes.len() as u64 != component.size_bytes {
+            return Err(managed_err(
+                MANAGED_DIGEST_MISMATCH,
+                format!(
+                    "component `{}` is {} bytes, metadata declares {}; tampered bytes are refused",
+                    component.program,
+                    bytes.len(),
+                    component.size_bytes
+                ),
+            ));
+        }
+        let digest = blake3::hash(bytes).to_hex().to_string();
+        bytes_verified += bytes.len() as u64;
+        if digest != component.blake3_hex {
+            return Err(managed_err(
+                MANAGED_DIGEST_MISMATCH,
+                format!(
+                    "component `{}` digest {digest} does not match authenticated metadata {}; tampered bytes are refused",
+                    component.program, component.blake3_hex
+                ),
+            ));
+        }
+    }
+    let bundle_digest = managed_bundle_digest(&metadata_digest, &metadata);
+    if bundle_digest != entry.bundle_digest {
+        return Err(managed_err(
+            MANAGED_DIGEST_MISMATCH,
+            format!(
+                "bundle digest {bundle_digest} does not match the catalog-pinned {} for entry `{}`",
+                entry.bundle_digest, entry.id
+            ),
+        ));
+    }
+    let entries_verified = files.len();
+    let plan = ManagedInstallPlan {
+        target: request.target.clone(),
+        origin: entry.origin.clone(),
+        version: metadata.version.clone(),
+        license: metadata.license.clone(),
+        platform: metadata.platform.clone(),
+        size_bytes: expanded,
+        metadata_digest,
+        bundle_digest,
+        expires_on: metadata.expires_on.clone(),
+        affected_operations: vec![
+            "guide.mp4 encode (libx264/fast/crf 17/yuv420p/mp4) through the managed pair",
+        ],
+        recovery: "re-running the same `tools install` completes the commit idempotently; the previous active selection keeps working until the new version, active file and project lock are all committed, and no partial executable is ever reachable".to_string(),
+        requests_made,
+    };
+    Ok(ManagedVerified {
+        plan,
+        metadata,
+        files,
+        counters: ManagedInstallCounters {
+            entries_verified,
+            bytes_verified,
+            requests_made,
+        },
+    })
+}
+
+fn managed_load_local_bundle(
+    path: &Path,
+) -> Result<std::collections::BTreeMap<String, Vec<u8>>, GuideError> {
+    if path.is_dir() {
+        return managed_read_dir_bundle(path);
+    }
+    if path.is_file() {
+        let tar = managed_read_bounded(path, MANAGED_ARCHIVE_MAX_BYTES)?;
+        return managed_parse_tar(&tar);
+    }
+    Err(managed_err(
+        IO_ERROR,
+        format!(
+            "approved local source {} is neither a bundle directory nor a .tar file",
+            path.display()
+        ),
+    ))
+}
+
+/// Read-only managed install plan (SAI-215 AC1): every
+/// verification that does not activate, writes nothing and
+/// launches no bundle binary. Requires the same
+/// maintenance grant as activation.
+pub fn plan_managed_install(
+    request: &ManagedInstallRequest,
+) -> Result<ManagedInstallPlan, GuideError> {
+    Ok(managed_verify_bundle(request)?.plan)
+}
+
+fn managed_hashed_file(path: &Path) -> Result<(u64, String), GuideError> {
+    crate::project::file_identity_digest(path).map_err(|e| GuideError::new(e.code, e.message))
+}
+
+fn managed_write_synced(path: &Path, bytes: &[u8], mode: u32) -> Result<(), GuideError> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| managed_err(IO_ERROR, format!("cannot stage {}: {e}", path.display())))?;
+    file.write_all(bytes)
+        .map_err(|e| managed_err(IO_ERROR, format!("cannot stage {}: {e}", path.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .map_err(|e| managed_err(IO_ERROR, format!("cannot chmod {}: {e}", path.display())))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    file.sync_all()
+        .map_err(|e| managed_err(IO_ERROR, format!("cannot sync {}: {e}", path.display())))?;
+    Ok(())
+}
+
+fn managed_crash(point: ManagedCrashPoint) -> GuideError {
+    managed_err(
+        MANAGED_INJECTED_CRASH,
+        format!(
+            "simulated crash injected after {point:?}; the install stopped exactly there, leaving the on-disk state a real crash would leave"
+        ),
+    )
+}
+
+/// Installs a verified managed FFmpeg bundle under a
+/// maintenance grant (SAI-215 AC1-AC3): verifies the
+/// catalog-approved bundle end to end, shows the plan to
+/// `on_plan` before activation, stages privately in the
+/// user cache, runs the real profile probe on the staged
+/// pair, then commits in recoverable order — version
+/// directory, active selection, project lock. Failures
+/// before the version rename publish nothing and keep the
+/// previous working selection; a crash between commits is
+/// completed idempotently by re-running the same install.
+pub fn install_managed_provider(
+    request: &ManagedInstallRequest,
+    on_plan: Option<&dyn Fn(&ManagedInstallPlan)>,
+) -> Result<ManagedInstallReport, GuideError> {
+    let verified = managed_verify_bundle(request)?;
+    if let Some(show) = on_plan {
+        show(&verified.plan);
+    }
+    let root = managed_cache_root(request.cache_dir.as_deref());
+    let versions = root.join("versions");
+    fs::create_dir_all(&versions).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot create managed cache {}: {e}", versions.display()),
+        )
+    })?;
+    // One install at a time per cache: a second concurrent
+    // request is refused before staging anything.
+    let lock_path = root.join("install.lock");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| {
+            managed_err(
+                IO_ERROR,
+                format!("cannot open cache lock {}: {e}", lock_path.display()),
+            )
+        })?;
+    match lock_file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(managed_err(
+                MANAGED_INSTALL_IN_PROGRESS,
+                format!(
+                    "another managed install holds {}; refusing a concurrent install (the active selection is untouched)",
+                    lock_path.display()
+                ),
+            ));
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(managed_err(
+                IO_ERROR,
+                format!("cannot lock the managed cache {}: {e}", lock_path.display()),
+            ));
+        }
+    }
+    // Clear staging leftovers from crashed installs: staged
+    // trees are never referenced by the active selection.
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".staging-") {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let bundle_digest = verified.plan.bundle_digest.clone();
+    let stage = root.join(format!(
+        ".staging-{}-{}",
+        std::process::id(),
+        &bundle_digest[..16]
+    ));
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir(&stage).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot create staging {}: {e}", stage.display()),
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&stage, fs::Permissions::from_mode(0o700));
+    }
+    // Stage privately; on any ordinary failure the stage is
+    // removed and nothing was published. A simulated crash
+    // deliberately leaves the stage behind.
+    let staged = (|| -> Result<(), GuideError> {
+        for (name, bytes) in &verified.files {
+            let mode = if matches!(name.as_str(), FFMPEG_PROGRAM | FFPROBE_PROGRAM) {
+                0o755
+            } else {
+                0o644
+            };
+            managed_write_synced(&stage.join(name), bytes, mode)?;
+        }
+        crate::publish::sync_dir(&stage).map_err(|e| {
+            managed_err(
+                IO_ERROR,
+                format!("cannot sync staging {}: {e}", stage.display()),
+            )
+        })?;
+        Ok(())
+    })();
+    if let Err(e) = staged {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    if request.crash_after == Some(ManagedCrashPoint::AfterStage) {
+        return Err(managed_crash(ManagedCrashPoint::AfterStage));
+    }
+    // Real profile probe on the staged pair before commit:
+    // exact libx264 listing under the staged ffmpeg identity,
+    // a verified sibling ffprobe, and a synthetic
+    // encode/decode round trip through both.
+    let probe_failed = |detail: String| -> GuideError {
+        let _ = fs::remove_dir_all(&stage);
+        managed_err(
+            MANAGED_PROBE_FAILED,
+            format!("staged managed pair failed the real profile probe: {detail}"),
+        )
+    };
+    let ffmpeg_facts = probe_encoder_facts_at(GUIDE_ENCODER, &stage.join(FFMPEG_PROGRAM));
+    let Some(provider) = ffmpeg_facts.resolved else {
+        return Err(probe_failed(format!(
+            "[{}] {}",
+            ffmpeg_facts
+                .reason
+                .unwrap_or(crate::headless_encode::ENCODER_NOT_LISTED),
+            ffmpeg_facts.detail
+        )));
+    };
+    let verifier_facts = probe_provider_facts_at(FFPROBE_PROGRAM, &stage.join(FFPROBE_PROGRAM));
+    let Some(verifier) = verifier_facts.resolved else {
+        return Err(probe_failed(format!(
+            "sibling ffprobe rejected: [{}] {}",
+            verifier_facts.reason.unwrap_or("provider_not_found"),
+            verifier_facts.detail
+        )));
+    };
+    let probe_movie = stage.join(".probe-guide.mp4");
+    let synthetic = verify_synthetic_guide(&provider, Some(&verifier), &probe_movie);
+    let _ = fs::remove_file(&probe_movie);
+    if !synthetic.passed {
+        return Err(probe_failed(format!(
+            "[{}] {}",
+            synthetic.reason.unwrap_or("verification_failed"),
+            synthetic.detail
+        )));
+    }
+    // Staged bytes must still be the verified bytes.
+    for component in &verified.metadata.components {
+        let (size, digest) = managed_hashed_file(&stage.join(&component.program))?;
+        if size != component.size_bytes || digest != component.blake3_hex {
+            return Err(probe_failed(format!(
+                "staged component `{}` changed after verification (size {size}, digest {digest})",
+                component.program
+            )));
+        }
+    }
+    // Commit 1: the immutable version directory (rename).
+    let dest = managed_version_dir(&root, &bundle_digest);
+    if dest.exists() {
+        for component in &verified.metadata.components {
+            let (size, digest) = managed_hashed_file(&dest.join(&component.program))?;
+            if size != component.size_bytes || digest != component.blake3_hex {
+                let _ = fs::remove_dir_all(&stage);
+                return Err(managed_err(
+                    MANAGED_DIGEST_MISMATCH,
+                    format!(
+                        "cached version {} component `{}` no longer matches its bundle digest; refusing to overwrite it — remove the corrupted cache version manually",
+                        &bundle_digest[..16],
+                        component.program
+                    ),
+                ));
+            }
+        }
+        let _ = fs::remove_dir_all(&stage);
+    } else {
+        fs::rename(&stage, &dest).map_err(|e| {
+            let _ = fs::remove_dir_all(&stage);
+            managed_err(
+                IO_ERROR,
+                format!("cannot commit managed version {}: {e}", dest.display()),
+            )
+        })?;
+        let _ = crate::publish::sync_dir(&versions);
+        let _ = crate::publish::sync_dir(&root);
+    }
+    if request.crash_after == Some(ManagedCrashPoint::AfterVersionCommit) {
+        return Err(managed_crash(ManagedCrashPoint::AfterVersionCommit));
+    }
+    // Commit 2: the active selection (atomic rename).
+    let active = ManagedActive {
+        schema: MANAGED_ACTIVE_SCHEMA.to_string(),
+        bundle_digest: bundle_digest.clone(),
+        version: verified.plan.version.clone(),
+        pair_digest: String::new(),
+    };
+    // The pair digest is only known after adoption probes
+    // the pair; write the selection now with the bundle
+    // identity and rewrite it after adoption below. A crash
+    // here leaves a complete, working older selection or a
+    // selection naming a complete version directory.
+    let active_path = root.join("active.json");
+    let write_active = |pair_digest: &str| -> Result<(), GuideError> {
+        let doc = ManagedActive {
+            pair_digest: pair_digest.to_string(),
+            ..active.clone()
+        };
+        let text = serde_json::to_string_pretty(&doc).map_err(|e| {
+            managed_err(IO_ERROR, format!("cannot serialize active selection: {e}"))
+        })?;
+        let temp = root.join(format!(
+            ".active-{}-{}.tmp",
+            std::process::id(),
+            &bundle_digest[..8]
+        ));
+        let _ = fs::remove_file(&temp);
+        managed_write_synced(&temp, text.as_bytes(), 0o644)?;
+        fs::rename(&temp, &active_path).map_err(|e| {
+            let _ = fs::remove_file(&temp);
+            managed_err(IO_ERROR, format!("cannot commit active selection: {e}"))
+        })?;
+        let _ = crate::publish::sync_dir(&root);
+        Ok(())
+    };
+    write_active("")?;
+    if request.crash_after == Some(ManagedCrashPoint::AfterActiveWrite) {
+        return Err(managed_crash(ManagedCrashPoint::AfterActiveWrite));
+    }
+    // Commit 3: the portable project lock (SAI-214 adoption
+    // of the cached pair as `managed` with the bundle digest
+    // as its trusted artifact).
+    let adopted = crate::project::adopt_provider(&crate::project::AdoptRequest {
+        project_dir: request.project_dir.clone(),
+        target: request.target.clone(),
+        ffmpeg: dest.join(FFMPEG_PROGRAM),
+        ffprobe: Some(dest.join(FFPROBE_PROGRAM)),
+        origin: Some("managed".to_string()),
+        artifact_digest: Some(bundle_digest.clone()),
+    })
+    .map_err(|e| GuideError::new(e.code, e.message))?;
+    // Record the committed pair digest in the selection.
+    write_active(&adopted.pair_digest)?;
+    drop(lock_file);
+    Ok(ManagedInstallReport {
+        schema: MANAGED_INSTALL_SCHEMA,
+        plan: verified.plan,
+        pair_digest: adopted.pair_digest,
+        lock_digest: adopted.lock_digest,
+        active: true,
+        components: adopted.components,
+        counters: verified.counters,
+    })
+}
+
+/// Resolves a `managed` project lock from the private user
+/// cache (SAI-215 AC4): the locked pair verbatim inside its
+/// cache version directory, through the same SAI-214 locked
+/// resolution with that directory as the only PATH entry.
+/// `Ok(None)` when no lock (or a non-managed lock) applies —
+/// the caller keeps its existing PATH behaviour. A managed
+/// lock whose cache version is absent fails explicitly with
+/// [`MANAGED_CACHE_MISSING`]; nothing is downloaded and no
+/// other provider is substituted.
+pub fn resolve_managed_cache(
+    project_dir: &Path,
+    target: &str,
+    cache_dir: Option<&Path>,
+) -> Result<Option<crate::project::LockedResolution>, GuideError> {
+    let lock = crate::project::load_provider_lock(project_dir)
+        .map_err(|e| GuideError::new(e.code, e.message))?;
+    let Some(lock) = lock else {
+        return Ok(None);
+    };
+    let Some(locked) = crate::project::locked_target(&lock, target) else {
+        return Ok(None);
+    };
+    if locked.provenance.origin != "managed" {
+        return Ok(None);
+    }
+    let digest = locked
+        .provenance
+        .trusted_artifact_digest
+        .clone()
+        .filter(|d| managed_valid_hex(d));
+    let root = managed_cache_root(cache_dir);
+    let Some(digest) = digest else {
+        return Err(managed_err(
+            MANAGED_CACHE_MISSING,
+            format!(
+                "managed lock for `{target}` names no trusted bundle digest; the pair cannot be restored from cache — re-run `tools install --for {target} --catalog <catalog> --maintenance-grant`"
+            ),
+        ));
+    };
+    let dir = managed_version_dir(&root, &digest);
+    if !dir.is_dir() {
+        return Err(managed_err(
+            MANAGED_CACHE_MISSING,
+            format!(
+                "managed cache {} does not hold locked bundle {} for `{target}`; restore it with `tools install --for {target} --catalog <catalog> --maintenance-grant` — no other provider will be substituted and nothing was downloaded",
+                root.display(),
+                &digest[..digest.len().min(16)]
+            ),
+        ));
+    }
+    let path_var = std::env::join_paths([dir])
+        .map_err(|e| managed_err(IO_ERROR, format!("cannot build managed cache path: {e}")))?;
+    match crate::project::resolve_locked_provider_on(project_dir, target, &path_var) {
+        Ok(Some(resolution)) => Ok(Some(resolution)),
+        Ok(None) => Err(managed_err(
+            MANAGED_CACHE_MISSING,
+            format!(
+                "managed cache {} holds no usable locked pair for `{target}`; restore it with `tools install --for {target} --catalog <catalog> --maintenance-grant`",
+                root.display()
+            ),
+        )),
+        Err(e) => Err(GuideError::new(e.code, e.message)),
+    }
+}
+
+/// Validates a `managed` project lock against the private
+/// user cache, offline (SAI-215 AC4): the same SAI-214
+/// locked sync with the cache version directory as the
+/// only PATH entry — zero requests, zero project writes.
+/// A missing cache version fails explicitly with
+/// [`MANAGED_CACHE_MISSING`].
+pub fn sync_managed_locked(
+    project_dir: &Path,
+    target: &str,
+    cache_dir: Option<&Path>,
+) -> Result<crate::project::ToolsSyncReport, GuideError> {
+    let lock = crate::project::load_provider_lock(project_dir)
+        .map_err(|e| GuideError::new(e.code, e.message))?;
+    let Some(lock) = lock else {
+        return Err(managed_err(
+            crate::project::TOOLS_LOCK_MISSING,
+            format!(
+                "no {} locks `{target}` in this project. Next action: install a managed provider first (`tools install --for {target} --catalog <catalog> --maintenance-grant`); sync never resolves one implicitly",
+                crate::project::TOOLS_LOCK_FILE
+            ),
+        ));
+    };
+    let Some(locked) = crate::project::locked_target(&lock, target) else {
+        return Err(managed_err(
+            crate::project::TOOLS_LOCK_MISSING,
+            format!(
+                "the lock holds no entry for `{target}`. Next action: install a managed provider first (`tools install --for {target} --catalog <catalog> --maintenance-grant`)"
+            ),
+        ));
+    };
+    if locked.provenance.origin != "managed" {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!(
+                "locked `{target}` pair is not managed (origin `{}`); sync it from PATH with the existing locked sync instead",
+                locked.provenance.origin
+            ),
+        ));
+    }
+    let digest = locked
+        .provenance
+        .trusted_artifact_digest
+        .clone()
+        .filter(|d| managed_valid_hex(d))
+        .ok_or_else(|| {
+            managed_err(
+                MANAGED_CACHE_MISSING,
+                format!(
+                    "managed lock for `{target}` names no trusted bundle digest; restore it with `tools install --for {target} --catalog <catalog> --maintenance-grant`"
+                ),
+            )
+        })?;
+    let root = managed_cache_root(cache_dir);
+    let dir = managed_version_dir(&root, &digest);
+    if !dir.is_dir() {
+        return Err(managed_err(
+            MANAGED_CACHE_MISSING,
+            format!(
+                "managed cache {} does not hold locked bundle {}; restore it with `tools install --for {target} --catalog <catalog> --maintenance-grant` — sync made no request and changed nothing",
+                root.display(),
+                &digest[..digest.len().min(16)]
+            ),
+        ));
+    }
+    let path_var = std::env::join_paths([dir])
+        .map_err(|e| managed_err(IO_ERROR, format!("cannot build managed cache path: {e}")))?;
+    crate::project::sync_tools_locked_on(project_dir, target, &path_var)
+        .map_err(|e| GuideError::new(e.code, e.message))
 }
 
 #[cfg(test)]
@@ -2418,5 +4080,777 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    // ---- SAI-215: managed FFmpeg bundle install ----
+
+    #[cfg(unix)]
+    fn sai215_real_pair() -> Option<(PathBuf, PathBuf)> {
+        let find = |program: &str| -> Option<PathBuf> {
+            let path_var = std::env::var_os("PATH")?;
+            std::env::split_paths(&path_var)
+                .map(|dir| dir.join(program))
+                .find(|candidate| candidate.is_file())
+        };
+        let ffmpeg = find("ffmpeg")?;
+        let ffprobe = find("ffprobe")?;
+        let ok = Command::new(&ffmpeg)
+            .arg("-version")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+        Some((ffmpeg, ffprobe))
+    }
+
+    #[cfg(unix)]
+    fn sai215_chmod_exec(path: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    struct Sai215Fixture {
+        root: PathBuf,
+        bundle: PathBuf,
+        catalog: PathBuf,
+        project: PathBuf,
+        cache: PathBuf,
+        origin: String,
+        bundle_digest: String,
+    }
+
+    /// Recomputes metadata + catalog digests from whatever
+    /// component bytes currently sit in the bundle directory.
+    #[cfg(unix)]
+    fn sai215_finalize(
+        bundle: &Path,
+        catalog: &Path,
+        origin: &str,
+        license: &str,
+        expires_on: &str,
+        metadata_revoked: bool,
+    ) -> String {
+        let mut components = Vec::new();
+        for program in ["ffmpeg", "ffprobe"] {
+            let (size, digest) =
+                crate::project::file_identity_digest(&bundle.join(program)).unwrap();
+            components.push(ManagedComponent {
+                program: program.to_string(),
+                size_bytes: size,
+                blake3_hex: digest,
+            });
+        }
+        let metadata = ManagedBundleMetadata {
+            schema: MANAGED_BUNDLE_SCHEMA.to_string(),
+            version: "9.0.2".to_string(),
+            license: license.to_string(),
+            platform: crate::project::current_platform(),
+            expires_on: expires_on.to_string(),
+            revoked: metadata_revoked,
+            origin: origin.to_string(),
+            components,
+        };
+        let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
+        fs::write(bundle.join("metadata.json"), &metadata_bytes).unwrap();
+        let metadata_digest = blake3::hash(&metadata_bytes).to_hex().to_string();
+        let bundle_digest = managed_bundle_digest(&metadata_digest, &metadata);
+        let catalog_doc = serde_json::json!({
+            "schema": MANAGED_CATALOG_SCHEMA,
+            "entries": [{
+                "id": "ffmpeg-9.0.2-linux-x86_64",
+                "target": "guide.mp4",
+                "origin": origin,
+                "version": metadata.version,
+                "license": metadata.license,
+                "platform": metadata.platform,
+                "metadata_digest": metadata_digest,
+                "bundle_digest": bundle_digest,
+                "expires_on": metadata.expires_on,
+            }],
+        });
+        fs::write(catalog, serde_json::to_vec_pretty(&catalog_doc).unwrap()).unwrap();
+        bundle_digest
+    }
+
+    #[cfg(unix)]
+    fn sai215_fixture(name: &str, origin: Option<String>) -> Option<Sai215Fixture> {
+        let (ffmpeg, ffprobe) = sai215_real_pair()?;
+        let root = tmpdir(name);
+        let bundle = root.join("bundle");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::copy(&ffmpeg, bundle.join("ffmpeg")).unwrap();
+        fs::copy(&ffprobe, bundle.join("ffprobe")).unwrap();
+        sai215_chmod_exec(&bundle.join("ffmpeg"));
+        sai215_chmod_exec(&bundle.join("ffprobe"));
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        fs::copy("examples/two-views.json", project.join("scene.json")).unwrap();
+        let origin = origin.unwrap_or_else(|| {
+            fs::canonicalize(&bundle)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        });
+        let catalog = root.join("catalog.json");
+        let bundle_digest = sai215_finalize(
+            &bundle,
+            &catalog,
+            &origin,
+            "GPL-3.0-or-later",
+            "2030-01-01",
+            false,
+        );
+        Some(Sai215Fixture {
+            cache: root.join("cache"),
+            root,
+            bundle,
+            catalog,
+            project,
+            origin,
+            bundle_digest,
+        })
+    }
+
+    #[cfg(unix)]
+    fn sai215_request(fx: &Sai215Fixture) -> ManagedInstallRequest {
+        ManagedInstallRequest {
+            project_dir: fx.project.clone(),
+            target: "guide.mp4".to_string(),
+            source: Some(fx.origin.clone()),
+            catalog_path: fx.catalog.clone(),
+            cache_dir: Some(fx.cache.clone()),
+            grant: crate::jobs::MaintenanceGrant::owner("local-owner"),
+            today: "2026-12-23".to_string(),
+            space_budget_bytes: None,
+            crash_after: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn sai215_snapshot(roots: &[&Path]) -> Vec<(String, u64, String)> {
+        fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, u64, String)>) {
+            let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    let bytes = fs::read(&path).unwrap();
+                    out.push((
+                        path.strip_prefix(base)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                        bytes.len() as u64,
+                        blake3::hash(&bytes).to_hex().to_string(),
+                    ));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for root in roots {
+            if root.exists() {
+                walk(root, root, &mut out);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[cfg(unix)]
+    fn sai215_tar(entries: &[(&str, u8, Option<u64>, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, typeflag, declared, body) in entries {
+            let mut header = [0u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            let size = declared.unwrap_or(body.len() as u64);
+            let size_field = format!("{:011o}\0", size);
+            header[124..124 + size_field.len()].copy_from_slice(size_field.as_bytes());
+            header[156] = *typeflag;
+            for byte in &mut header[148..156] {
+                *byte = b' ';
+            }
+            let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+            let sum_field = format!("{:06o}\0 ", sum);
+            header[148..148 + sum_field.len()].copy_from_slice(sum_field.as_bytes());
+            out.extend_from_slice(&header);
+            out.extend_from_slice(body);
+            let pad = (512 - body.len() % 512) % 512;
+            out.extend(std::iter::repeat_n(0, pad));
+        }
+        out.extend(std::iter::repeat_n(0, 1024));
+        out
+    }
+
+    /// SAI-215 first check + AC4: from an empty cache, plan
+    /// (no writes), local import, managed lock, cache
+    /// resolution, a real decoded guide, and a repeated
+    /// offline sync that changes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn sai215_local_import_from_empty_cache_installs_and_encodes() {
+        let Some(fx) = sai215_fixture("sai215-local", None) else {
+            eprintln!("NOT_RUN sai215_local_import: no real ffmpeg/ffprobe on PATH");
+            return;
+        };
+        let request = sai215_request(&fx);
+        let plan = plan_managed_install(&request).unwrap();
+        assert_eq!(plan.origin, fx.origin);
+        assert_eq!(plan.version, "9.0.2");
+        assert_eq!(plan.license, "GPL-3.0-or-later");
+        assert!(plan.size_bytes > 0);
+        assert!(!plan.affected_operations.is_empty());
+        assert!(plan.recovery.contains("re-running"));
+        assert_eq!(plan.requests_made, 0);
+        assert!(!fx.cache.exists(), "plan writes nothing");
+        assert!(
+            crate::project::load_provider_lock(&fx.project)
+                .unwrap()
+                .is_none(),
+            "plan locks nothing"
+        );
+
+        let report = install_managed_provider(&request, None).unwrap();
+        assert_eq!(report.schema, MANAGED_INSTALL_SCHEMA);
+        assert!(report.active);
+        assert_eq!(report.counters.requests_made, 0);
+        assert!(report.counters.bytes_verified > 0);
+        let version_dir = managed_version_dir(&fx.cache, &fx.bundle_digest);
+        assert!(version_dir.join("ffmpeg").exists());
+        assert!(version_dir.join("ffprobe").exists());
+        let active: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(fx.cache.join("active.json")).unwrap())
+                .unwrap();
+        assert_eq!(active["bundle_digest"], fx.bundle_digest);
+        let lock = crate::project::load_provider_lock(&fx.project)
+            .unwrap()
+            .expect("managed lock committed");
+        let locked = crate::project::locked_target(&lock, "guide.mp4").unwrap();
+        assert_eq!(locked.provenance.origin, "managed");
+        assert!(locked.provenance.restorable);
+        assert_eq!(
+            locked.provenance.trusted_artifact_digest.as_deref(),
+            Some(fx.bundle_digest.as_str())
+        );
+
+        // Cache resolution names the exact cached pair.
+        let resolved = resolve_managed_cache(&fx.project, "guide.mp4", Some(&fx.cache))
+            .unwrap()
+            .expect("managed cache resolves");
+        assert_eq!(
+            resolved.provider.path(),
+            version_dir.join("ffmpeg").as_path()
+        );
+        resolved.provider.check_unchanged().unwrap();
+
+        // A real guide through the managed pair, decoded
+        // frame count verified independently by its ffprobe.
+        let dest = fx.project.join("guide.mp4");
+        let report = run_with_program_ctx(
+            fx.project.join("scene.json").to_str().unwrap(),
+            dest.to_str().unwrap(),
+            None,
+            &version_dir.join("ffmpeg"),
+            &OperationContext::unlimited(),
+        )
+        .unwrap();
+        assert_eq!(report.provider_resolution.origin, "managed");
+        assert_eq!(report.provider_resolution.mode, "locked");
+        let probe = Command::new(version_dir.join("ffprobe"))
+            .args([
+                "-v",
+                "error",
+                "-count_frames",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=nb_read_frames",
+                "-of",
+                "json",
+            ])
+            .arg(&dest)
+            .output()
+            .unwrap();
+        assert!(probe.status.success());
+        let doc: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+        assert_eq!(doc["streams"][0]["nb_read_frames"], "120");
+
+        // Warm-cache repeated locked sync: zero changes.
+        let before = sai215_snapshot(&[&fx.project, &fx.cache]);
+        for _ in 0..2 {
+            let sync = sync_managed_locked(&fx.project, "guide.mp4", Some(&fx.cache)).unwrap();
+            assert_eq!(sync.status, "locked_ok");
+            assert!(!sync.network && sync.locked && !sync.resolved_other_version);
+        }
+        assert_eq!(sai215_snapshot(&[&fx.project, &fx.cache]), before);
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-215 AC1/AC4: the approved network source is
+    /// exercised through a controlled loopback fixture
+    /// server; exactly one request installs, repeated
+    /// locked syncs make zero further requests.
+    #[cfg(unix)]
+    #[test]
+    fn sai215_loopback_network_fixture_installs_once_sync_offline() {
+        use std::io::{Read as _, Write as _};
+        let Some((ffmpeg, ffprobe)) = sai215_real_pair() else {
+            eprintln!("NOT_RUN sai215_loopback: no real ffmpeg/ffprobe on PATH");
+            return;
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = format!("http://127.0.0.1:{port}/bundle.tar");
+        let Some(fx) = sai215_fixture("sai215-net", Some(origin.clone())) else {
+            eprintln!("NOT_RUN sai215_loopback: no real pair");
+            return;
+        };
+        // Build the tar payload from the fixture bytes.
+        let mut entries: Vec<(String, u8, Option<u64>, Vec<u8>)> = Vec::new();
+        for name in ["ffmpeg", "ffprobe", "metadata.json"] {
+            entries.push((
+                name.to_string(),
+                b'0',
+                None,
+                fs::read(fx.bundle.join(name)).unwrap(),
+            ));
+        }
+        let _ = (ffmpeg, ffprobe);
+        let tar: Vec<u8> = entries
+            .iter()
+            .fold(Vec::new(), |mut acc, (name, flag, size, body)| {
+                let one = sai215_tar(&[(name, *flag, *size, body)]);
+                acc.extend_from_slice(&one[..one.len() - 1024]);
+                acc
+            });
+        let mut tar = tar;
+        tar.extend(std::iter::repeat_n(0, 1024));
+
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_hits = hits.clone();
+        let server_stop = stop.clone();
+        let server_tar = tar.clone();
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !server_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                        let mut buf = [0u8; 4096];
+                        let _ = stream.read(&mut buf);
+                        server_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            server_tar.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&server_tar);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let request = sai215_request(&fx);
+        let report = install_managed_provider(&request, None).unwrap();
+        assert_eq!(report.counters.requests_made, 1);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(report.active);
+
+        let before = sai215_snapshot(&[&fx.project, &fx.cache]);
+        for _ in 0..2 {
+            sync_managed_locked(&fx.project, "guide.mp4", Some(&fx.cache)).unwrap();
+        }
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "locked offline sync makes zero requests"
+        );
+        assert_eq!(sai215_snapshot(&[&fx.project, &fx.cache]), before);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    #[cfg(unix)]
+    type Sai215RejectCase = (
+        &'static str,
+        Box<dyn Fn(&Sai215Fixture, &mut ManagedInstallRequest)>,
+        &'static str,
+    );
+
+    /// SAI-215 AC1/AC2 negative controls: grant, approval,
+    /// expiry, revocation, platform, license, tampered bytes
+    /// and project hooks are each refused with their stable
+    /// code, leaving no cache selection and no lock.
+    #[cfg(unix)]
+    #[test]
+    fn sai215_rejections_leave_no_selection_or_lock() {
+        let cases: Vec<Sai215RejectCase> = vec![
+            (
+                "readonly-grant",
+                Box::new(|_fx, req| {
+                    req.grant = crate::jobs::MaintenanceGrant::read_only("guest");
+                }),
+                crate::jobs::PERMISSION_DENIED,
+            ),
+            (
+                "unapproved-source",
+                Box::new(|fx, req| {
+                    req.source = Some(format!("{}/other", fx.origin));
+                }),
+                MANAGED_SOURCE_NOT_APPROVED,
+            ),
+            (
+                "expired",
+                Box::new(|fx, _req| {
+                    sai215_finalize(
+                        &fx.bundle,
+                        &fx.catalog,
+                        &fx.origin.clone(),
+                        "GPL-3.0-or-later",
+                        "2020-01-01",
+                        false,
+                    );
+                }),
+                MANAGED_METADATA_EXPIRED,
+            ),
+            (
+                "revoked",
+                Box::new(|fx, _req| {
+                    sai215_finalize(
+                        &fx.bundle,
+                        &fx.catalog,
+                        &fx.origin.clone(),
+                        "GPL-3.0-or-later",
+                        "2030-01-01",
+                        true,
+                    );
+                }),
+                MANAGED_METADATA_REVOKED,
+            ),
+            (
+                "license",
+                Box::new(|fx, _req| {
+                    sai215_finalize(
+                        &fx.bundle,
+                        &fx.catalog,
+                        &fx.origin.clone(),
+                        "Proprietary",
+                        "2030-01-01",
+                        false,
+                    );
+                }),
+                MANAGED_LICENSE_UNSUPPORTED,
+            ),
+            (
+                "tampered",
+                Box::new(|fx, _req| {
+                    let mut bytes = fs::read(fx.bundle.join("ffmpeg")).unwrap();
+                    bytes.push(0xFF);
+                    fs::write(fx.bundle.join("ffmpeg"), bytes).unwrap();
+                }),
+                MANAGED_DIGEST_MISMATCH,
+            ),
+            (
+                "project-hook",
+                Box::new(|fx, req| {
+                    let inside = fx.project.join("catalog.json");
+                    fs::copy(&fx.catalog, &inside).unwrap();
+                    req.catalog_path = inside;
+                }),
+                MANAGED_PROJECT_HOOK_REJECTED,
+            ),
+        ];
+        for (name, mutate, expected) in cases {
+            let Some(fx) = sai215_fixture(&format!("sai215-reject-{name}"), None) else {
+                eprintln!("NOT_RUN sai215_rejections: no real pair");
+                return;
+            };
+            let mut request = sai215_request(&fx);
+            mutate(&fx, &mut request);
+            let err = install_managed_provider(&request, None).unwrap_err();
+            assert_eq!(err.code, expected, "case {name}: {err}");
+            assert!(
+                !fx.cache.join("active.json").exists(),
+                "case {name}: no active selection"
+            );
+            assert!(
+                crate::project::load_provider_lock(&fx.project)
+                    .unwrap()
+                    .is_none(),
+                "case {name}: no lock"
+            );
+            let _ = fs::remove_dir_all(&fx.root);
+        }
+        // Wrong platform is a catalog-only mutation (entry
+        // platform disagrees with this host).
+        let Some(fx) = sai215_fixture("sai215-reject-platform", None) else {
+            eprintln!("NOT_RUN sai215_rejections: no real pair");
+            return;
+        };
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&fx.catalog).unwrap()).unwrap();
+        doc["entries"][0]["platform"] = serde_json::json!("aarch64-unknown-linux-gnu");
+        fs::write(&fx.catalog, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let err = install_managed_provider(&sai215_request(&fx), None).unwrap_err();
+        assert_eq!(err.code, MANAGED_PLATFORM_MISMATCH, "{err}");
+        assert!(!fx.cache.join("active.json").exists());
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-215 AC2 archive safety: escaping entries, unsafe
+    /// link typeflags and unbounded declared expansion in a
+    /// tar bundle are refused before extraction completes.
+    #[cfg(unix)]
+    #[test]
+    fn sai215_tar_unsafe_entries_are_rejected() {
+        let Some(fx) = sai215_fixture("sai215-tar", None) else {
+            eprintln!("NOT_RUN sai215_tar: no real pair");
+            return;
+        };
+        let cases: Vec<(&str, Vec<u8>, &'static str)> = vec![
+            (
+                "escape",
+                sai215_tar(&[("../evil", b'0', None, b"x")]),
+                MANAGED_ARCHIVE_UNSAFE,
+            ),
+            (
+                "symlink",
+                sai215_tar(&[("ffmpeg", b'2', None, b"")]),
+                MANAGED_ARCHIVE_UNSAFE,
+            ),
+            (
+                "expansion",
+                sai215_tar(&[("ffmpeg", b'0', Some(MANAGED_FILE_MAX_BYTES + 1), b"")]),
+                MANAGED_EXPANSION_EXCEEDED,
+            ),
+        ];
+        for (name, tar, expected) in cases {
+            let tar_path = fx.root.join(format!("bundle-{name}.tar"));
+            fs::write(&tar_path, &tar).unwrap();
+            let origin = fs::canonicalize(&tar_path)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let mut doc: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&fx.catalog).unwrap()).unwrap();
+            doc["entries"][0]["origin"] = serde_json::json!(origin);
+            let catalog = fx.root.join(format!("catalog-{name}.json"));
+            fs::write(&catalog, serde_json::to_vec(&doc).unwrap()).unwrap();
+            let mut request = sai215_request(&fx);
+            request.source = Some(origin);
+            request.catalog_path = catalog;
+            request.cache_dir = Some(fx.root.join(format!("cache-{name}")));
+            let err = install_managed_provider(&request, None).unwrap_err();
+            assert_eq!(err.code, expected, "case {name}: {err}");
+            assert!(
+                !request
+                    .cache_dir
+                    .clone()
+                    .unwrap()
+                    .join("active.json")
+                    .exists(),
+                "case {name}: nothing activated"
+            );
+        }
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-215 AC3: crash after staging, after the version
+    /// commit and after the active write each retain one
+    /// working selection (or none, never a partial one), and
+    /// a recovery install completes the commit.
+    #[cfg(unix)]
+    #[test]
+    fn sai215_crash_recovery_keeps_one_working_selection() {
+        let Some(fx) = sai215_fixture("sai215-crash", None) else {
+            eprintln!("NOT_RUN sai215_crash: no real pair");
+            return;
+        };
+        let version_dir = managed_version_dir(&fx.cache, &fx.bundle_digest);
+        // Crash after staging: nothing committed.
+        let mut request = sai215_request(&fx);
+        request.crash_after = Some(ManagedCrashPoint::AfterStage);
+        let err = install_managed_provider(&request, None).unwrap_err();
+        assert_eq!(err.code, MANAGED_INJECTED_CRASH, "{err}");
+        assert!(!version_dir.exists(), "no version committed at stage crash");
+        assert!(!fx.cache.join("active.json").exists());
+        assert!(
+            fs::read_dir(&fx.cache)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(".staging-")),
+            "simulated crash leaves the stage a real crash would leave"
+        );
+        // Recovery completes and clears the leftover stage.
+        let ok = sai215_request(&fx);
+        install_managed_provider(&ok, None).unwrap();
+        assert!(version_dir.join("ffmpeg").exists());
+        assert!(
+            !fs::read_dir(&fx.cache)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(".staging-")),
+            "recovery cleared stale staging"
+        );
+        let active_before = fs::read(fx.cache.join("active.json")).unwrap();
+        // Crash after the active write on a fresh fixture:
+        // selection complete, lock not yet committed.
+        let Some(fx2) = sai215_fixture("sai215-crash2", None) else {
+            eprintln!("NOT_RUN sai215_crash: no real pair");
+            return;
+        };
+        let mut request2 = sai215_request(&fx2);
+        request2.crash_after = Some(ManagedCrashPoint::AfterActiveWrite);
+        let err = install_managed_provider(&request2, None).unwrap_err();
+        assert_eq!(err.code, MANAGED_INJECTED_CRASH, "{err}");
+        assert!(fx2.cache.join("active.json").exists());
+        assert!(
+            crate::project::load_provider_lock(&fx2.project)
+                .unwrap()
+                .is_none(),
+            "lock commit had not happened at the crash"
+        );
+        install_managed_provider(&sai215_request(&fx2), None).unwrap();
+        sync_managed_locked(&fx2.project, "guide.mp4", Some(&fx2.cache)).unwrap();
+        assert_eq!(
+            fs::read(fx.cache.join("active.json")).unwrap(),
+            active_before,
+            "first fixture selection untouched by the second"
+        );
+        let _ = fs::remove_dir_all(&fx.root);
+        let _ = fs::remove_dir_all(&fx2.root);
+    }
+
+    /// SAI-215 AC3: low space (injected budget) and a failed
+    /// staged probe retain the previous working selection
+    /// and publish no partial executable.
+    #[cfg(unix)]
+    #[test]
+    fn sai215_low_space_and_probe_failure_keep_selection() {
+        let Some(fx) = sai215_fixture("sai215-space", None) else {
+            eprintln!("NOT_RUN sai215_space: no real pair");
+            return;
+        };
+        install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let active_before = fs::read(fx.cache.join("active.json")).unwrap();
+
+        let mut low = sai215_request(&fx);
+        low.space_budget_bytes = Some(1);
+        let err = install_managed_provider(&low, None).unwrap_err();
+        assert_eq!(err.code, MANAGED_INSUFFICIENT_SPACE, "{err}");
+        assert_eq!(
+            fs::read(fx.cache.join("active.json")).unwrap(),
+            active_before
+        );
+        sync_managed_locked(&fx.project, "guide.mp4", Some(&fx.cache)).unwrap();
+
+        // Probe failure: ffprobe stub that prints a plausible
+        // version and exits 7 (metadata digests match the
+        // stub, so only the real probe can refuse it).
+        let stub = fx.root.join("stub-bundle");
+        fs::create_dir_all(&stub).unwrap();
+        fs::copy(fx.bundle.join("ffmpeg"), stub.join("ffmpeg")).unwrap();
+        fs::write(
+            stub.join("ffprobe"),
+            "#!/bin/sh\necho \"ffprobe version 9.0.2-stub\"\nexit 7\n",
+        )
+        .unwrap();
+        sai215_chmod_exec(&stub.join("ffmpeg"));
+        sai215_chmod_exec(&stub.join("ffprobe"));
+        let origin = fs::canonicalize(&stub)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let catalog = fx.root.join("catalog-stub.json");
+        let stub_digest = sai215_finalize(
+            &stub,
+            &catalog,
+            &origin,
+            "GPL-3.0-or-later",
+            "2030-01-01",
+            false,
+        );
+        let mut request = sai215_request(&fx);
+        request.source = Some(origin);
+        request.catalog_path = catalog;
+        let err = install_managed_provider(&request, None).unwrap_err();
+        assert_eq!(err.code, MANAGED_PROBE_FAILED, "{err}");
+        assert_eq!(
+            fs::read(fx.cache.join("active.json")).unwrap(),
+            active_before
+        );
+        assert!(
+            !managed_version_dir(&fx.cache, &stub_digest).exists(),
+            "failed probe publishes no version directory"
+        );
+        sync_managed_locked(&fx.project, "guide.mp4", Some(&fx.cache)).unwrap();
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-215 AC3: a concurrent install holding the cache
+    /// lock refuses the next request; after release the same
+    /// install proceeds.
+    #[cfg(unix)]
+    #[test]
+    fn sai215_concurrent_install_is_refused() {
+        let Some(fx) = sai215_fixture("sai215-concurrent", None) else {
+            eprintln!("NOT_RUN sai215_concurrent: no real pair");
+            return;
+        };
+        fs::create_dir_all(&fx.cache).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(fx.cache.join("install.lock"))
+            .unwrap();
+        held.try_lock().unwrap();
+        let err = install_managed_provider(&sai215_request(&fx), None).unwrap_err();
+        assert_eq!(err.code, MANAGED_INSTALL_IN_PROGRESS, "{err}");
+        assert!(!fx.cache.join("active.json").exists());
+        drop(held);
+        install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-215 AC4: with the cache gone, managed sync and
+    /// cache resolution fail explicitly — no download, no
+    /// substitution.
+    #[cfg(unix)]
+    #[test]
+    fn sai215_missing_cache_fails_explicitly() {
+        let Some(fx) = sai215_fixture("sai215-missing", None) else {
+            eprintln!("NOT_RUN sai215_missing: no real pair");
+            return;
+        };
+        install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let empty = fx.root.join("empty-cache");
+        let err = sync_managed_locked(&fx.project, "guide.mp4", Some(&empty)).unwrap_err();
+        assert_eq!(err.code, MANAGED_CACHE_MISSING, "{err}");
+        assert!(err.message.contains("tools install"), "{err}");
+        let err = match resolve_managed_cache(&fx.project, "guide.mp4", Some(&empty)) {
+            Err(e) => e,
+            Ok(_) => panic!("missing cache must fail explicitly"),
+        };
+        assert_eq!(err.code, MANAGED_CACHE_MISSING, "{err}");
+        // And with the version removed from the real cache.
+        fs::remove_dir_all(managed_version_dir(&fx.cache, &fx.bundle_digest)).unwrap();
+        let err = sync_managed_locked(&fx.project, "guide.mp4", Some(&fx.cache)).unwrap_err();
+        assert_eq!(err.code, MANAGED_CACHE_MISSING, "{err}");
+        let _ = fs::remove_dir_all(&fx.root);
     }
 }

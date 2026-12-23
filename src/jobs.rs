@@ -421,6 +421,57 @@ impl JobGrant {
     }
 }
 
+/// Capabilities a principal presents for provider
+/// maintenance (SAI-215): installing a managed media
+/// provider into the private user cache is a maintenance
+/// action, never a side effect of reading, diagnosing,
+/// encoding through a recipe or any other surface. Only a
+/// grant built with [`Self::owner`] covers it; a read-only
+/// grant (the kind `doctor`, recipe/MCP guests and status
+/// surfaces hold) is refused with [`PERMISSION_DENIED`]
+/// before anything is fetched, staged or written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaintenanceGrant {
+    /// Declared principal identity (never a credential).
+    pub principal: String,
+    /// May perform provider maintenance (managed install).
+    pub maintenance: bool,
+}
+
+impl MaintenanceGrant {
+    /// The full maintenance grant: managed provider install
+    /// may proceed under it (after every other verification).
+    pub fn owner(principal: impl Into<String>) -> Self {
+        Self {
+            principal: principal.into(),
+            maintenance: true,
+        }
+    }
+    /// Read-only grant: may observe plans and reports, and
+    /// can never trigger maintenance.
+    pub fn read_only(principal: impl Into<String>) -> Self {
+        Self {
+            principal: principal.into(),
+            maintenance: false,
+        }
+    }
+    /// Refuses with [`PERMISSION_DENIED`] when this grant
+    /// does not cover maintenance.
+    pub fn require_maintenance(&self) -> Result<(), JobError> {
+        if !self.maintenance {
+            return Err(JobError::new(
+                PERMISSION_DENIED,
+                format!(
+                    "principal \"{}\" may not perform provider maintenance: the grant does not cover this action; \
+                     maintenance requires an explicit owner grant on the `tools install` command only",
+                    self.principal
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Declared state of a job (AC2 vocabulary, published names).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -2463,5 +2514,21 @@ mod tests {
             "refused execute alters nothing"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-215: only an owner maintenance grant covers a
+    /// managed provider install; a read-only grant (the kind
+    /// doctor/recipe/MCP guests hold) is refused before any
+    /// maintenance step runs.
+    #[test]
+    fn sai215_only_owner_maintenance_grant_covers_install() {
+        let owner = MaintenanceGrant::owner("local-owner");
+        assert!(owner.maintenance);
+        owner.require_maintenance().unwrap();
+
+        let read_only = MaintenanceGrant::read_only("guest");
+        let err = read_only.require_maintenance().unwrap_err();
+        assert_eq!(err.code, PERMISSION_DENIED);
+        assert!(err.message.contains("guest"), "{err}");
     }
 }
