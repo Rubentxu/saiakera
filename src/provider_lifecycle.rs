@@ -185,6 +185,24 @@ impl DesiredProfile {
         }
     }
 
+    /// The privately installed ComfyUI desired profile
+    /// (SAI-232): a retained runtime whose staged probe
+    /// verified the real node catalog. The store and
+    /// manifests stay owned by
+    /// [`crate::media_install`]; this projection only
+    /// names the required capability, so generic
+    /// plan/verify refuse a runtime that cannot show a
+    /// verified catalog.
+    pub fn comfy_runtime() -> Self {
+        Self {
+            provider_id: "comfy-ui".to_string(),
+            target: "comfy-runtime".to_string(),
+            required_capabilities: vec!["comfy.catalog_verified".to_string()],
+            platform: None,
+            space_budget_bytes: None,
+        }
+    }
+
     /// Blake3 of the canonical desired profile: the
     /// fingerprint plan digests and stale checks bind.
     pub fn profile_digest(&self) -> String {

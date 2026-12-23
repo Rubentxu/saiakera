@@ -2897,7 +2897,7 @@ fn managed_hashed_file(path: &Path) -> Result<(u64, String), GuideError> {
     crate::project::file_identity_digest(path).map_err(|e| GuideError::new(e.code, e.message))
 }
 
-fn managed_write_synced(path: &Path, bytes: &[u8], mode: u32) -> Result<(), GuideError> {
+pub(crate) fn managed_write_synced(path: &Path, bytes: &[u8], mode: u32) -> Result<(), GuideError> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2930,7 +2930,7 @@ fn managed_crash(point: ManagedCrashPoint) -> GuideError {
 /// Takes the per-cache install lock (SAI-215, reused by
 /// SAI-216 update/rollback): one activation at a time per
 /// cache; a concurrent request is refused before staging.
-fn managed_acquire_cache_lock(root: &Path) -> Result<fs::File, GuideError> {
+pub(crate) fn managed_acquire_cache_lock(root: &Path) -> Result<fs::File, GuideError> {
     let lock_path = root.join("install.lock");
     let lock_file = fs::OpenOptions::new()
         .read(true)
@@ -2963,7 +2963,7 @@ fn managed_acquire_cache_lock(root: &Path) -> Result<fs::File, GuideError> {
 /// Clears staging leftovers from crashed activations:
 /// staged trees are never referenced by the active
 /// selection, so removing them cannot break a live pair.
-fn managed_clear_stale_stages(root: &Path) {
+pub(crate) fn managed_clear_stale_stages(root: &Path) {
     if let Ok(entries) = fs::read_dir(root) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();

@@ -345,6 +345,15 @@
 //!   cost, reuse diffs) with no graphical dependency; the
 //!   optional `vector-render` feature adds one headless CPU
 //!   rasterizer ([`vector::render`]) behind the same boundary.
+//! - [`media_install`] (SAI-232): private headless
+//!   ComfyUI installation from a pinned, grant-bound
+//!   plan — pinned comfy-cli over an explicit private
+//!   workspace with a sanitized environment (no global
+//!   venv, global Python or implicit recent workspace),
+//!   SAI-215-shaped staged commit (version, active,
+//!   history) with crash recovery, real SAI-225 probe of
+//!   the staged tree, declared download/disk budgets,
+//!   and the SAI-226 adapter over retained manifests.
 //! - [`provider_lifecycle`] (SAI-226): the shared provider
 //!   lifecycle contract (discover, read-only plan, verify,
 //!   activate, rollback) naming the concrete SAI-214/215/216
@@ -386,6 +395,7 @@ pub mod look;
 pub mod mcp;
 pub mod media_comfy;
 pub mod media_deps;
+pub mod media_install;
 pub mod media_recipe;
 pub mod modules;
 pub mod motion;

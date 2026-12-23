@@ -82,6 +82,8 @@ import type {
   ComfyComposedBlueprint,
   ComfyEvidence,
   ComfyPromptValidationReport,
+  ComfyInstallPlan,
+  ComfyInstallStatus,
   ComfyRecipePlan,
   MediaRecipeDescribeReport,
 } from "./generated.js";
@@ -94,6 +96,10 @@ import type {
   ComfyRecipeRunRequest,
   MediaRecipeRequestInput,
 } from "./media-recipe.js";
+import type {
+  ComfyInstallPlanOptions,
+  ComfyInstallStatusOptions,
+} from "./media-install.js";
 import { SaiakeraInputError, SaiakeraTransportError } from "./errors.js";
 import {
   AuthoringPlan,
@@ -1792,6 +1798,52 @@ export class SaiakeraClient {
     if (options.endpoint !== undefined) flags.push(`--endpoint=${options.endpoint}`);
     if (options.timeoutMs !== undefined) flags.push(`--timeout-ms=${options.timeoutMs}`);
     return flags;
+  }
+
+  /**
+   * Plan a private headless ComfyUI installation
+   * read-only (SAI-232): `media install plan`. The
+   * report observes the pinned comfy-cli (version plus
+   * install help) and uv, and digests the approved
+   * minimal profile, budgets and target store; a
+   * missing tool or an unpinned comfy-cli degrades the
+   * plan (`status: "degraded"`) with named unknowns
+   * instead of failing. Applying the plan stays on the
+   * CLI maintenance surface (`media install apply
+   * --maintenance-grant --plan-digest=...`).
+   */
+  async comfyInstallPlan(
+    options: ComfyInstallPlanOptions = {},
+  ): Promise<ComfyInstallPlan> {
+    const args = ["media", "install", "plan"];
+    if (options.cachePath !== undefined) args.push(`--cache=${options.cachePath}`);
+    if (options.comfyCliPath !== undefined) args.push(`--comfy-cli=${options.comfyCliPath}`);
+    if (options.uvPath !== undefined) args.push(`--uv=${options.uvPath}`);
+    if (options.downloadBudgetBytes !== undefined) {
+      args.push(`--download-budget=${options.downloadBudgetBytes}`);
+    }
+    if (options.diskBudgetBytes !== undefined) {
+      args.push(`--disk-budget=${options.diskBudgetBytes}`);
+    }
+    if (options.timeoutMs !== undefined) args.push(`--timeout-ms=${options.timeoutMs}`);
+    const value = await this.#runOk(args, "media install plan", options.signal);
+    return value as unknown as ComfyInstallPlan;
+  }
+
+  /**
+   * Report the private ComfyUI store read-only
+   * (SAI-232): `media install status`. An empty store
+   * reports `installed: false` — the CPU baseline needs
+   * no Python to stay usable. Rollback stays on the CLI
+   * maintenance surface.
+   */
+  async comfyInstallStatus(
+    options: ComfyInstallStatusOptions = {},
+  ): Promise<ComfyInstallStatus> {
+    const args = ["media", "install", "status"];
+    if (options.cachePath !== undefined) args.push(`--cache=${options.cachePath}`);
+    const value = await this.#runOk(args, "media install status", options.signal);
+    return value as unknown as ComfyInstallStatus;
   }
 
   /**

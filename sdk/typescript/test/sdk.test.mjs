@@ -3693,6 +3693,71 @@ test("comfyRecipeDescribe/Plan/Run map to the Rust CLI contracts (AC2/AC3)", asy
   );
 });
 
+test("comfyInstallPlan/Status map to the Rust CLI contracts (SAI-232)", async () => {
+  const runs = [];
+  const planReport = {
+    schema: "saiakera.comfy-install-plan.v1",
+    status: "degraded",
+    read_only: true,
+    network: false,
+    plan_digest: "a".repeat(64),
+    target_cache_dir: "/tmp/sai232-cache",
+    sources: [],
+    download_budget_bytes: 24000000000,
+    disk_budget_bytes: 32000000000,
+    accelerator: "nvidia-cuda12.6",
+    python_series: "3.12",
+    pinned_comfy_cli: "1.33.0",
+    toolchain: [],
+    required_nodes: ["KSampler"],
+    platform: "linux-x86_64-gnu",
+    unknowns: ["comfy-cli is missing"],
+    counters: { tool_probes: 2, staging_writes: 0, new_world_samples: 0 },
+  };
+  const statusReport = {
+    schema: "saiakera.comfy-install-status.v1",
+    cache_dir: "/tmp/sai232-cache",
+    platform: "linux-x86_64-gnu",
+    installed: false,
+    active_instance_id: null,
+    active_version: null,
+    generations: [],
+    unknowns: [],
+  };
+  const transport = {
+    async run(request) {
+      runs.push(request.args);
+      const sub = request.args[2];
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify(sub === "plan" ? planReport : statusReport),
+        stderr: "",
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport });
+  const plan = await client.comfyInstallPlan({
+    cachePath: "/tmp/sai232-cache",
+    comfyCliPath: "/opt/comfy",
+    downloadBudgetBytes: 9000000000,
+  });
+  assert.equal(plan.schema, "saiakera.comfy-install-plan.v1");
+  assert.equal(plan.pinned_comfy_cli, "1.33.0");
+  assert.deepEqual(runs[0], [
+    "media",
+    "install",
+    "plan",
+    "--cache=/tmp/sai232-cache",
+    "--comfy-cli=/opt/comfy",
+    "--download-budget=9000000000",
+  ]);
+  const status = await client.comfyInstallStatus({ cachePath: "/tmp/sai232-cache" });
+  assert.equal(status.installed, false);
+  assert.deepEqual(runs[1], ["media", "install", "status", "--cache=/tmp/sai232-cache"]);
+  assert.equal(runs.length, 2, "one domain call is one transport run");
+  assert.equal(sdk.PINNED_COMFY_CLI_VERSION, "1.33.0");
+});
+
 test("comfyRecipeDescribe/Plan reach Rust and a tampered plan refuses before effects (real binary)", async (t) => {
   if (!BINARY) {
     t.skip("no saiakera binary resolvable (SAIKERA_BIN or cargo metadata)");

@@ -1039,6 +1039,11 @@ fn comfy_catalog_options(
 /// host-fixed endpoint snapshot — byte-identical to the CLI
 /// and SDK reports. Execution stays on the CLI/SDK job
 /// transports: this surface is read-only by design.
+/// SAI-232 adds `comfy_install_plan`/`comfy_install_status`:
+/// the read-only private-install plan and store status,
+/// byte-identical to the CLI and SDK reports. Applying or
+/// rolling back an install is maintenance and stays on
+/// the CLI only; this surface can never trigger it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoverArgs {
@@ -1065,6 +1070,10 @@ struct DiscoverArgs {
     /// Compiled declarative media-recipe plan (SAI-231),
     /// over the host-fixed adopted endpoint.
     comfy_recipe_plan: Option<ComfyRecipePlanArgs>,
+    /// Read-only private-install plan (SAI-232).
+    comfy_install_plan: Option<ComfyInstallPlanArgs>,
+    /// Read-only private-install store status (SAI-232).
+    comfy_install_status: Option<ComfyInstallStatusArgs>,
 }
 
 /// `comfy_recipe_describe` arguments (SAI-231): the recipe
@@ -1112,6 +1121,33 @@ struct ComfyRecipePlanArgs {
     authorized: Option<Vec<String>>,
     /// Optional aggregate runtime lock digest recorded in the plan.
     runtime_lock_digest: Option<String>,
+}
+
+/// `comfy_install_plan` arguments (SAI-232): the
+/// read-only pinned install plan. Applying the plan is
+/// maintenance and is never offered here.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComfyInstallPlanArgs {
+    /// Private store root the plan binds.
+    cache: Option<String>,
+    /// Named comfy-cli binary path.
+    comfy_cli: Option<String>,
+    /// Named uv binary path.
+    uv: Option<String>,
+    /// Grant-bound download budget override in bytes.
+    download_budget: Option<u64>,
+    /// Grant-bound disk budget override in bytes.
+    disk_budget: Option<u64>,
+}
+
+/// `comfy_install_status` arguments (SAI-232): read-only
+/// store diagnostics over retained generations.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComfyInstallStatusArgs {
+    /// Private store root to inspect.
+    cache: Option<String>,
 }
 
 /// Resolves one recipe id for the MCP recipe door (SAI-231);
@@ -2812,6 +2848,39 @@ impl Config {
                 &request,
                 Some(&snapshot),
                 None,
+            )?));
+        }
+        if let Some(plan) = &args.comfy_install_plan {
+            // SAI-232: read-only planning only. No grant
+            // exists on this surface, so nothing here can
+            // ever apply or roll back an install.
+            let cache_dir = crate::media_install::comfy_cache_root(
+                plan.cache.as_deref().map(std::path::Path::new),
+            );
+            let mut request = crate::media_install::minimal_install_request(cache_dir);
+            if let Some(value) = plan.download_budget {
+                request.download_budget_bytes = value;
+            }
+            if let Some(value) = plan.disk_budget {
+                request.disk_budget_bytes = value;
+            }
+            let mut toolchain = crate::media_install::ComfyInstallToolchain::from_path_dirs(&[]);
+            if let Some(path) = &plan.comfy_cli {
+                toolchain.comfy_cli = Some(std::path::PathBuf::from(path));
+            }
+            if let Some(path) = &plan.uv {
+                toolchain.uv = Some(std::path::PathBuf::from(path));
+            }
+            return Ok(json!(crate::media_install::plan_comfy_install(
+                &request, &toolchain,
+            )?));
+        }
+        if let Some(status) = &args.comfy_install_status {
+            let cache_dir = crate::media_install::comfy_cache_root(
+                status.cache.as_deref().map(std::path::Path::new),
+            );
+            return Ok(json!(crate::media_install::comfy_install_status(
+                &cache_dir,
             )?));
         }
         let mut out = json!({
@@ -5094,6 +5163,29 @@ fn tools_list(jobs: Option<JobActions>) -> Value {
                             "required": ["prompt", "model"],
                             "additionalProperties": false,
                         },
+                        // SAI-232: read-only install doors.
+                        // Applying a plan or rolling back is
+                        // maintenance and stays CLI-only;
+                        // schemas mirror the dispatch structs
+                        // field for field.
+                        "comfy_install_plan": {
+                            "type": "object",
+                            "properties": {
+                                "cache": {"type": "string"},
+                                "comfy_cli": {"type": "string"},
+                                "uv": {"type": "string"},
+                                "download_budget": {"type": "integer", "minimum": 0},
+                                "disk_budget": {"type": "integer", "minimum": 0},
+                            },
+                            "additionalProperties": false,
+                        },
+                        "comfy_install_status": {
+                            "type": "object",
+                            "properties": {
+                                "cache": {"type": "string"},
+                            },
+                            "additionalProperties": false,
+                        },
                     }),
                     &[],
                 ),
@@ -6364,6 +6456,78 @@ mod tests {
         assert!(
             unknown_text.contains("comfy_recipe_unknown"),
             "unknown recipe names its code: {unknown_text}"
+        );
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    /// SAI-232: the MCP install door publishes the same
+    /// read-only plan/status reports as the library, over
+    /// explicitly named (absent) tools and an empty store,
+    /// and offers no apply/rollback field at all.
+    #[test]
+    fn discover_comfy_install_matches_library_reports() {
+        let store = temp_store("comfy-install");
+        let missing_tool = store.join("no-such-comfy").display().to_string();
+        let missing_uv = store.join("no-such-uv").display().to_string();
+        let cache = store.join("cache");
+        let config = test_config(store.clone());
+        let responses = run_session(
+            &config,
+            &lines(&[
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+                call(
+                    2,
+                    "saiakera_discover",
+                    json!({"comfy_install_plan": {"cache": cache.display().to_string(), "comfy_cli": missing_tool, "uv": missing_uv}}),
+                ),
+                call(
+                    3,
+                    "saiakera_discover",
+                    json!({"comfy_install_status": {"cache": cache.display().to_string()}}),
+                ),
+            ]),
+        );
+        let listed = &by_id(&responses, 1)["result"]["tools"]
+            .as_array()
+            .expect("tools list");
+        let discover_tool = listed
+            .iter()
+            .find(|tool| tool["name"] == "saiakera_discover")
+            .expect("discover tool");
+        let schema_text = discover_tool["inputSchema"].to_string();
+        assert!(schema_text.contains("comfy_install_plan"), "{schema_text}");
+        assert!(
+            schema_text.contains("comfy_install_status"),
+            "{schema_text}"
+        );
+        assert!(
+            !schema_text.contains("comfy_install_apply"),
+            "maintenance stays off this surface: {schema_text}"
+        );
+
+        let library_toolchain = crate::media_install::ComfyInstallToolchain::new(
+            Some(store.join("no-such-comfy")),
+            Some(store.join("no-such-uv")),
+        );
+        let library_request = crate::media_install::minimal_install_request(cache.clone());
+        let library_plan =
+            crate::media_install::plan_comfy_install(&library_request, &library_toolchain)
+                .expect("library plan");
+        assert_eq!(library_plan.status, "degraded");
+        let planned = &by_id(&responses, 2)["result"]["structuredContent"];
+        assert_eq!(
+            *planned,
+            serde_json::to_value(&library_plan).expect("library plan value"),
+            "MCP and library publish the identical install plan"
+        );
+        let library_status =
+            crate::media_install::comfy_install_status(&cache).expect("library status");
+        assert!(!library_status.installed);
+        let reported = &by_id(&responses, 3)["result"]["structuredContent"];
+        assert_eq!(
+            *reported,
+            serde_json::to_value(&library_status).expect("library status value"),
+            "MCP and library publish the identical install status"
         );
         let _ = fs::remove_dir_all(&store);
     }

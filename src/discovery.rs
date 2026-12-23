@@ -1231,6 +1231,12 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
         crate::media_recipe::MediaRecipeDescribeReport
     );
     schema!("comfy_recipe_plan", crate::media_recipe::ComfyRecipePlan);
+    schema!("comfy_install_plan", crate::media_install::ComfyInstallPlan);
+    schema!(
+        "comfy_install_receipt",
+        crate::media_install::ComfyInstallReceipt
+    );
+    schema!("comfy_install_status", crate::media_install::ComfyInstallStatus);
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
         "cinematic_composition",
@@ -3095,6 +3101,109 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "comfy_deps_tool_missing",
         ],
         example: "saiakera media deps lock workflow.json --plan-digest=HEX --requirements=packaging==24.2",
+    },
+    OperationSpec {
+        name: "media-install-plan",
+        aliases: &["media install plan"],
+        summary: "Plan a private headless ComfyUI installation read-only: observe the pinned comfy-cli (version plus install help naming the uv route) and uv, and digest the approved minimal profile (pinned ComfyUI commit plus pinned checkpoint), the download/disk budgets and the target store, so an explicit maintenance grant at apply binds exactly what was reviewed; a missing tool or an unpinned comfy-cli degrades the plan with named unknowns and apply refuses it",
+        keywords: &[
+            "comfyui",
+            "media",
+            "install",
+            "provision",
+            "private",
+            "pinned",
+            "comfy-cli",
+            "uv",
+            "plan",
+            "budget",
+        ],
+        scope: "the private store target only; read-only planning over installed tool help and versions",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private store root the grant binds; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+            input(
+                "comfy_cli",
+                "string path",
+                None,
+                false,
+                Some("named comfy-cli binary; default resolves the trusted comfy name on PATH"),
+            ),
+            input(
+                "uv",
+                "string path",
+                None,
+                false,
+                Some("named uv binary; default resolves the trusted uv name on PATH"),
+            ),
+            input(
+                "download_budget",
+                "u64 bytes",
+                None,
+                false,
+                Some("grant-bound download budget in bytes; default the minimal-profile budget"),
+            ),
+            input(
+                "disk_budget",
+                "u64 bytes",
+                None,
+                false,
+                Some("grant-bound expanded-disk budget in bytes; default the minimal-profile budget"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-install-plan.v1 (ready/degraded status, pinned tool observations with install help, approved sources, budgets, target, required probe nodes, plan digest, counters)",
+        ],
+        effects: "bounded local version/help probes only; writes nothing, fetches nothing, installs nothing",
+        errors: &[
+            "comfy_install_invalid_request",
+        ],
+        example: "saiakera media install plan --cache=DIR --comfy-cli=PATH",
+    },
+    OperationSpec {
+        name: "media-install-status",
+        aliases: &["media install status"],
+        summary: "Report the private ComfyUI store read-only: retained generations with their observed ComfyUI/Python/torch versions and checkpoint digests, the active selection, and honest unknowns for unverifiable manifests; an empty store is a report (installed=false), so the CPU baseline stays usable without Python",
+        keywords: &[
+            "comfyui",
+            "media",
+            "install",
+            "status",
+            "diagnostics",
+            "generations",
+            "manifest",
+        ],
+        scope: "the private store target only; no server launch, no catalog fetch",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private store root to inspect; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-install-status.v1 (installed flag, active instance and version, generation summaries, unknowns)",
+        ],
+        effects: "reads store documents only; launches nothing, writes nothing",
+        errors: &[
+            "comfy_install_provision_failed",
+        ],
+        example: "saiakera media install status --cache=DIR",
     },
     OperationSpec {
         name: "media-recipe-describe",

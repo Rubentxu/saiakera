@@ -1,0 +1,190 @@
+{
+ "schema": "saiakera.sai232-real-evidence.v1",
+ "task": "SAI-232 (Saiakera-Media-2026-12-23-v2 key P02)",
+ "date": "2026-12-23",
+ "binary_note": "release binary built from origin/main bc16e21 plus the SAI-232 working tree (checkpoint commit a724459, amended with this evidence); copied to private /tmp/sai232-saiakera-bin before the run because the shared global CARGO_TARGET_DIR release artifact races with parallel workers (SAI-225 incident). --version string reports bc16e21 (build.rs VCS stamp of the base).",
+ "legs": {
+  "plan": {
+   "result": "PASS",
+   "command": "saiakera media install plan --cache=<CACHE> --comfy-cli=/tmp/sai230-comfy-venv/bin/comfy --uv=/home/rubentxu/.local/bin/uv",
+   "elapsed_s": 0.7,
+   "status": "ready",
+   "plan_digest": "b37618a5a7469a2411a96a8bba63f1ce3219208f1a96e1ccdfeb5fdfb21bd4b4",
+   "toolchain": [
+    {
+     "tool": "comfy-cli",
+     "path": "/tmp/sai230-comfy-venv/bin/comfy",
+     "version": "1.33.0",
+     "status": "observed",
+     "detail": "the binary answered its version probe and `install --help` help names `--fast-deps`"
+    },
+    {
+     "tool": "uv",
+     "path": "/home/rubentxu/.local/bin/uv",
+     "version": "0.13.5",
+     "status": "observed",
+     "detail": "the binary answered its version probe"
+    }
+   ],
+   "download_budget_bytes": 24000000000,
+   "disk_budget_bytes": 32000000000,
+   "writes": "none (cache dir did not exist after planning)"
+  },
+  "install_attempts_failed_then_pass": [
+   {
+    "attempt": 1,
+    "result": "FAIL (route bug, fixed)",
+    "cause": "comfy-cli 1.33.0: \"You can only specify the commit if the version is 'nightly'\" (usage_error, exit 2 from comfy). Fix: pass --version nightly with --commit <pin>."
+   },
+   {
+    "attempt": 2,
+    "result": "FAIL (route bug, fixed)",
+    "cause": "comfy-cli: install_target_not_git_repo -- a pre-created empty workspace dir is refused. Fix: provisioner/transaction no longer create the workspace; comfy-cli creates it as the clone target."
+   },
+   {
+    "attempt": 3,
+    "result": "FAIL (budget, by design)",
+    "elapsed_s": 283.13,
+    "cause": "staged download proxy 20817570162 bytes > declared 16000000000 budget; stage removed, active runtime unchanged (none yet). Fix: minimal-profile defaults raised to the measured reality (download 24 GB / disk 32 GB) and re-planned."
+   }
+  ],
+  "install_real": {
+   "result": "PASS",
+   "command": "saiakera media install apply --plan-digest=<plan_digest> --maintenance-grant --cache=<CACHE> --comfy-cli=/tmp/sai230-comfy-venv/bin/comfy --uv=/home/rubentxu/.local/bin/uv",
+   "elapsed_s": 326.88,
+   "receipt": {
+    "schema": "saiakera.comfy-install-receipt.v1",
+    "plan_digest": "b37618a5a7469a2411a96a8bba63f1ce3219208f1a96e1ccdfeb5fdfb21bd4b4",
+    "instance_id": "1d404ab6a33ac953c774f1861e767acbbe53e1486c13338eefb617cf77aba903",
+    "previous_instance_id": null,
+    "active": true,
+    "comfyui_version": "0.49.3",
+    "comfyui_commit": "a75193d3fb7218b5bc53d8be6f2542a6cbcc5def",
+    "python_version": "3.12.15",
+    "torch_version": "2.14.1+cu126",
+    "comfy_cli_version": "1.33.0",
+    "uv_version": "0.13.5",
+    "checkpoints": [
+     {
+      "filename": "v1-5-pruned-emaonly.safetensors",
+      "size_bytes": 4265146304,
+      "blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae"
+     }
+    ],
+    "server_version": "0.49.3",
+    "node_count": 1157,
+    "catalog_revision": "830d82d818c83eb7d2e14545a246f6035148cd70f41afeb40aa5ca113e69bfa4",
+    "devices": [
+     "cuda:0 NVIDIA GeForce RTX 4060 Ti : cudaMallocAsync"
+    ],
+    "download_budget_bytes": 24000000000,
+    "download_bytes_observed": 20811240827,
+    "disk_budget_bytes": 32000000000,
+    "staged_bytes": 12901338936,
+    "provision_duration_ms": 281254,
+    "probe_duration_ms": 40166,
+    "counters": {
+     "comfy_cli_runs": 2,
+     "staging_writes": 3,
+     "duration_ms": 326160,
+     "new_world_samples": 0
+    }
+   },
+   "checkpoint_blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+   "note": "checkpoint blake3 pinned into minimal_install_request expected_blake3 after this leg (same tree, amended commit)."
+  },
+  "probe_and_generation_real": {
+   "result": "PASS",
+   "server": "cd <CACHE>/versions/<instance>/workspace && .venv/bin/python main.py --listen 127.0.0.1 --port 8199 --disable-auto-launch (stopped after capture; port verified free)",
+   "doctor": {
+    "schema": "saiakera.comfy-doctor.v1",
+    "endpoint": "http://127.0.0.1:8199",
+    "available": true,
+    "status": "available",
+    "server_version": "0.49.3",
+    "server_os": "linux",
+    "devices": [
+     "cuda:0 NVIDIA GeForce RTX 4060 Ti : cudaMallocAsync"
+    ],
+    "checkpoints": [
+     "v1-5-pruned-emaonly.safetensors"
+    ],
+    "duration_ms": 717
+   },
+   "catalog": {
+    "node_count": 1157,
+    "total_matches": 1158,
+    "catalog_revision": "830d82d818c83eb7d2e14545a246f6035148cd70f41afeb40aa5ca113e69bfa4",
+    "limit": 5
+   },
+   "generation": {
+    "command": "saiakera media image /tmp/sai232-store --prompt='a red cube on a table, soft studio light' --negative='blurry, deformed' --model=v1-5-pruned-emaonly.safetensors --seed=42 --steps=4 --cfg=7 --width=256 --height=256 --idempotency-key=sai232-real-1 --expires=2027-12-31 --endpoint=http://127.0.0.1:8199",
+    "elapsed_s": 15.43,
+    "comfy_evidence": {
+     "adopted_existing": false,
+     "client_id": "defceb62d187c6f8f4d9d6b6fefd78edee6a9002480e0677c4b1bddfb437a911",
+     "duration_ms": 15425,
+     "endpoint": "http://127.0.0.1:8199",
+     "image_blake3": "1b8b4c8be24adc135c8ef2593af030c3cad8b5fec5fba0754444b547ffd4ea50",
+     "image_bytes": 66751,
+     "prompt_id": "f1d89385-5854-4317-88d8-92abdd7e4ab4",
+     "server_version": "0.49.3",
+     "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+    },
+    "job": {
+     "job_id": "job-3230c7d786395a9e18bd0f7253106b83",
+     "state": "complete",
+     "backend": "comfy-image-v1+wf-4785120ffdd88b99-mt-fe249735ebef7708"
+    },
+    "handle": {
+     "base_id": "job-3230c7d786395a9e18bd0f7253106b83",
+     "blake3_hex": "1b8b4c8be24adc135c8ef2593af030c3cad8b5fec5fba0754444b547ffd4ea50",
+     "expires_on": "2027-12-31",
+     "generation": 1,
+     "job_id": "job-3230c7d786395a9e18bd0f7253106b83",
+     "path": "artifacts/job-3230c7d786395a9e18bd0f7253106b83.bin",
+     "project_id": "project-1eb7072d7eea1060c6275381000e7a96",
+     "size_bytes": 66751
+    },
+    "committed_copy": "evidence/sai232-comfy-real.png (byte-identical copy of the published artifact)"
+   },
+   "status_after": {
+    "installed": true,
+    "active_instance_id": "1d404ab6a33ac953c774f1861e767acbbe53e1486c13338eefb617cf77aba903",
+    "active_version": "0.49.3",
+    "generations": 1
+   },
+   "gpu": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 620.85.02"
+  },
+  "mock_contract": {
+   "result": "PASS",
+   "unit": "src/media_install.rs #[cfg(test)] (5 tests: sanitized env, version token, invalid requests, degraded plan, manifest identity)",
+   "integration": "tests/sai232_comfy_install.rs (10 tests: ready/stable plan writes nothing, happy install+status+SAI-226 adapter/lifecycle, no-grant and stale-digest refusals keep active, budget/probe/provision failures keep active with no committed stage, unpinned comfy-cli refused, crash AfterStage/AfterVersionCommit/AfterActiveWrite leave one working selection and rerun recovers idempotently, offline grant-bound rollback, empty-store status report)",
+   "mcp": "src/mcp.rs discover_comfy_install_matches_library_reports (1 test: identical plan/status JSON as library, no apply field in tools/list schema)",
+   "sdk": "sdk/typescript/test/sdk.test.mjs comfyInstallPlan/Status map to the Rust CLI contracts (1 test, injected transport)"
+  }
+ },
+ "counters": {
+  "unit_tests": 5,
+  "integration_tests": 10,
+  "mcp_tests": 1,
+  "sdk_tests": 1
+ },
+ "honest_limits": [
+  "The real install burned ~21 GB of downloads across attempts 3+4 (failed-budget attempt's stage was removed). Budgets are enforced on the observed proxy after provisioning, not mid-download; a mid-flight abort would need installer cooperation comfy-cli does not offer.",
+  "Download proxy = stage uv cache + workspace .git + checkpoint bytes. It is an observed lower bound of wire bytes (HTTP overhead excluded), declared as such in the receipt.",
+  "Private install lived in an ephemeral cache on DiscoAgentic (deleted after capture); reproduce with the commands below. No model/GPU/server state persists in the repo.",
+  "Image bytes are a diffusion sample, not bit-reproducible across GPU stacks; the receipt binds this run only.",
+  "Probe/generation used loopback port 8199 with the venv python from the staged workspace; no frontend or Electron was required or launched (--disable-auto-launch).",
+  "Default budgets were raised from initial guesses (12/20 GB) to measured reality (24/32 GB) after attempt 3; attempt history is recorded above instead of erased."
+ ],
+ "reproduce": [
+  "uv venv --python 3.12 /tmp/sai232-comfy-venv && /tmp/sai232-comfy-venv/bin/pip install comfy-cli==1.33.0  # or reuse the SAI-230 venv",
+  "saiakera media install plan --cache=DIR --comfy-cli=/tmp/sai232-comfy-venv/bin/comfy --uv=$(which uv)",
+  "saiakera media install apply --plan-digest=<digest from plan> --maintenance-grant --cache=DIR --comfy-cli=/tmp/sai232-comfy-venv/bin/comfy --uv=$(which uv)",
+  "saiakera media install status --cache=DIR",
+  "cd DIR/versions/<instance>/workspace && .venv/bin/python main.py --listen 127.0.0.1 --port 8199 --disable-auto-launch",
+  "saiakera media doctor --endpoint=http://127.0.0.1:8199 && saiakera media catalog search --endpoint=http://127.0.0.1:8199 --limit=5",
+  "saiakera media image STORE --prompt='a red cube on a table, soft studio light' --negative='blurry, deformed' --model=v1-5-pruned-emaonly.safetensors --seed=42 --steps=4 --cfg=7 --width=256 --height=256 --idempotency-key=sai232-real-1 --expires=2027-12-31 --endpoint=http://127.0.0.1:8199"
+ ]
+}
