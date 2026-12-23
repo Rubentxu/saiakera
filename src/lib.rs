@@ -310,7 +310,11 @@
 //!   resubmission, scoped cancellation with no global
 //!   interrupt, and verified artifact plus receipt through
 //!   [`jobs`]; absence of the server degrades to a precise
-//!   diagnosis, never to a base-install failure.
+//!   diagnosis, never to a base-install failure. SAI-227 adds
+//!   bounded catalog discovery over the same endpoint: one
+//!   pure snapshot type behind SDK, CLI (`media catalog`) and
+//!   MCP search/describe under a canonical catalog revision,
+//!   with separated presence axes and verbatim custom types.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned

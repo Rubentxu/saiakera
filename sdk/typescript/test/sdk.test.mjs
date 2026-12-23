@@ -179,6 +179,139 @@ test("injected transport: one run maps a clock range with branded rows (AC3)", a
   assert.equal(String(range.pauses[0].shot), "B");
 });
 
+test("injected transport: comfy catalog search/describe map one CLI run each (SAI-227)", async () => {
+  const revision = "d".repeat(64);
+  const runs = [];
+  const searchReport = {
+    schema: "saiakera.comfy-catalog-search.v1",
+    endpoint: "http://127.0.0.1:8188",
+    catalog_revision: revision,
+    query: "acme",
+    kind: "node",
+    limit: 2,
+    offset: 0,
+    total_matches: 1,
+    node_count: 8,
+    model_count: 3,
+    entries: [
+      {
+        id: "AcmeCustomWidget",
+        kind: "node",
+        display_name: "AcmeCustomWidget",
+        category: "acme",
+        python_module: "custom_nodes.acme.widgets",
+        output_types: ["ACME_OUTPUT"],
+        flags: {
+          declared: false,
+          observed: true,
+          installed: true,
+          obtainable: true,
+          compatible: true,
+          verified: false,
+          authorized: true,
+          known: false,
+          custom: true,
+        },
+      },
+    ],
+    diagnostics: [
+      {
+        code: "comfy_model_missing",
+        kind: "model",
+        name: "absent.gguf",
+        message: "required model is not cataloged",
+      },
+    ],
+  };
+  const describeReport = {
+    schema: "saiakera.comfy-catalog-describe.v1",
+    endpoint: "http://127.0.0.1:8188",
+    catalog_revision: revision,
+    id: "AcmeCustomWidget",
+    kind: "node",
+    display_name: "AcmeCustomWidget",
+    category: "acme",
+    python_module: "custom_nodes.acme.widgets",
+    output_node: false,
+    flags: searchReport.entries[0].flags,
+    inputs: [
+      { name: "widget", section: "required", type: "ACME_WIDGET" },
+      { name: "gadget", section: "optional", type: "ACME_GADGET_TYPE" },
+    ],
+    outputs: [{ name: "result", type: "ACME_OUTPUT" }],
+  };
+  const transport = {
+    async run(request) {
+      runs.push(request.args);
+      const isSearch = request.args[2] === "search";
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify(isSearch ? searchReport : describeReport),
+        stderr: "",
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport });
+  const page = await client.comfyCatalogSearch({
+    query: "acme",
+    kind: "node",
+    limit: 2,
+    requiredModels: ["absent.gguf"],
+    authorized: ["AcmeCustomWidget"],
+    endpoint: "http://127.0.0.1:8188",
+  });
+  assert.deepEqual(runs[0], [
+    "media",
+    "catalog",
+    "search",
+    "--query=acme",
+    "--kind=node",
+    "--limit=2",
+    "--required-models=absent.gguf",
+    "--authorized=AcmeCustomWidget",
+    "--endpoint=http://127.0.0.1:8188",
+  ]);
+  assert.equal(page.catalog_revision, revision);
+  assert.equal(page.total_matches, 1);
+  assert.equal(page.entries[0].flags.custom, true);
+  assert.equal(page.entries[0].flags.verified, false);
+  assert.equal(page.diagnostics[0].code, "comfy_model_missing");
+  const card = await client.comfyCatalogDescribe("AcmeCustomWidget", {
+    expectedRevision: revision,
+  });
+  assert.deepEqual(runs[1], [
+    "media",
+    "catalog",
+    "describe",
+    "AcmeCustomWidget",
+    `--expected-revision=${revision}`,
+  ]);
+  assert.equal(card.inputs[0].type, "ACME_WIDGET", "unknown custom types preserved verbatim");
+  assert.equal(card.outputs[0].type, "ACME_OUTPUT");
+  assert.equal(runs.length, 2, "one domain call is one transport run");
+
+  const stale = {
+    async run() {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: JSON.stringify({
+          error: { code: "comfy_catalog_stale", message: "stale revision", path: null },
+        }),
+      };
+    },
+  };
+  const staleClient = createSaiakeraClient({ transport: stale });
+  await assert.rejects(
+    staleClient.comfyCatalogSearch({ expectedRevision: "0".repeat(64) }),
+    (error) => {
+      assert.ok(error instanceof SaiakeraInputError);
+      assert.equal(error.code, "comfy_catalog_stale");
+      return true;
+    },
+  );
+});
+
 test("injected transport: take-aware envelope keeps effective revision distinct (AC5)", async () => {
   const effective = "b".repeat(64);
   const take = "c".repeat(64);

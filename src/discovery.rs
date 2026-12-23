@@ -243,6 +243,8 @@ const JOB_SUBCOMMANDS: &[SubcommandSpec] = &[
 ];
 /// `media` suboperations (SAI-225): read-only adoption doctor
 /// and one headless ComfyUI image through the job store.
+/// SAI-227 adds the bounded catalog door (`catalog search` /
+/// `catalog describe`) over the same adopted endpoint.
 const MEDIA_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
         name: "doctor",
@@ -250,6 +252,10 @@ const MEDIA_SUBCOMMANDS: &[SubcommandSpec] = &[
     },
     SubcommandSpec {
         name: "image",
+        aliases: &[],
+    },
+    SubcommandSpec {
+        name: "catalog",
         aliases: &[],
     },
 ];
@@ -559,7 +565,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "media",
         aliases: &[],
-        summary: "Adopt a local ComfyUI endpoint read-only and render headless images through the existing job contract (doctor, image)",
+        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe)",
         subcommands: MEDIA_SUBCOMMANDS,
     },
     CommandSpec {
@@ -698,7 +704,7 @@ pub const CINEMATIC_OPERATIONS: &[CinematicOpSpec] = &[
 pub const MCP_TOOLS: &[McpToolSpec] = &[
     McpToolSpec {
         name: "saiakera_discover",
-        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, and with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep. Read-only.",
+        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep, and with comfy_catalog_search or comfy_catalog_describe, one bounded paginated page or one card of the host-adopted local ComfyUI node/model catalog under its catalog revision (declared, observed, installed, obtainable, compatible, verified and authorized stay separate; unknown custom types are preserved verbatim). Read-only.",
         mirrors: "capabilities + schema",
         read_only: true,
     },
@@ -1149,6 +1155,14 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!("job_receipt", crate::jobs::PublishReceipt);
     schema!("comfy_doctor_report", crate::media_comfy::ComfyDoctorReport);
     schema!("comfy_evidence", crate::media_comfy::ComfyEvidence);
+    schema!(
+        "comfy_catalog_search_report",
+        crate::media_comfy::ComfyCatalogSearchReport
+    );
+    schema!(
+        "comfy_catalog_describe_report",
+        crate::media_comfy::ComfyCatalogDescribeReport
+    );
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
         "cinematic_composition",
@@ -2511,6 +2525,153 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "permiso_denegado",
         ],
         example: "saiakera media image STORE --prompt=TEXT --model=MODEL.safetensors --idempotency-key=K --expires=YYYY-MM-DD",
+    },
+    OperationSpec {
+        name: "media-catalog-search",
+        aliases: &["media catalog search"],
+        summary: "Search the adopted local ComfyUI node and model catalog in one bounded page under its catalog revision: observed resources plus declared-but-missing requirements, with declared, observed, installed, obtainable, compatible, verified and authorized kept separate and unknown custom types preserved; the whole catalog is never returned in one answer",
+        keywords: &[
+            "comfyui",
+            "media",
+            "catalog",
+            "search",
+            "nodes",
+            "models",
+            "installed",
+            "pagination",
+        ],
+        scope: "existing local ComfyUI endpoint catalog (read-only)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "query",
+                "string",
+                None,
+                false,
+                Some("case-insensitive substring; empty matches all, paginated"),
+            ),
+            input("kind", "string enum node|model", None, false, None),
+            input(
+                "limit",
+                "integer",
+                None,
+                false,
+                Some("page size, clamped to 50; 0 means 20"),
+            ),
+            input("offset", "integer", None, false, None),
+            input(
+                "expected_revision",
+                "string hex",
+                None,
+                false,
+                Some("catalog revision from an earlier search; a mismatch is comfy_catalog_stale"),
+            ),
+            input(
+                "required_models",
+                "string list",
+                None,
+                false,
+                Some("comma-separated on the CLI; missing models are bounded diagnostics"),
+            ),
+            input("required_nodes", "string list", None, false, None),
+            input(
+                "required_node_packages",
+                "string list",
+                None,
+                false,
+                Some("python_module prefixes; missing packages are bounded diagnostics"),
+            ),
+            input(
+                "authorized",
+                "string list",
+                None,
+                false,
+                Some("resource ids the caller authorizes; presence alone never authorizes"),
+            ),
+            input(
+                "endpoint",
+                "string URL",
+                None,
+                false,
+                Some(
+                    "loopback HTTP origin; default SAIAKERA_COMFY_ENDPOINT or http://127.0.0.1:8188",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-catalog-search.v1 (one bounded page with catalog revision, totals, next offset and diagnostics)",
+        ],
+        effects: "read-only GET probes over loopback HTTP; submits nothing, installs nothing, mutates nothing; the server document is bounded and refused whole when oversized",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_catalog_endpoint_absent",
+            "comfy_catalog_oversized",
+            "comfy_catalog_stale",
+            "comfy_invalid_catalog_request",
+            "comfy_incompatible_backend",
+            "comfy_unprotected_transport",
+        ],
+        example: "saiakera media catalog search --query=ksampler --limit=20 --offset=0",
+    },
+    OperationSpec {
+        name: "media-catalog-describe",
+        aliases: &["media catalog describe"],
+        summary: "Describe one observed ComfyUI node or model from the adopted endpoint catalog under its catalog revision: inputs and outputs with raw server type strings preserved verbatim (unknown custom types included), separated presence axes, and bounded missing-requirement diagnostics",
+        keywords: &[
+            "comfyui", "media", "catalog", "describe", "node", "model", "custom", "types",
+        ],
+        scope: "existing local ComfyUI endpoint catalog (read-only)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "id",
+                "string",
+                None,
+                true,
+                Some("exact node class type or model filename"),
+            ),
+            input(
+                "expected_revision",
+                "string hex",
+                None,
+                false,
+                Some("catalog revision from an earlier search; a mismatch is comfy_catalog_stale"),
+            ),
+            input("required_models", "string list", None, false, None),
+            input("required_nodes", "string list", None, false, None),
+            input("required_node_packages", "string list", None, false, None),
+            input("authorized", "string list", None, false, None),
+            input(
+                "endpoint",
+                "string URL",
+                None,
+                false,
+                Some(
+                    "loopback HTTP origin; default SAIAKERA_COMFY_ENDPOINT or http://127.0.0.1:8188",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-catalog-describe.v1 (one resource card with catalog revision and diagnostics)",
+        ],
+        effects: "read-only GET probes over loopback HTTP; submits nothing, installs nothing, mutates nothing",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_catalog_endpoint_absent",
+            "comfy_catalog_oversized",
+            "comfy_catalog_stale",
+            "comfy_invalid_catalog_request",
+            "comfy_incompatible_backend",
+            "comfy_node_unavailable",
+            "comfy_unprotected_transport",
+        ],
+        example: "saiakera media catalog describe KSampler",
     },
     // SAI-154: the Orbe v2.1 authoring operations join the same
     // catalog, so a filtered topic query and the lens route

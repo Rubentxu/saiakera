@@ -26,6 +26,8 @@
 // - `runJob(id)`       -> `job run DIR ID`
 // - `jobStatus(id)`    -> `job status DIR ID`
 // - `cancelJob(id)`    -> `job cancel DIR ID --reason=CODE`
+// - `comfyCatalogSearch(opts)` -> `media catalog search [...]` (SAI-227)
+// - `comfyCatalogDescribe(id, opts)` -> `media catalog describe ID [...]`
 //
 // No clock arithmetic, range validation or measurement rule is
 // re-implemented here: invalid frames, oversized ranges and
@@ -61,6 +63,14 @@ import {
   TopicReport,
   VersionReport,
 } from "./discovery-types.js";
+import {
+  ComfyCatalogOptions,
+  ComfyCatalogSearchOptions,
+} from "./media.js";
+import type {
+  ComfyCatalogDescribeReport,
+  ComfyCatalogSearchReport,
+} from "./generated.js";
 import { SaiakeraInputError, SaiakeraTransportError } from "./errors.js";
 import {
   AuthoringPlan,
@@ -1338,6 +1348,71 @@ export class SaiakeraClient {
       job: jobViewFromWire(jobRaw as Record<string, unknown>),
       applied: value["applied"] === true,
     };
+  }
+
+  /**
+   * One bounded page of the adopted local ComfyUI catalog
+   * (SAI-227): `media catalog search`. The report carries the
+   * canonical catalog revision, totals and next offset;
+   * declared-but-missing requirements appear as entries with
+   * observed/installed false plus bounded diagnostics. A
+   * stale `expectedRevision` throws SaiakeraInputError with
+   * Rust's `comfy_catalog_stale` code.
+   */
+  async comfyCatalogSearch(
+    options: ComfyCatalogSearchOptions = {},
+  ): Promise<ComfyCatalogSearchReport> {
+    const args = ["media", "catalog", "search"];
+    if (options.query !== undefined) args.push(`--query=${options.query}`);
+    if (options.kind !== undefined) args.push(`--kind=${options.kind}`);
+    if (options.limit !== undefined) args.push(`--limit=${options.limit}`);
+    if (options.offset !== undefined) args.push(`--offset=${options.offset}`);
+    args.push(...this.#comfyCatalogFlags(options));
+    const value = await this.#runOk(args, "media catalog search", options.signal);
+    return value as unknown as ComfyCatalogSearchReport;
+  }
+
+  /**
+   * One resource card of the adopted local ComfyUI catalog
+   * (SAI-227): `media catalog describe ID`. Raw server type
+   * strings (unknown custom types included) are preserved
+   * verbatim; an unobserved id throws SaiakeraInputError with
+   * Rust's `comfy_node_unavailable` code.
+   */
+  async comfyCatalogDescribe(
+    id: string,
+    options: ComfyCatalogOptions = {},
+  ): Promise<ComfyCatalogDescribeReport> {
+    const args = [
+      "media",
+      "catalog",
+      "describe",
+      id,
+      ...this.#comfyCatalogFlags(options),
+    ];
+    const value = await this.#runOk(args, "media catalog describe", options.signal);
+    return value as unknown as ComfyCatalogDescribeReport;
+  }
+
+  /** Shared SAI-227 catalog flags; lists travel comma-separated. */
+  #comfyCatalogFlags(options: ComfyCatalogOptions): string[] {
+    const flags: string[] = [];
+    const csv = (flag: string, values?: string[]) => {
+      if (values !== undefined && values.length > 0) {
+        flags.push(`${flag}=${values.join(",")}`);
+      }
+    };
+    if (options.expectedRevision !== undefined) {
+      flags.push(`--expected-revision=${options.expectedRevision}`);
+    }
+    csv("--required-models", options.requiredModels);
+    csv("--required-nodes", options.requiredNodes);
+    csv("--required-node-packages", options.requiredNodePackages);
+    csv("--authorized", options.authorized);
+    if (options.endpoint !== undefined) {
+      flags.push(`--endpoint=${options.endpoint}`);
+    }
+    return flags;
   }
 }
 

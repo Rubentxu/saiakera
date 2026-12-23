@@ -506,6 +506,37 @@ digest, a bounded-expiry handle and a matching receipt. A
 grant held for status alone (another `client` is not the
 owner) can never cancel. No remote or paid call occurs.
 
+## ComfyUI catalog discovery (SAI-227)
+
+Two read-only calls page through the adopted local ComfyUI
+node/model catalog without ever loading the whole catalog
+into one answer:
+
+```ts
+const page = await sai.comfyCatalogSearch({
+  query: "sampler",
+  kind: "node",
+  limit: 20,
+  requiredModels: ["v1-5-pruned-emaonly.safetensors"],
+  authorized: ["KSampler"],
+});
+const card = await sai.comfyCatalogDescribe("KSampler", {
+  expectedRevision: page.catalog_revision,
+});
+```
+
+Each report carries the canonical `catalog_revision`
+(blake3 of the sorted server document); a mismatched
+`expectedRevision` throws with Rust's `comfy_catalog_stale`.
+Presence axes stay separate per resource — `declared`,
+`observed`, `installed`, `obtainable`, `compatible`,
+`verified` (always false from presence alone) and
+`authorized` — missing model/node/node-package requirements
+arrive as bounded `diagnostics`, and unknown custom
+node/input/output types are preserved verbatim. The MCP
+mirror is `saiakera_discover` with `comfy_catalog_search` /
+`comfy_catalog_describe` over the host-fixed endpoint.
+
 Note: `describe` reports availability under the current grant.
 In a CLI build without the `mcp` feature the clock-range card
 is present with full inputs and limits but `available: false`

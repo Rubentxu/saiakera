@@ -352,6 +352,11 @@ pub struct Config {
     /// (SAI-203); `None` until one is recorded. Discovery
     /// rechecks it before reporting the route `verified`.
     isolated_verification: Option<crate::discovery::IsolatedVerification>,
+    /// Host-fixed adopted ComfyUI endpoint for the bounded
+    /// catalog door (SAI-227, `--comfy-endpoint`); `None`
+    /// adopts `SAIAKERA_COMFY_ENDPOINT` or the loopback
+    /// default per call. Clients never supply the endpoint.
+    comfy_endpoint: Option<String>,
 }
 
 /// Retained recipe state of one MCP session (SAI-156).
@@ -439,6 +444,7 @@ impl Config {
         let mut timeline: Option<String> = None;
         let mut jobs: Option<String> = None;
         let mut job_actions: Option<String> = None;
+        let mut comfy_endpoint: Option<String> = None;
         let mut i = 0;
         while i < args.len() {
             let arg = &args[i];
@@ -456,6 +462,7 @@ impl Config {
                 "--timeline" => &mut timeline,
                 "--jobs" => &mut jobs,
                 "--job-actions" => &mut job_actions,
+                "--comfy-endpoint" => &mut comfy_endpoint,
                 other => return Err(format!("Unrecognized mcp option: {other}").into()),
             };
             if slot.is_some() || (inline.is_some() && inline == Some("")) {
@@ -578,6 +585,7 @@ impl Config {
             job_actions,
             retained: RefCell::new(RetainedRecipes::default()),
             isolated_verification: None,
+            comfy_endpoint,
         };
         config.validate_startup()?;
         Ok(config)
@@ -586,6 +594,12 @@ impl Config {
     /// Loads and validates what is fixed once at startup; each request reads documents again, so a revision changed on disk is detected
     /// as `stale_revision` against the one the client indicated.
     fn validate_startup(&self) -> Result<(), Box<dyn Error>> {
+        // SAI-227: a host-fixed comfy endpoint must already be
+        // a valid loopback origin; clients can never widen it.
+        if let Some(endpoint) = &self.comfy_endpoint {
+            crate::media_comfy::ComfyConfig::new(endpoint)
+                .map_err(|error| -> Box<dyn Error> { error.message.into() })?;
+        }
         if self.scene.is_some() {
             self.load_scene()?;
         }
@@ -938,6 +952,67 @@ struct ReadFrameArgs {
     base_revision: Option<String>,
 }
 
+/// `comfy_catalog_search` arguments (SAI-227): one bounded
+/// page of the host-fixed adopted ComfyUI catalog. The
+/// endpoint is never a client argument (host startup fixes
+/// it); every other field mirrors the CLI/SDK request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComfyCatalogSearchArgs {
+    /// Case-insensitive substring (empty matches all).
+    query: Option<String>,
+    /// `"node"` or `"model"`.
+    kind: Option<String>,
+    /// Page size (0/absent means 20, clamped to 50).
+    limit: Option<usize>,
+    /// Offset into the deterministic match order.
+    offset: Option<usize>,
+    /// Catalog revision from an earlier search.
+    expected_revision: Option<String>,
+    /// Required model filenames.
+    required_models: Option<Vec<String>>,
+    /// Required node class types.
+    required_nodes: Option<Vec<String>>,
+    /// Required node packages (`python_module` prefixes).
+    required_node_packages: Option<Vec<String>>,
+    /// Resource ids the caller authorizes.
+    authorized: Option<Vec<String>>,
+}
+
+/// `comfy_catalog_describe` arguments (SAI-227): one card.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComfyCatalogDescribeArgs {
+    /// Exact node class type or model filename.
+    id: String,
+    /// Catalog revision from an earlier search.
+    expected_revision: Option<String>,
+    /// Required model filenames.
+    required_models: Option<Vec<String>>,
+    /// Required node class types.
+    required_nodes: Option<Vec<String>>,
+    /// Required node packages (`python_module` prefixes).
+    required_node_packages: Option<Vec<String>>,
+    /// Resource ids the caller authorizes.
+    authorized: Option<Vec<String>>,
+}
+
+fn comfy_catalog_options(
+    expected_revision: Option<String>,
+    required_models: Option<Vec<String>>,
+    required_nodes: Option<Vec<String>>,
+    required_node_packages: Option<Vec<String>>,
+    authorized: Option<Vec<String>>,
+) -> crate::media_comfy::ComfyCatalogOptions {
+    crate::media_comfy::ComfyCatalogOptions {
+        expected_revision,
+        required_models: required_models.unwrap_or_default(),
+        required_nodes: required_nodes.unwrap_or_default(),
+        required_node_packages: required_node_packages.unwrap_or_default(),
+        authorized: authorized.unwrap_or_default(),
+    }
+}
+
 /// Arguments of `saiakera_discover` (SAI-144): with no
 /// arguments the legacy full discovery is returned unchanged;
 /// `topic` asks for the compact shortlist, `describe` for one
@@ -955,6 +1030,9 @@ struct ReadFrameArgs {
 /// `rgb-master`). The `why` answer probes the shared
 /// bounded probe once per fingerprint per session and
 /// reuses the matching evidence warm on later calls.
+/// SAI-227 adds `comfy_catalog_search`/`comfy_catalog_describe`:
+/// one bounded page or card of the host-adopted ComfyUI
+/// catalog through the same pure snapshot the CLI and SDK use.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoverArgs {
@@ -970,6 +1048,11 @@ struct DiscoverArgs {
     why: Option<String>,
     /// Request profile for an operation `why` (SAI-212).
     profile: Option<String>,
+    /// Bounded Comfy catalog search page (SAI-227), over the
+    /// host-fixed adopted endpoint.
+    comfy_catalog_search: Option<ComfyCatalogSearchArgs>,
+    /// One Comfy catalog resource card (SAI-227).
+    comfy_catalog_describe: Option<ComfyCatalogDescribeArgs>,
 }
 
 /// Rejects any argument for a tool whose published schema
@@ -2539,6 +2622,17 @@ impl Config {
         Ok(out)
     }
 
+    /// Adopted ComfyUI config (SAI-227): the host-fixed
+    /// `--comfy-endpoint` when set, else the shared env/default
+    /// adoption. Job errors keep their stable codes verbatim.
+    fn comfy_config(&self) -> Result<crate::media_comfy::ComfyConfig, DomainError> {
+        match &self.comfy_endpoint {
+            Some(endpoint) => crate::media_comfy::ComfyConfig::new(endpoint),
+            None => crate::media_comfy::ComfyConfig::adopted(),
+        }
+        .map_err(DomainError::from)
+    }
+
     fn discover(&self, arguments: &Value) -> Result<Value, DomainError> {
         let args: DiscoverArgs = args_of(arguments)?;
         let grant = self.discovery_grant();
@@ -2572,6 +2666,40 @@ impl Config {
         }
         if let Some(projection) = &args.projection {
             return self.film_projection(projection, &grant);
+        }
+        if let Some(search) = &args.comfy_catalog_search {
+            let config = self.comfy_config()?;
+            let request = crate::media_comfy::ComfyCatalogSearchRequest {
+                query: search.query.clone().unwrap_or_default(),
+                kind: search.kind.clone(),
+                limit: search.limit.unwrap_or(0),
+                offset: search.offset.unwrap_or(0),
+            };
+            let options = comfy_catalog_options(
+                search.expected_revision.clone(),
+                search.required_models.clone(),
+                search.required_nodes.clone(),
+                search.required_node_packages.clone(),
+                search.authorized.clone(),
+            );
+            return Ok(json!(crate::media_comfy::search_catalog(
+                &config, &request, &options
+            )?));
+        }
+        if let Some(describe) = &args.comfy_catalog_describe {
+            let config = self.comfy_config()?;
+            let options = comfy_catalog_options(
+                describe.expected_revision.clone(),
+                describe.required_models.clone(),
+                describe.required_nodes.clone(),
+                describe.required_node_packages.clone(),
+                describe.authorized.clone(),
+            );
+            return Ok(json!(crate::media_comfy::describe_catalog(
+                &config,
+                &describe.id,
+                &options
+            )?));
         }
         let mut out = json!({
             "schema": "saiakera.mcp.discover.v1",
@@ -4788,6 +4916,38 @@ fn tools_list(jobs: Option<JobActions>) -> Value {
                         "expected_cache_key": {"type": "string"},
                         "why": {"type": "string"},
                         "profile": {"type": "string"},
+                        // SAI-227: bounded Comfy catalog door over
+                        // the host-fixed adopted endpoint (never a
+                        // client-supplied endpoint); schemas mirror
+                        // the dispatch structs field for field.
+                        "comfy_catalog_search": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string"},
+                                "kind": {"type": "string", "enum": ["node", "model"]},
+                                "limit": {"type": "integer", "minimum": 0},
+                                "offset": {"type": "integer", "minimum": 0},
+                                "expected_revision": {"type": "string"},
+                                "required_models": {"type": "array", "items": {"type": "string"}},
+                                "required_nodes": {"type": "array", "items": {"type": "string"}},
+                                "required_node_packages": {"type": "array", "items": {"type": "string"}},
+                                "authorized": {"type": "array", "items": {"type": "string"}},
+                            },
+                            "additionalProperties": false,
+                        },
+                        "comfy_catalog_describe": {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string"},
+                                "expected_revision": {"type": "string"},
+                                "required_models": {"type": "array", "items": {"type": "string"}},
+                                "required_nodes": {"type": "array", "items": {"type": "string"}},
+                                "required_node_packages": {"type": "array", "items": {"type": "string"}},
+                                "authorized": {"type": "array", "items": {"type": "string"}},
+                            },
+                            "required": ["id"],
+                            "additionalProperties": false,
+                        },
                     }),
                     &[],
                 ),
@@ -5432,6 +5592,7 @@ mod tests {
             job_actions: JobActions::default(),
             retained: RefCell::new(RetainedRecipes::default()),
             isolated_verification: None,
+            comfy_endpoint: None,
         }
     }
 
@@ -5458,6 +5619,7 @@ mod tests {
             job_actions: JobActions::default(),
             retained: RefCell::new(RetainedRecipes::default()),
             isolated_verification: None,
+            comfy_endpoint: None,
         }
     }
 
@@ -5774,6 +5936,149 @@ mod tests {
             assert_eq!(entry["name"], spec.name);
             assert_eq!(entry["description"], spec.description);
         }
+    }
+
+    /// SAI-227 AC4: the comfy catalog door over
+    /// `saiakera_discover` publishes the identical report the
+    /// SDK live call computes against the same pinned server
+    /// snapshot, and a stale revision surfaces the same stable
+    /// code. The endpoint is host-fixed on the config; the
+    /// client arguments carry no endpoint field.
+    #[test]
+    fn discover_comfy_catalog_matches_sdk_against_pinned_snapshot() {
+        use std::io::{Read as _, Write as _};
+        let payload = json!({
+            "CheckpointLoaderSimple": {
+                "input": {"required": {"ckpt_name": [["pinned.safetensors"], {}]}},
+                "output": ["MODEL", "CLIP", "VAE"],
+                "python_module": "comfy.sd",
+                "category": "model/loaders"
+            },
+            "AcmeCustomWidget": {
+                "input": {"required": {"widget": ["ACME_WIDGET", {}]}},
+                "output": ["ACME_OUTPUT"],
+                "output_name": ["result"],
+                "python_module": "custom_nodes.acme.widgets",
+                "category": "acme"
+            }
+        });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake ComfyUI");
+        let port = listener.local_addr().expect("addr").port();
+        let endpoint = format!("http://127.0.0.1:{port}");
+        let server_payload = payload.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut stream) = conn else { continue };
+                let document = server_payload.clone();
+                std::thread::spawn(move || {
+                    let mut buffer: Vec<u8> = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        if buffer.windows(4).position(|w| w == b"\r\n\r\n").is_some() {
+                            break;
+                        }
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buffer).to_string();
+                    let path = head
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_string();
+                    let body: Vec<u8> = if path == "/system_stats" {
+                        serde_json::to_vec(&json!({
+                            "system": {"os": "Linux", "comfyui_version": "0.49.3-pinned-fixture"},
+                            "devices": [{"name": "mock gpu"}],
+                        }))
+                        .expect("stats json")
+                    } else if path == "/object_info" {
+                        serde_json::to_vec(&document).expect("catalog json")
+                    } else {
+                        Vec::new()
+                    };
+                    let status = if body.is_empty() { 404 } else { 200 };
+                    let head_out = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head_out.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                });
+            }
+        });
+        let store = temp_store("comfy-catalog");
+        let mut config = test_config(store.clone());
+        config.comfy_endpoint = Some(endpoint.clone());
+        let sdk_config = crate::media_comfy::ComfyConfig::with_timeouts(
+            &endpoint,
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_millis(5),
+            std::time::Duration::from_secs(10),
+        )
+        .expect("sdk config");
+        let options = crate::media_comfy::ComfyCatalogOptions {
+            required_models: vec!["absent.gguf".to_string()],
+            authorized: vec!["AcmeCustomWidget".to_string()],
+            ..Default::default()
+        };
+        let request = crate::media_comfy::ComfyCatalogSearchRequest {
+            query: "acme".to_string(),
+            kind: Some("node".to_string()),
+            limit: 10,
+            offset: 0,
+        };
+        let sdk_search = crate::media_comfy::search_catalog(&sdk_config, &request, &options)
+            .expect("sdk search");
+        let responses = run_session(
+            &config,
+            &lines(&[
+                call(
+                    1,
+                    "saiakera_discover",
+                    json!({"comfy_catalog_search": {
+                        "query": "acme",
+                        "kind": "node",
+                        "limit": 10,
+                        "required_models": ["absent.gguf"],
+                        "authorized": ["AcmeCustomWidget"]
+                    }}),
+                ),
+                call(
+                    2,
+                    "saiakera_discover",
+                    json!({"comfy_catalog_describe": {"id": "AcmeCustomWidget"}}),
+                ),
+                call(
+                    3,
+                    "saiakera_discover",
+                    json!({"comfy_catalog_search": {
+                        "expected_revision": "0000000000000000000000000000000000000000000000000000000000000000"
+                    }}),
+                ),
+            ]),
+        );
+        let structured = &by_id(&responses, 1)["result"]["structuredContent"];
+        assert_eq!(
+            *structured,
+            serde_json::to_value(&sdk_search).expect("sdk search value"),
+            "MCP and SDK publish the identical search report"
+        );
+        assert_eq!(structured["catalog_revision"], sdk_search.catalog_revision);
+        let card = &by_id(&responses, 2)["result"]["structuredContent"];
+        assert_eq!(card["id"], "AcmeCustomWidget");
+        assert_eq!(card["inputs"][0]["type"], "ACME_WIDGET");
+        assert_eq!(card["outputs"][0]["type"], "ACME_OUTPUT");
+        assert_eq!(card["catalog_revision"], sdk_search.catalog_revision);
+        let stale = &by_id(&responses, 3)["error"]["data"]["code"];
+        assert_eq!(*stale, "comfy_catalog_stale", "{responses:?}");
+        let _ = fs::remove_dir_all(&store);
     }
 
     /// SAI-159 AC4: the default read-only server advertises no
