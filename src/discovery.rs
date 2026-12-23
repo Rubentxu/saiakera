@@ -1347,6 +1347,84 @@ pub const FOREIGN_REFERENCE: &str = "foreign_reference";
 /// retained no result of that kind yet (SAI-156 AC3).
 pub const NO_RETAINED_RESULT: &str = "no_retained_result";
 
+/// Enforcement tokens this build recognizes in a sidecar
+/// `enforcementMode` string (SAI-203): the mode is parsed as
+/// `+`-joined tokens and every token must be recognized — a
+/// substring inside an unrecognized word (`foonft`, `dnsnft`)
+/// never counts as packet-level enforcement, however the
+/// string happens to spell it.
+pub const RECOGNIZED_ENFORCEMENT_TOKENS: &[&str] = &["dns", "nft"];
+
+/// Parse an `enforcementMode` string into its recognized
+/// tokens (SAI-203): ASCII-lowercased, split on `+`, no empty
+/// or duplicate or unrecognized token. `None` for anything
+/// else, including the empty string — unknown evidence is
+/// denied, never approximated by substring.
+pub fn recognized_enforcement_tokens(mode: &str) -> Option<Vec<String>> {
+    let lowered = mode.trim().to_ascii_lowercase();
+    if lowered.is_empty() {
+        return None;
+    }
+    let mut tokens: Vec<String> = Vec::new();
+    for token in lowered.split('+') {
+        if token.is_empty()
+            || !RECOGNIZED_ENFORCEMENT_TOKENS.contains(&token)
+            || tokens.iter().any(|seen| seen == token)
+        {
+            return None;
+        }
+        tokens.push(token.to_string());
+    }
+    Some(tokens)
+}
+
+/// Last-verified isolation evidence for the isolated route
+/// (SAI-203): a summary of one real disposable-host verification
+/// (session created under the requested stance, egress policy
+/// read back and admitted, cleanup confirmed) recorded by the
+/// host adapter. The projection rechecks every field before
+/// it may report `verified` — recognized enforcement tokens
+/// for the stance, a digest-pinned image, a strict target/port
+/// pair, confirmed cleanup, freshness — so unknown, incomplete
+/// or stale evidence is denied even when an endpoint string
+/// merely contains reassuring words. Carries no secret and no
+/// host path; the endpoint is operator-side configuration the
+/// projection matches against but never publishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IsolatedVerification {
+    /// Endpoint the disposable host was verified against,
+    /// normalized like the grant's configured endpoint.
+    pub endpoint: String,
+    /// Guest image pinned by digest at verification time.
+    pub image_by_digest: String,
+    /// Recipe selection digest that was admitted.
+    pub recipe_digest: String,
+    /// Verified stance: `deny_all` or `broker_only`.
+    pub stance: String,
+    /// Broker-only destination IP the single egress rule named;
+    /// empty for the deny-all stance.
+    pub target_ip: String,
+    /// Broker-only port the read-back proved; `0` outside that
+    /// stance (and never valid inside it).
+    pub port: u16,
+    /// Sidecar read-back `mode` recorded at verification.
+    pub policy_mode: String,
+    /// Sidecar `enforcementMode` recorded at verification.
+    pub enforcement_mode: String,
+    /// Diagnostics backend type recorded at verification.
+    pub backend_type: String,
+    /// Whether the verification session's cleanup was
+    /// confirmed gone before the evidence was recorded.
+    pub cleanup_confirmed: bool,
+    /// Verification time, seconds since the Unix epoch.
+    pub verified_unix_secs: u64,
+}
+
+/// How long a last-verified record stays current (SAI-203):
+/// past this age the evidence is stale and the isolated route
+/// falls back to `authorized`, never silently stays verified.
+pub const ISOLATED_VERIFICATION_TTL_SECS: u64 = 24 * 60 * 60;
+
 /// The effective grant a discovery answer is computed under
 /// (SAI-144): which compiled feature serves MCP, which
 /// documents the host fixed, which optional features are on,
@@ -1407,6 +1485,22 @@ pub struct DiscoveryGrant {
     /// original assembly rules (SAI-201). Scopes the cache
     /// key beside the revision it produces.
     pub selected_take_id: Option<String>,
+    /// The isolated (Code Mode) route is compiled into this
+    /// build (SAI-203): the `opensandbox` feature gate. Without
+    /// it the broker cannot run here at all, however the
+    /// environment is configured.
+    pub isolated_compiled: bool,
+    /// Operator-configured isolated-route endpoint
+    /// (`SAI157_OPENSANDBOX_ENDPOINT`, normalized), when one is
+    /// set (SAI-203). Presence is configuration only: no server
+    /// is contacted to learn it, and it proves nothing about
+    /// the runtime behind it.
+    pub isolated_endpoint: Option<String>,
+    /// Last-verified disposable-host evidence for the isolated
+    /// route (SAI-203), recorded by a real verification run.
+    /// `None` means never verified under this grant; the
+    /// projection rechecks the record before trusting it.
+    pub isolated_verification: Option<IsolatedVerification>,
 }
 
 impl DiscoveryGrant {
@@ -1435,8 +1529,22 @@ impl DiscoveryGrant {
             job_cancel: true,
             film_revision: None,
             selected_take_id: None,
+            isolated_compiled: cfg!(feature = "opensandbox"),
+            isolated_endpoint: isolated_endpoint_from_env(),
+            isolated_verification: None,
         }
     }
+}
+
+/// The operator endpoint named by `SAI157_OPENSANDBOX_ENDPOINT`,
+/// normalized exactly as the sandbox adapter normalizes it
+/// (trimmed, no trailing slash, non-empty) — read, never
+/// contacted, so discovery stays a pure projection (SAI-203).
+pub fn isolated_endpoint_from_env() -> Option<String> {
+    std::env::var("SAI157_OPENSANDBOX_ENDPOINT")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// Compiled optional features in effect, in a stable order.
@@ -3917,6 +4025,21 @@ pub fn discovery_cache_key(grant: &DiscoveryGrant) -> String {
         "job_cancel": grant.job_cancel,
         "film_revision": grant.film_revision,
         "selected_take_id": grant.selected_take_id,
+        "isolated_compiled": grant.isolated_compiled,
+        "isolated_endpoint": grant.isolated_endpoint,
+        "isolated_verification": grant.isolated_verification.as_ref().map(|v| json!({
+            "endpoint": v.endpoint,
+            "image_by_digest": v.image_by_digest,
+            "recipe_digest": v.recipe_digest,
+            "stance": v.stance,
+            "target_ip": v.target_ip,
+            "port": v.port,
+            "policy_mode": v.policy_mode,
+            "enforcement_mode": v.enforcement_mode,
+            "backend_type": v.backend_type,
+            "cleanup_confirmed": v.cleanup_confirmed,
+            "verified_unix_secs": v.verified_unix_secs,
+        })),
     });
     blake3::hash(basis.to_string().as_bytes())
         .to_hex()
@@ -3928,6 +4051,191 @@ pub fn discovery_cache_key(grant: &DiscoveryGrant) -> String {
 /// result is stale and must be refetched.
 pub fn discovery_is_stale(expected: &str, grant: &DiscoveryGrant) -> bool {
     expected != discovery_cache_key(grant)
+}
+
+/// True when `image` is a digest pin (`name@sha256:<64 lowercase
+/// hex>`): the syntactic recheck the verified-state projection
+/// applies to recorded evidence (SAI-203), mirroring the
+/// sandbox adapter's admission rule without contacting it.
+fn image_is_digest_pinned(image: &str) -> bool {
+    let Some((name, digest)) = image.split_once('@') else {
+        return false;
+    };
+    let Some(hex) = digest.strip_prefix("sha256:") else {
+        return false;
+    };
+    !name.trim().is_empty()
+        && !name.chars().any(|c| c.is_whitespace())
+        && hex.len() == 64
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Recheck one recorded verification against the current
+/// grant (SAI-203): endpoint match, recognized enforcement
+/// for the stance, recognized policy mode, strict target/port,
+/// digest-pinned image, confirmed cleanup, freshness. Returns
+/// the bounded denial reason when the evidence no longer
+/// proves anything; `None` only when every check passes.
+fn verification_denial(
+    grant: &DiscoveryGrant,
+    verification: &IsolatedVerification,
+    now_unix_secs: u64,
+) -> Option<String> {
+    let deny = |why: &str| Some(format!("last-verified evidence denied: {why}"));
+    let endpoint = grant.isolated_endpoint.as_deref().unwrap_or_default();
+    fn normalized(value: &str) -> &str {
+        value.trim().trim_end_matches('/')
+    }
+    if normalized(&verification.endpoint) != normalized(endpoint) || endpoint.is_empty() {
+        return deny("recorded endpoint no longer matches the configured endpoint");
+    }
+    let tokens = recognized_enforcement_tokens(&verification.enforcement_mode);
+    match verification.stance.as_str() {
+        "deny_all" => {
+            if verification.policy_mode != "deny_all" {
+                return deny("recorded policy mode is not the recognized deny_all mode");
+            }
+            if !tokens.is_some_and(|tokens| tokens.iter().any(|token| token == "nft")) {
+                return deny(
+                    "recorded enforcement mode has no recognized nft packet enforcement",
+                );
+            }
+        }
+        "broker_only" => {
+            if verification.policy_mode != "enforcing" {
+                return deny("recorded policy mode is not the recognized enforcing mode");
+            }
+            if tokens.is_none() {
+                return deny("recorded enforcement mode is not recognized");
+            }
+            if verification.target_ip.parse::<std::net::IpAddr>().is_err() {
+                return deny("recorded broker target is not a strict IP literal");
+            }
+            if verification.port == 0 {
+                return deny("recorded broker port is not a valid TCP port");
+            }
+        }
+        _ => return deny("recorded stance is not recognized"),
+    }
+    if !image_is_digest_pinned(&verification.image_by_digest) {
+        return deny("recorded image is not pinned by digest");
+    }
+    if verification.recipe_digest.is_empty() {
+        return deny("recorded recipe digest is missing");
+    }
+    if verification.backend_type.is_empty() {
+        return deny("recorded backend type is missing");
+    }
+    if !verification.cleanup_confirmed {
+        return deny("verification session cleanup was not confirmed");
+    }
+    if verification.verified_unix_secs > now_unix_secs.saturating_add(300) {
+        return deny("verification timestamp is in the future");
+    }
+    if now_unix_secs.saturating_sub(verification.verified_unix_secs)
+        > ISOLATED_VERIFICATION_TTL_SECS
+    {
+        return deny("verification is stale");
+    }
+    None
+}
+
+/// The one isolated-route projection (SAI-203), shared by the
+/// CLI (`capabilities --route`/`--describe`) and MCP
+/// (`saiakera_discover`): the ladder compiled -> configured ->
+/// authorized -> verified, with `callable` true only at
+/// verified. Compilation is the feature gate, configuration is
+/// an operator endpoint being set, authorization is the host
+/// grant fixing the cinematic pair the broker binds, and
+/// verification is a real disposable-host run whose recorded
+/// evidence still rechecks clean. A compiled broker with no
+/// runtime, an endpoint configured but never verified, and a
+/// denied guest therefore read as three different states, and
+/// none of them reports an isolated run callable. Missing
+/// prerequisites name the portable direct alternative; this
+/// projection constructs no environment and contacts no host.
+pub fn isolated_route_projection(grant: &DiscoveryGrant) -> Value {
+    let now_unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    isolated_route_projection_at(grant, now_unix_secs)
+}
+
+/// [`isolated_route_projection`] at a caller-supplied clock,
+/// so staleness is testable without sleeping.
+pub fn isolated_route_projection_at(grant: &DiscoveryGrant, now_unix_secs: u64) -> Value {
+    let compiled = grant.isolated_compiled;
+    let configured = compiled && grant.isolated_endpoint.is_some();
+    let authorized = configured && grant.cinematic_pair_fixed;
+    let mut reason: Option<String> = None;
+    let mut verified = false;
+    if authorized
+        && let Some(verification) = &grant.isolated_verification
+    {
+        match verification_denial(grant, verification, now_unix_secs) {
+            None => verified = true,
+            Some(denial) => reason = Some(denial),
+        }
+    }
+    let state = if verified {
+        "verified"
+    } else if authorized {
+        "authorized"
+    } else if configured {
+        "configured"
+    } else if compiled {
+        "compiled"
+    } else {
+        "not_compiled"
+    };
+    let reason = reason.unwrap_or_else(|| match state {
+        "verified" => "disposable-host verification current under this grant".to_string(),
+        "authorized" => {
+            "endpoint configured and grant authorizes the pair, but no disposable-host verification is recorded; run the verification against the authorized host (offline this stays NOT_RUN)".to_string()
+        }
+        "configured" => {
+            "endpoint configured, but the grant fixes no cinematic pair for a broker session; the portable direct route stays permitted".to_string()
+        }
+        "compiled" => {
+            "broker compiled in, but no sandbox endpoint is configured; the portable direct route stays permitted".to_string()
+        }
+        _ => {
+            "the isolated broker is not compiled into this build; the portable direct route stays permitted".to_string()
+        }
+    });
+    let alternative = if verified {
+        "isolated composition under the verified disposable-host profile"
+    } else {
+        "portable direct route (the routed operation over typed arguments, no environment construction)"
+    };
+    let mut out = json!({
+        "schema": "saiakera.isolated-route.v1",
+        "state": state,
+        "compiled": compiled,
+        "configured": configured,
+        "authorized": authorized,
+        "verified": verified,
+        "callable": verified,
+        "reason": reason,
+        "alternative": alternative,
+    });
+    if let Some(verification) = &grant.isolated_verification {
+        out["verification"] = json!({
+            "stance": verification.stance,
+            "target_ip": verification.target_ip,
+            "port": verification.port,
+            "policy_mode": verification.policy_mode,
+            "enforcement_mode": verification.enforcement_mode,
+            "backend_type": verification.backend_type,
+            "cleanup_confirmed": verification.cleanup_confirmed,
+            "verified_unix_secs": verification.verified_unix_secs,
+            "recipe_digest": verification.recipe_digest,
+        });
+    }
+    out
 }
 
 /// Fold one lowercased char for topic matching (SAI-202):
@@ -4213,6 +4521,10 @@ pub fn describe_operation(name: &str, grant: &DiscoveryGrant) -> Result<Value, D
     if op.requires_feature.is_some() {
         out["requires_feature"] = json!(op.requires_feature);
     }
+    // SAI-203: the one isolated-route projection rides every
+    // descriptor, so CLI and MCP describe answers distinguish
+    // compiled/configured/authorized/verified identically.
+    out["isolated_route"] = isolated_route_projection(grant);
     // SAI-156: an operation with a reviewed recipe door
     // names the typed id that runs it.
     if let Some(recipe) = recipe_for_operation(op.name) {
@@ -4472,8 +4784,10 @@ fn has_word(terms: &[String], words: &[&str]) -> bool {
 /// discoverable operation (the descriptor to load next) and
 /// one bounded `next_action`. The shortest permitted path
 /// is `direct`; isolated composition is offered only when
-/// the brief asks for a new rule and the matching grant (a
-/// host-fixed cinematic pair) is present. A decision is
+/// the brief asks for a new rule and the isolated route is
+/// verified under the grant (SAI-203: compiled, configured
+/// and authorized alone never present an isolated run).
+/// A decision is
 /// asked only when a material constraint is missing: no
 /// lens at all, or a biped brief that does not name both
 /// the actor and the action. An unavailable operation or
@@ -4508,7 +4822,15 @@ pub fn route_value(brief: &str, grant: &DiscoveryGrant) -> Value {
     let isolated_requested = lower.contains("new rule")
         || lower.contains("custom rule")
         || lower.contains("isolated composition");
-    let path = if isolated_requested && grant.cinematic_pair_fixed {
+    // SAI-203: the isolated path is offered only at the
+    // verified rung of the one projection — a compiled broker,
+    // a configured endpoint or an authorizing grant alone
+    // never present an isolated run as callable. Below
+    // verified the direct portable route is the selected
+    // alternative and the limitation names the missing rung.
+    let isolated = isolated_route_projection(grant);
+    let isolated_verified = isolated["verified"].as_bool().unwrap_or(false);
+    let path = if isolated_requested && isolated_verified {
         "isolated-composition"
     } else {
         "direct"
@@ -4521,11 +4843,20 @@ pub fn route_value(brief: &str, grant: &DiscoveryGrant) -> Value {
         "topic_max_results": TOPIC_MAX_RESULTS,
         "topic_max_bytes": TOPIC_MAX_BYTES,
         "path": path,
+        "isolated_route": isolated,
     });
-    if isolated_requested && !grant.cinematic_pair_fixed {
-        out["composition_limitation"] = json!(
-            "isolated composition needs a host-fixed cinematic catalog and composition under this grant; the direct route stays permitted"
-        );
+    if isolated_requested && !isolated_verified {
+        let state = out["isolated_route"]["state"]
+            .as_str()
+            .unwrap_or("unverified")
+            .to_string();
+        let why = out["isolated_route"]["reason"]
+            .as_str()
+            .unwrap_or("no current disposable-host verification")
+            .to_string();
+        out["composition_limitation"] = json!(format!(
+            "isolated composition is not callable at state {state}: {why}; the portable direct route stays permitted and no sandbox environment is constructed"
+        ));
     }
     // SAI-202: a brief naming a reviewed deliverable recipe
     // (its id/alias, or its deliverable-plus-capability
@@ -5716,6 +6047,134 @@ mod tests {
     /// string. Topic keeps the named door first.
     #[test]
     fn campaign_briefs_route_to_named_recipe_first() {
+        campaign_briefs_route_inner();
+    }
+
+    #[test]
+    fn isolated_route_matrix_is_one_projection() {
+        // SAI-203 AC1/AC2: compiled, configured, authorized and
+        // verified are four distinct rungs of one projection;
+        // only verified is callable, and a route asking for
+        // isolated composition selects the portable direct
+        // alternative below verified — never an isolated run
+        // presented from a local preview.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        let agent_image = format!("docker.io/library/node@sha256:{}", "a".repeat(64));
+        let verification = |endpoint: &str| IsolatedVerification {
+            endpoint: endpoint.to_string(),
+            image_by_digest: agent_image.clone(),
+            recipe_digest: "b".repeat(64),
+            stance: "broker_only".to_string(),
+            target_ip: "169.254.1.2".to_string(),
+            port: 38117,
+            policy_mode: "enforcing".to_string(),
+            enforcement_mode: "dns".to_string(),
+            backend_type: "docker".to_string(),
+            cleanup_confirmed: true,
+            verified_unix_secs: now,
+        };
+        let mut grant = DiscoveryGrant::cli();
+        grant.isolated_compiled = false;
+        grant.isolated_endpoint = None;
+        grant.isolated_verification = None;
+        let uncompiled = isolated_route_projection_at(&grant, now);
+        assert_eq!(uncompiled["state"], "not_compiled");
+        assert_eq!(uncompiled["callable"], false);
+
+        grant.isolated_compiled = true;
+        let compiled = isolated_route_projection_at(&grant, now);
+        assert_eq!(compiled["state"], "compiled", "{compiled}");
+        assert_eq!(compiled["configured"], false);
+
+        grant.isolated_endpoint = Some("http://127.0.0.1:18099".to_string());
+        grant.cinematic_pair_fixed = false;
+        let configured = isolated_route_projection_at(&grant, now);
+        assert_eq!(configured["state"], "configured", "{configured}");
+        assert_eq!(configured["callable"], false);
+        assert!(configured["alternative"]
+            .as_str()
+            .is_some_and(|text| text.contains("portable direct")));
+
+        grant.cinematic_pair_fixed = true;
+        let authorized = isolated_route_projection_at(&grant, now);
+        assert_eq!(authorized["state"], "authorized", "{authorized}");
+        assert_eq!(authorized["callable"], false);
+        assert!(authorized["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains("NOT_RUN")));
+
+        // Route with the same brief at authorized: direct path,
+        // limitation named, projection embedded, no isolated run.
+        let brief = "a new rule for the camera orbit";
+        let routed = route_value(brief, &grant);
+        assert_eq!(routed["path"], "direct", "{routed}");
+        assert_eq!(routed["isolated_route"]["state"], "authorized");
+        assert_eq!(routed["isolated_route"]["callable"], false);
+        assert!(routed["composition_limitation"]
+            .as_str()
+            .is_some_and(|text| text.contains("not callable at state authorized")));
+
+        // Verified: the same brief now routes isolated.
+        grant.isolated_verification = Some(verification("http://127.0.0.1:18099"));
+        let verified = isolated_route_projection_at(&grant, now);
+        assert_eq!(verified["state"], "verified", "{verified}");
+        assert_eq!(verified["callable"], true);
+        let routed_verified = route_value(brief, &grant);
+        assert_eq!(routed_verified["path"], "isolated-composition");
+        assert_eq!(routed_verified["isolated_route"], verified);
+        // Describe carries the identical projection object.
+        let described = describe_operation("compare", &grant).expect("compare describes");
+        assert_eq!(described["isolated_route"], verified);
+
+        // Negatives: stale, substring enforcement, bad port,
+        // unpinned image and a foreign endpoint all deny back
+        // to authorized with the reason named.
+        let mut stale = verification("http://127.0.0.1:18099");
+        stale.verified_unix_secs = now - ISOLATED_VERIFICATION_TTL_SECS - 1;
+        grant.isolated_verification = Some(stale);
+        let denied = isolated_route_projection_at(&grant, now);
+        assert_eq!(denied["state"], "authorized", "{denied}");
+        assert_eq!(denied["callable"], false);
+        assert!(denied["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains("stale")));
+
+        let mut fake = verification("http://127.0.0.1:18099");
+        fake.enforcement_mode = "foonft".to_string();
+        grant.isolated_verification = Some(fake);
+        let denied = isolated_route_projection_at(&grant, now);
+        assert_eq!(denied["state"], "authorized", "{denied}");
+        assert!(denied["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains("not recognized")));
+
+        let mut bad_port = verification("http://127.0.0.1:18099");
+        bad_port.port = 0;
+        grant.isolated_verification = Some(bad_port);
+        let denied = isolated_route_projection_at(&grant, now);
+        assert_eq!(denied["state"], "authorized", "{denied}");
+        assert!(denied["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains("port")));
+
+        let mut unpinned = verification("http://127.0.0.1:18099");
+        unpinned.image_by_digest = "node:latest".to_string();
+        grant.isolated_verification = Some(unpinned);
+        let denied = isolated_route_projection_at(&grant, now);
+        assert_eq!(denied["state"], "authorized", "{denied}");
+
+        grant.isolated_verification = Some(verification("http://127.0.0.1:9999"));
+        let denied = isolated_route_projection_at(&grant, now);
+        assert_eq!(denied["state"], "authorized", "{denied}");
+        assert!(denied["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains("endpoint")));
+    }
+
+    fn campaign_briefs_route_inner() {
         let grant = DiscoveryGrant::cli();
         let cases: &[(&str, &str, &str)] = &[
             (

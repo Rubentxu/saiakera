@@ -329,6 +329,11 @@ pub struct Config {
     /// a pure read without recomputing or redrawing. Single
     /// threaded serve loop; never persisted.
     retained: RefCell<RetainedRecipes>,
+    /// Last-verified isolated-route evidence recorded by the
+    /// embedding host after a real disposable-host verification
+    /// (SAI-203); `None` until one is recorded. Discovery
+    /// rechecks it before reporting the route `verified`.
+    isolated_verification: Option<crate::discovery::IsolatedVerification>,
 }
 
 /// Retained recipe state of one MCP session (SAI-156).
@@ -554,6 +559,7 @@ impl Config {
             jobs: jobs_path,
             job_actions,
             retained: RefCell::new(RetainedRecipes::default()),
+            isolated_verification: None,
         };
         config.validate_startup()?;
         Ok(config)
@@ -2303,7 +2309,23 @@ impl Config {
             job_cancel: jobs_enabled && self.job_actions.cancel,
             film_revision,
             selected_take_id,
+            isolated_compiled: cfg!(feature = "opensandbox"),
+            isolated_endpoint: crate::discovery::isolated_endpoint_from_env(),
+            isolated_verification: self.isolated_verification.clone(),
         }
+    }
+
+    /// Record disposable-host verification evidence for the
+    /// isolated route (SAI-203): the embedding host calls this
+    /// after a real verification run; discovery rechecks the
+    /// record on every answer and reports `verified` only
+    /// while it stays current. Recording never constructs an
+    /// environment and never relaxes the grant.
+    pub fn set_isolated_verification(
+        &mut self,
+        verification: Option<crate::discovery::IsolatedVerification>,
+    ) {
+        self.isolated_verification = verification;
     }
 
     /// Jobs inventory of this session (SAI-159/SAI-201): the
@@ -2434,6 +2456,9 @@ impl Config {
             // or falsely advertised.
             "tools": self.session_tool_names(),
             "jobs": self.jobs_block(),
+            // SAI-203: the one isolated-route projection, the
+            // same object the CLI route/describe answers carry.
+            "isolated_route": crate::discovery::isolated_route_projection(&grant),
             // SAI-156: the reviewed recipe registry this
             // session can run, from the same discovery data
             // topic and describe read.
@@ -5253,6 +5278,7 @@ mod tests {
             jobs: None,
             job_actions: JobActions::default(),
             retained: RefCell::new(RetainedRecipes::default()),
+            isolated_verification: None,
         }
     }
 
@@ -5278,6 +5304,7 @@ mod tests {
             jobs: None,
             job_actions: JobActions::default(),
             retained: RefCell::new(RetainedRecipes::default()),
+            isolated_verification: None,
         }
     }
 
@@ -5347,6 +5374,51 @@ mod tests {
         json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                "params": {"name": tool, "arguments": arguments,
                           "operation_id": identity}})
+    }
+
+    /// SAI-203: the MCP discover answer carries the one
+    /// isolated-route projection the CLI carries, computed from
+    /// the same session grant — and a recorded-but-false
+    /// verification (substring enforcement) never promotes it
+    /// to callable.
+    #[test]
+    fn discover_publishes_the_isolated_route_projection() {
+        let store = temp_store("isolated-route");
+        let mut config = test_config(store.clone());
+        let run_discover = |config: &Config| -> Value {
+            let input = lines(&[
+                call(1, "saiakera_discover", json!({})),
+                call(2, "saiakera_discover", json!({"describe": "compare"})),
+            ]);
+            let responses = run_session(config, &input);
+            by_id(&responses, 1)["result"]["structuredContent"]["isolated_route"].clone()
+        };
+        let expected = crate::discovery::isolated_route_projection(&config.discovery_grant());
+        let carried = run_discover(&config);
+        assert_eq!(carried, expected, "MCP carries the CLI projection verbatim");
+        assert_eq!(carried["callable"], false, "{carried}");
+        // A forged verification record (endpoint matches nothing,
+        // enforcement is a substring fake) stays uncallable.
+        config.set_isolated_verification(Some(crate::discovery::IsolatedVerification {
+            endpoint: "http://127.0.0.1:18099".to_string(),
+            image_by_digest: format!("docker.io/library/node@sha256:{}", "a".repeat(64)),
+            recipe_digest: "b".repeat(64),
+            stance: "broker_only".to_string(),
+            target_ip: "169.254.1.2".to_string(),
+            port: 38117,
+            policy_mode: "enforcing".to_string(),
+            enforcement_mode: "foonft".to_string(),
+            backend_type: "docker".to_string(),
+            cleanup_confirmed: true,
+            verified_unix_secs: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0),
+        }));
+        let forged = run_discover(&config);
+        assert_eq!(forged["callable"], false, "{forged}");
+        assert_ne!(forged["state"], "verified", "{forged}");
+        let _ = fs::remove_dir_all(&store);
     }
 
     /// SAI-146 AC1/AC4: calls sharing one operation identity draw

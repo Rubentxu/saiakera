@@ -11,8 +11,8 @@
 //! preserved SAI-144 limits, asserted on the wire.
 
 use saiakera::discovery::{
-    DiscoveryGrant, TOPIC_MAX_BYTES, TOPIC_MAX_RESULTS, describe_operation, route_value,
-    topic_value,
+    DiscoveryGrant, IsolatedVerification, TOPIC_MAX_BYTES, TOPIC_MAX_RESULTS, describe_operation,
+    route_value, topic_value,
 };
 use serde_json::Value;
 use std::process::{Command, Output};
@@ -210,10 +210,10 @@ fn environment_without_mcp_feature_offers_cli_compose() {
 
 #[test]
 fn isolated_composition_only_under_matching_grant() {
-    // AC5: a new rule asks for isolated composition; it is
-    // offered only when the grant fixed the cinematic pair,
-    // otherwise the direct route stays permitted with the
-    // limitation named.
+    // AC5 + SAI-203: a new rule asks for isolated composition;
+    // it is offered only at the verified rung under a matching
+    // grant, otherwise the direct portable route stays
+    // permitted with the limitation named.
     let brief = "a new rule for the camera orbit";
     let mut no_pair = DiscoveryGrant::cli();
     no_pair.cinematic_pair_fixed = false;
@@ -222,12 +222,40 @@ fn isolated_composition_only_under_matching_grant() {
     assert!(
         ungranted["composition_limitation"]
             .as_str()
-            .is_some_and(|text| text.contains("cinematic catalog")),
+            .is_some_and(|text| text.contains("not callable at state")),
         "limitation named: {}",
         ungranted["composition_limitation"]
     );
+    // SAI-203: a matching grant alone (pair fixed, endpoint
+    // unset, never verified) no longer presents an isolated
+    // run: the direct portable route is selected instead.
     let granted = route_value(brief, &DiscoveryGrant::cli());
-    assert_eq!(granted["path"], "isolated-composition");
+    assert_eq!(granted["path"], "direct", "{granted}");
+    assert_eq!(granted["isolated_route"]["callable"], false);
+    // Only with current disposable-host verification under the
+    // grant does the same brief route to isolated composition.
+    let mut verified_grant = DiscoveryGrant::cli();
+    verified_grant.isolated_compiled = true;
+    verified_grant.isolated_endpoint = Some("http://127.0.0.1:18099".to_string());
+    verified_grant.isolated_verification = Some(IsolatedVerification {
+        endpoint: "http://127.0.0.1:18099".to_string(),
+        image_by_digest: format!("docker.io/library/node@sha256:{}", "a".repeat(64)),
+        recipe_digest: "b".repeat(64),
+        stance: "broker_only".to_string(),
+        target_ip: "169.254.1.2".to_string(),
+        port: 38117,
+        policy_mode: "enforcing".to_string(),
+        enforcement_mode: "dns+nft".to_string(),
+        backend_type: "docker".to_string(),
+        cleanup_confirmed: true,
+        verified_unix_secs: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0),
+    });
+    let verified = route_value(brief, &verified_grant);
+    assert_eq!(verified["path"], "isolated-composition", "{verified}");
+    assert_eq!(verified["isolated_route"]["state"], "verified");
 }
 
 #[test]

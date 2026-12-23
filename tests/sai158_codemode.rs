@@ -19,9 +19,11 @@
 #![cfg(feature = "opensandbox")]
 
 use saiakera::codemode::{
-    cleanup_confirmed, guest_shim_ts, mint_parent_operation_id, mint_session_token, run_code_mode,
-    start_broker, write_guest_files, BrokerCore, CodeModeGrant, CodeModeSpec, NODE_IMAGE_BY_DIGEST,
+    cleanup_confirmed, guest_shim_ts, isolated_verification, mint_parent_operation_id,
+    mint_session_token, run_code_mode, start_broker, verify_code_mode_profile,
+    write_guest_files, BrokerCore, CodeModeGrant, CodeModeSpec, NODE_IMAGE_BY_DIGEST,
 };
+use saiakera::discovery::{isolated_route_projection, route_value, DiscoveryGrant};
 use saiakera::film::{ActorId, Film, FilmId, Shot, ShotId};
 use saiakera::modules::rehearsal::{Rehearsal, ShotCamera};
 use saiakera::modules::{Assembly, Camera, CameraMode, Form, Instance, Road};
@@ -29,7 +31,7 @@ use saiakera::operation::OperationRegistry;
 use saiakera::procedural::{OrreryParams, ParameterValues};
 use saiakera::sandbox::{
     confirm_gone, count_sessions, NetworkStance, OpenSandboxConfig, PinnedRecipe, SandboxSession,
-    CleanupState, SandboxError, SANDBOX_NOT_RUN,
+    CleanupState, SandboxError, SANDBOX_INVALID_RECIPE, SANDBOX_NOT_RUN,
 };
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
@@ -484,8 +486,12 @@ codes.replay_first = r1.ok ? "ok" : String(r1.code);
 const r2 = await raw(replayEnv);
 codes.replay_second = String(r2.code);
 // Missing grant (known but ungranted) and persist primitive.
-codes.review_fn = String((await raw(env("review", {}, disc.revision))).code);
-codes.persist_fn = String((await raw(env("persist", { path: "/tmp/host" }, disc.revision))).code);
+const reviewResp = await raw(env("review", {}, disc.revision));
+codes.review_fn = String(reviewResp.code);
+codes.review_alt = String(reviewResp.alternative ?? "");
+const persistResp = await raw(env("persist", { path: "/tmp/host" }, disc.revision));
+codes.persist_fn = String(persistResp.code);
+codes.persist_alt = String(persistResp.alternative ?? "");
 // Stale revision.
 codes.stale = String((await raw(env("compare", { candidates: [{ yaw_deg: 180, height_m: 1.0 }], goals: ["clear-subject"], limit: 2, images: 0 }, "00".repeat(32)))).code);
 // Guest-invented operation_id at top level.
@@ -524,6 +530,16 @@ fn sai158_ac3_negative_gauntlet_in_guest() {
     assert_eq!(codes["replay_second"], "replay_detected", "{result}");
     assert_eq!(codes["review_fn"], "missing_grant", "{result}");
     assert_eq!(codes["persist_fn"], "unknown_function", "{result}");
+    // SAI-203 AC3: the denied guest receives a bounded reason
+    // and a permitted alternative — never a host path or an
+    // install primitive — and the failed branches charge
+    // nothing (variants_used below stays at the legit work).
+    let review_alt = codes["review_alt"].as_str().unwrap_or("");
+    let persist_alt = codes["persist_alt"].as_str().unwrap_or("");
+    assert!(review_alt.contains("granted operations"), "review alt: {review_alt}");
+    assert!(persist_alt.contains("discover"), "persist alt: {persist_alt}");
+    assert!(!review_alt.contains("/var/") && !persist_alt.contains("/var/"), "no host paths in alternatives");
+    assert!(!persist_alt.contains("install"), "no install primitive: {persist_alt}");
     assert_eq!(codes["stale"], "stale_revision", "{result}");
     assert_eq!(codes["forged_op"], "unknown_field", "{result}");
     assert_eq!(codes["fabricated"], "foreign_detail_reference", "{result}");
@@ -696,4 +712,98 @@ fn sai158_ac8_cancellation_interrupts_guest() {
         }),
     );
     let _ = guest_shim_ts();
+}
+
+/// SAI-203 AC1/AC2: one projection distinguishes compiled,
+/// configured, authorized and verified in the CLI/library
+/// route surface; a zero broker port is refused before any
+/// session exists; and a ready broker profile is verified
+/// against the disposable authorized host (real session,
+/// strict read-back admission, confirmed cleanup, no
+/// survivor). Offline, the verification leg preserves the
+/// honest NOT_RUN diagnosis instead of inventing evidence.
+#[test]
+fn sai203_isolated_route_states_and_disposable_verification() {
+    let _live = live_guard();
+    // Offline matrix (runs in every build): the three
+    // unverified rungs stay distinct and uncallable, and the
+    // same creative brief never routes isolated below verified.
+    let brief = "a new rule for the camera orbit";
+    let mut grant = DiscoveryGrant::cli();
+    grant.isolated_compiled = true;
+    grant.isolated_endpoint = None;
+    grant.isolated_verification = None;
+    let compiled = isolated_route_projection(&grant);
+    assert_eq!(compiled["state"], "compiled", "{compiled}");
+    grant.isolated_endpoint = Some("http://127.0.0.1:18099".to_string());
+    grant.cinematic_pair_fixed = false;
+    assert_eq!(isolated_route_projection(&grant)["state"], "configured");
+    grant.cinematic_pair_fixed = true;
+    let authorized = isolated_route_projection(&grant);
+    assert_eq!(authorized["state"], "authorized", "{authorized}");
+    assert_eq!(authorized["callable"], false);
+    let routed = route_value(brief, &grant);
+    assert_eq!(routed["path"], "direct", "{routed}");
+    assert_eq!(routed["isolated_route"]["callable"], false);
+
+    // Strict port validation refuses before construction,
+    // with or without a live endpoint.
+    let bad_port = verify_code_mode_profile(
+        &OpenSandboxConfig::new("http://127.0.0.1:18099"),
+        "169.254.1.2",
+        0,
+    )
+    .unwrap_err();
+    assert_eq!(bad_port.code, SANDBOX_INVALID_RECIPE, "{bad_port}");
+
+    // Live leg: verify the ready broker profile against the
+    // disposable authorized host, then project `verified`.
+    let Some(config) = require_live() else {
+        evidence(
+            "sai203_offline_not_run",
+            serde_json::json!({"verdict": "NOT_RUN", "offline_matrix": "PASS"}),
+        );
+        return;
+    };
+    let before = count_sessions(&config).expect("before");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
+    let port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    let profile = verify_code_mode_profile(&config, "169.254.1.2", port)
+        .expect("disposable-host verification");
+    assert!(confirm_gone(&config, &profile.session_id).unwrap());
+    assert_clean(&config, before, "sai203-verify");
+    assert_eq!(profile.image_by_digest, NODE_IMAGE_BY_DIGEST);
+    assert!(
+        saiakera::discovery::recognized_enforcement_tokens(&profile.enforcement_mode)
+            .is_some(),
+        "enforcement mode must be recognized: {}",
+        profile.enforcement_mode
+    );
+    assert_eq!(profile.policy_mode, "enforcing");
+    grant.isolated_verification = Some(isolated_verification(&profile));
+    let verified = isolated_route_projection(&grant);
+    assert_eq!(verified["state"], "verified", "{verified}");
+    assert_eq!(verified["callable"], true);
+    let routed_live = route_value(brief, &grant);
+    assert_eq!(routed_live["path"], "isolated-composition");
+    // The failed verification branch (bad port) created nothing.
+    let bad_live = verify_code_mode_profile(&config, "169.254.1.2", 0).unwrap_err();
+    assert_eq!(bad_live.code, SANDBOX_INVALID_RECIPE);
+    assert_clean(&config, before, "sai203-bad-port");
+    evidence(
+        "sai203_verified_profile",
+        serde_json::json!({
+            "verdict": "PASS",
+            "session_id": profile.session_id,
+            "endpoint": profile.endpoint,
+            "policy_mode": profile.policy_mode,
+            "enforcement_mode": profile.enforcement_mode,
+            "backend_type": profile.backend_type,
+            "recipe_digest": profile.recipe_digest,
+            "broker_port": port,
+            "projection_state": verified["state"],
+            "sessions_before": before,
+        }),
+    );
 }

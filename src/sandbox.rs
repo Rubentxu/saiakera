@@ -41,7 +41,7 @@
 //!
 //! Missing live infrastructure is a precise diagnosis, not a panic
 //! and not a silent pass: [`OpenSandboxConfig::from_env`] returns
-//! [`SandboxError::NotRun`] when no endpoint is configured, and the
+//! [`SandboxError::not_run`] when no endpoint is configured, and the
 //! offline native recipes remain available exactly as before.
 //!
 //! Cleanup is recorded, never assumed: [`SandboxOutcome::cleanup`]
@@ -169,7 +169,7 @@ impl fmt::Debug for OpenSandboxConfig {
 
 impl OpenSandboxConfig {
     /// Build from the operator environment. An unset endpoint is the
-    /// precise [`SandboxError::NotRun`] diagnosis (AC4): the caller
+    /// precise [`SandboxError::not_run`] diagnosis (AC4): the caller
     /// keeps its offline recipes and reports `NOT_RUN`.
     pub fn from_env() -> Result<Self, SandboxError> {
         let endpoint = std::env::var("SAI157_OPENSANDBOX_ENDPOINT")
@@ -534,21 +534,37 @@ pub fn validate_policy_readback(body: &Value) -> Result<IsolationEvidence, Sandb
     if !egress_empty {
         return Err(missing("read-back egress is not the empty deny-all set"));
     }
+    // Recognized policy mode for this stance (SAI-203): the
+    // deny-all sidecar reports `deny_all`; anything else is an
+    // unrecognized mode and proves nothing here.
+    if body.get("mode").and_then(Value::as_str) != Some("deny_all") {
+        return Err(missing(
+            "read-back mode is not the recognized deny_all mode",
+        ));
+    }
     // Effective-control requirement (AC2/AC3): a DNS-only sidecar
     // (`enforcementMode:"dns"`) filters names but lets raw-IP TCP
     // straight through — verified live 2026-12-22 on a dns-mode
     // deployment (direct-IP connect succeeded in 0.01s under
     // deny-all, explicit IP deny rules included). Packet-level
-    // enforcement (`nft` in the mode string, e.g. `dns+nft`) is
-    // therefore required before any guest code runs.
+    // enforcement is therefore required before any guest code
+    // runs. SAI-203: enforcement is proven by recognized
+    // `+`-joined tokens (`dns`, `nft` — every token recognized,
+    // the `nft` token present), never by a substring: `foonft`
+    // or `dnsnft` contain the letters but are not modes this
+    // build recognizes.
     let enforcement = body
         .get("enforcementMode")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !enforcement.contains("nft") {
+    let tokens = crate::discovery::recognized_enforcement_tokens(enforcement);
+    if !tokens
+        .as_ref()
+        .is_some_and(|tokens| tokens.iter().any(|token| token == "nft"))
+    {
         return Err(missing(
-            "enforcementMode is DNS-only (no nft packet enforcement); \
-             direct-IP egress is not controlled",
+            "enforcementMode carries no recognized nft packet enforcement \
+             (DNS-only or unrecognized mode); direct-IP egress is not controlled",
         ));
     }
     Ok(IsolationEvidence {
@@ -569,16 +585,23 @@ pub fn validate_policy_readback(body: &Value) -> Result<IsolationEvidence, Sandb
 
 /// Validate a `GET /v1/sandboxes/{id}/networkpolicy` read-back as
 /// the SAI-158 broker-only control: `status:"ok"`,
-/// `defaultAction:"deny"`, and exactly one egress rule — `allow`
-/// to `target_ip` (or its `/32` form) at exactly `port`. Pure, so
-/// the admission rule is unit testable offline; any wider or
-/// different rule set fails closed. The sidecar's
-/// `enforcementMode`/`mode` strings are recorded verbatim on the
-/// evidence: on the deployed sidecar they read `dns`/`enforcing`
-/// for this stance even though packet-level behaviour (other
-/// ports refused, unlisted destinations dropped) is enforced —
-/// the structural proof here is the exact rule set, and the live
-/// Code Mode tests exercise the packet behaviour directly.
+/// `defaultAction:"deny"`, the recognized `enforcing` policy
+/// mode with recognized enforcement tokens (SAI-203), and
+/// exactly one egress rule — `allow` to `target_ip` (or its
+/// `/32`/`/128` form) at exactly `port`. Pure, so the admission
+/// rule is unit testable offline; any wider or different rule
+/// set fails closed. Target and port are strict (SAI-203): the
+/// requested target must parse as an IP literal and be named
+/// exactly (a hostname target is not the requested policy),
+/// and the rule must admit exactly one integer port in
+/// `1..=65535`, equal to the requested one — strings, floats,
+/// duplicates and wider sets are all denied. On the deployed
+/// sidecar `enforcementMode` reads `dns` for this stance even
+/// though packet-level behaviour (other ports refused,
+/// unlisted destinations dropped) is enforced — the structural
+/// proof here is the exact rule set under recognized modes,
+/// and the live Code Mode tests exercise the packet behaviour
+/// directly against the disposable host.
 pub fn validate_broker_policy_readback(
     body: &Value,
     target_ip: &str,
@@ -595,6 +618,33 @@ pub fn validate_broker_policy_readback(
     };
     if body.get("status").and_then(Value::as_str) != Some("ok") {
         return Err(missing("sidecar did not answer status ok"));
+    }
+    // Recognized modes for this stance (SAI-203): policy mode
+    // `enforcing` and enforcement tokens drawn only from the
+    // recognized vocabulary. An unrecognized string — however
+    // reassuring its substrings — proves nothing.
+    if body.get("mode").and_then(Value::as_str) != Some("enforcing") {
+        return Err(missing(
+            "read-back mode is not the recognized enforcing mode",
+        ));
+    }
+    let enforcement = body
+        .get("enforcementMode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if crate::discovery::recognized_enforcement_tokens(enforcement).is_none() {
+        return Err(missing(
+            "read-back enforcementMode is not a recognized mode",
+        ));
+    }
+    // Strict requested policy (SAI-203): a non-IP target or a
+    // zero port can never be the requested broker policy, so
+    // no read-back matches it.
+    let requested_ip: std::net::IpAddr = target_ip
+        .parse()
+        .map_err(|_| missing("requested broker target is not an IP literal"))?;
+    if port == 0 {
+        return Err(missing("requested broker port is zero"));
     }
     let policy = body
         .get("policy")
@@ -619,16 +669,30 @@ pub fn validate_broker_policy_readback(
         .get("target")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let bare = target.strip_suffix("/32").unwrap_or(target);
-    if bare != target_ip {
+    // The rule must name exactly the requested IP, optionally
+    // in host-route CIDR form (`/32` for IPv4, `/128` for
+    // IPv6); a wider prefix or a hostname is a different policy.
+    let (bare, prefix_ok) = match target.split_once('/') {
+        Some((bare, prefix)) => {
+            let expected = if requested_ip.is_ipv4() { "32" } else { "128" };
+            (bare, prefix == expected)
+        }
+        None => (target, true),
+    };
+    let rule_ip: Option<std::net::IpAddr> = bare.parse().ok();
+    if !prefix_ok || rule_ip != Some(requested_ip) {
         return Err(missing("the single egress rule names a different target"));
     }
-    let ports: Vec<u64> = rule
+    // Exactly one integer port, the requested one: strings,
+    // floats, duplicates, zero and out-of-range values deny.
+    let ports = rule
         .get("ports")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_u64).collect())
-        .unwrap_or_default();
-    if ports != [u64::from(port)] {
+        .ok_or_else(|| missing("the single egress rule carries no ports array"))?;
+    let single_port = (ports.len() == 1)
+        .then(|| ports.first().and_then(Value::as_u64))
+        .flatten();
+    if single_port != Some(u64::from(port)) || !(1..=65535).contains(&u64::from(port)) {
         return Err(missing("the single egress rule admits different ports"));
     }
     Ok(IsolationEvidence {
@@ -644,6 +708,83 @@ pub fn validate_broker_policy_readback(
             .to_string(),
         backend_type: String::new(),
         backend_identifiers: BTreeMap::new(),
+    })
+}
+
+/// Evidence of one real disposable-host verification
+/// (SAI-203): a session was created under the requested stance
+/// (which admits only on a proven policy read-back), then
+/// terminated with confirmed cleanup. This — never an
+/// enforcement string, a configured endpoint or a local
+/// preview — is what the discovery projection's `verified`
+/// rung requires. Without a reachable authorized host there
+/// is no evidence: verification returns the precise
+/// [`SandboxError::not_run`] diagnosis and offline recipes
+/// remain available exactly as before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedIsolationProfile {
+    /// Endpoint the disposable host was verified against.
+    pub endpoint: String,
+    /// Guest image pinned by digest in the verified recipe.
+    pub image_by_digest: String,
+    /// Recipe selection digest that was admitted.
+    pub recipe_digest: String,
+    /// The stance that was verified.
+    pub stance: NetworkStance,
+    /// Read-back policy mode under recognized-mode admission.
+    pub policy_mode: String,
+    /// Read-back enforcement mode under recognized-token admission.
+    pub enforcement_mode: String,
+    /// Diagnostics backend type reported by the host.
+    pub backend_type: String,
+    /// Real server session id of the verification session.
+    pub session_id: String,
+    /// Verification time, seconds since the Unix epoch.
+    pub verified_unix_secs: u64,
+}
+
+/// Verify one pinned profile against the disposable authorized
+/// host (SAI-203): create a real session under `recipe` (the
+/// create path admits only on the strict read-back for the
+/// requested stance), terminate it, and return the evidence
+/// only when cleanup is confirmed gone. No endpoint configured
+/// or reachable is [`SandboxError::not_run`]; an unconfirmed
+/// cleanup is an error, never verified evidence. The guest
+/// runs no code beyond the recipe's own argv (callers pass the
+/// inert tail recipe), and nothing is installed or persisted.
+pub fn verify_disposable_profile(
+    config: &OpenSandboxConfig,
+    recipe: &PinnedRecipe,
+) -> Result<VerifiedIsolationProfile, SandboxError> {
+    let digest = recipe.selection_digest();
+    // The profile is proven at create (admission) and never
+    // executes guest code: terminate is the only session use.
+    let session = SandboxSession::create(config, recipe, &digest)?;
+    let record = session.terminate();
+    if record.cleanup != CleanupState::Confirmed {
+        return Err(SandboxError::new(
+            SANDBOX_MISSING_NETWORK_CONTROL,
+            format!(
+                "verification session {} cleanup was not confirmed; \
+                 refusing to record unverified evidence",
+                record.session_id
+            ),
+        ));
+    }
+    let verified_unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    Ok(VerifiedIsolationProfile {
+        endpoint: config.endpoint.clone(),
+        image_by_digest: recipe.image_by_digest.clone(),
+        recipe_digest: digest,
+        stance: recipe.network.clone(),
+        policy_mode: record.isolation.policy_mode.clone(),
+        enforcement_mode: record.isolation.enforcement_mode.clone(),
+        backend_type: record.isolation.backend_type.clone(),
+        session_id: record.session_id.clone(),
+        verified_unix_secs,
     })
 }
 
@@ -2733,6 +2874,40 @@ mod tests {
             validate_policy_readback(&dns_only).unwrap_err().code,
             SANDBOX_MISSING_NETWORK_CONTROL
         );
+        // SAI-203: a substring is not a recognized mode. Each of
+        // these contains the letters `nft` (or nearly) but is not
+        // a recognized `+`-joined token set, so all deny.
+        for fake in ["foonft", "dnsnft", "nftx", "dns+nft2", "notnft", "dns++nft", ""] {
+            let body = serde_json::json!({
+                "status": "ok", "mode": "deny_all", "enforcementMode": fake,
+                "policy": {"egress": [], "defaultAction": "deny"}
+            });
+            assert_eq!(
+                validate_policy_readback(&body).unwrap_err().code,
+                SANDBOX_MISSING_NETWORK_CONTROL,
+                "substring mode {fake:?} must deny"
+            );
+        }
+        // Recognized token sets pass in either order.
+        for good in ["nft", "nft+dns", "DNS+NFT"] {
+            let body = serde_json::json!({
+                "status": "ok", "mode": "deny_all", "enforcementMode": good,
+                "policy": {"egress": [], "defaultAction": "deny"}
+            });
+            assert!(
+                validate_policy_readback(&body).is_ok(),
+                "recognized mode {good:?} must pass"
+            );
+        }
+        // An unrecognized policy mode denies even with nft present.
+        let wrong_mode = serde_json::json!({
+            "status": "ok", "mode": "enforcing", "enforcementMode": "dns+nft",
+            "policy": {"egress": [], "defaultAction": "deny"}
+        });
+        assert_eq!(
+            validate_policy_readback(&wrong_mode).unwrap_err().code,
+            SANDBOX_MISSING_NETWORK_CONTROL
+        );
         for bad in [
             serde_json::json!({"status":"ok","policy":{"egress":[],"defaultAction":"allow"}}),
             serde_json::json!({"code":"BACKEND_CONNECTION_FAILED","message":"no sidecar"}),
@@ -2786,6 +2961,36 @@ mod tests {
         // And the empty deny-all read-back must not pass as broker,
         // nor the broker read-back as deny-all (disjoint stances).
         assert!(validate_policy_readback(&ok).is_err());
+        // SAI-203 strict policy: every malformed variant of the
+        // requested rule denies — string/float/duplicate ports, a
+        // wider CIDR, a hostname target, an unrecognized mode or
+        // enforcement string, a zero requested port.
+        let strict_bad: Vec<(Value, &str, u16)> = vec![
+            (serde_json::json!({"status":"ok","mode":"enforcing","enforcementMode":"dns","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":["38117"]}],"defaultAction":"deny"}}), "169.254.1.2", 38117),
+            (serde_json::json!({"status":"ok","mode":"enforcing","enforcementMode":"dns","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":[38117.0]}],"defaultAction":"deny"}}), "169.254.1.2", 38117),
+            (serde_json::json!({"status":"ok","mode":"enforcing","enforcementMode":"dns","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":[38117,38117]}],"defaultAction":"deny"}}), "169.254.1.2", 38117),
+            (serde_json::json!({"status":"ok","mode":"enforcing","enforcementMode":"dns","policy":{"egress":[{"action":"allow","target":"169.254.1.0/24","ports":[38117]}],"defaultAction":"deny"}}), "169.254.1.2", 38117),
+            (serde_json::json!({"status":"ok","mode":"enforcing","enforcementMode":"dns","policy":{"egress":[{"action":"allow","target":"host.containers.internal","ports":[38117]}],"defaultAction":"deny"}}), "169.254.1.2", 38117),
+            (serde_json::json!({"status":"ok","mode":"deny_all","enforcementMode":"dns","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":[38117]}],"defaultAction":"deny"}}), "169.254.1.2", 38117),
+            (serde_json::json!({"status":"ok","mode":"enforcing","enforcementMode":"foonft","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":[38117]}],"defaultAction":"deny"}}), "169.254.1.2", 38117),
+            (serde_json::json!({"status":"ok","mode":"enforcing","enforcementMode":"dns","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":[0]}],"defaultAction":"deny"}}), "169.254.1.2", 0),
+            (ok.clone(), "not-an-ip", 38117),
+        ];
+        for (body, target, port) in &strict_bad {
+            assert_eq!(
+                validate_broker_policy_readback(body, target, *port)
+                    .unwrap_err()
+                    .code,
+                SANDBOX_MISSING_NETWORK_CONTROL,
+                "strict variant must deny: {body} target={target} port={port}"
+            );
+        }
+        // A read-back with no recognized enforcement at all denies.
+        let no_enforcement = serde_json::json!({
+            "status": "ok", "mode": "enforcing",
+            "policy": {"egress": [{"action":"allow","target":"169.254.1.2","ports":[38117]}], "defaultAction": "deny"}
+        });
+        assert!(validate_broker_policy_readback(&no_enforcement, "169.254.1.2", 38117).is_err());
     }
 
     #[test]

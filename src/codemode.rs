@@ -55,8 +55,9 @@ use crate::operation::{
     WorkUnits,
 };
 use crate::sandbox::{
-    SandboxError, SandboxSession, CleanupState, NetworkStance, OpenSandboxConfig, PinnedRecipe,
-    SessionRecord, DEFAULT_MAX_OUTPUT_BYTES, SANDBOX_TRANSPORT,
+    verify_disposable_profile, SandboxError, SandboxSession, CleanupState, NetworkStance,
+    OpenSandboxConfig, PinnedRecipe, SessionRecord, VerifiedIsolationProfile,
+    DEFAULT_MAX_OUTPUT_BYTES, SANDBOX_INVALID_RECIPE, SANDBOX_TRANSPORT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -741,12 +742,37 @@ pub struct BrokerCore {
     token_cancel: CancellationToken,
 }
 
+/// Bounded permitted alternative for a capability denial
+/// (SAI-203, AC3): named for the codes where the guest can
+/// still do permitted work. It carries no host path, no
+/// install primitive and no grant expansion — the parent
+/// allowance and granted function set are untouched by
+/// every failed branch.
+fn permitted_alternative(code: &str) -> Option<&'static str> {
+    match code {
+        UNKNOWN_FUNCTION => Some(
+            "permitted alternative: call one of the broker functions granted in discover \
+             (discover, compare, inspect, submit as granted); no other host function exists",
+        ),
+        MISSING_GRANT => Some(
+            "permitted alternative: use only the granted operations from discover; \
+             request the missing capability from the host operator",
+        ),
+        SECOND_BATCH_NOT_ALLOWED => Some(
+            "permitted alternative: finish the first batch and submit its evidence; \
+             the reserve batch unlocks only on its stated condition",
+        ),
+        _ => None,
+    }
+}
+
 fn broker_error(code: &str, message: impl Into<String>) -> (u16, Value) {
     let message = message.into();
-    (
-        200,
-        json!({"v": ENVELOPE_VERSION, "ok": false, "code": code, "message": message}),
-    )
+    let mut body = json!({"v": ENVELOPE_VERSION, "ok": false, "code": code, "message": message});
+    if let Some(alternative) = permitted_alternative(code) {
+        body["alternative"] = json!(alternative);
+    }
+    (200, body)
 }
 
 fn ok_response(result: Value) -> (u16, Value) {
@@ -1891,7 +1917,8 @@ export interface ProposalReceipt { accepted: boolean; proposal_digest: string; p
 
 export class BrokerError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) { super(message); this.code = code; }
+  readonly alternative: string;
+  constructor(code: string, message: string, alternative: string = "") { super(message); this.code = code; this.alternative = alternative; }
 }
 
 const base: string = process.env.SAI158_BROKER_URL ?? "";
@@ -1927,7 +1954,8 @@ async function call<T>(func: string, args: unknown): Promise<T> {
   if (!isSuccess<T>(j)) {
     const code = isRecord(j) && typeof j.code === "string" ? j.code : "broker_error";
     const message = isRecord(j) && typeof j.message === "string" ? j.message : "broker call failed";
-    throw new BrokerError(code, message);
+    const alternative = isRecord(j) && typeof j.alternative === "string" ? j.alternative : "";
+    throw new BrokerError(code, message, alternative);
   }
   return j.result;
 }
@@ -2294,6 +2322,75 @@ console.log('SAI158_FILES_OK')";
         "--".to_string(),
         payload,
     ])
+}
+
+/// Verify the Code Mode broker profile against the disposable
+/// authorized host (SAI-203): create one real session under
+/// the broker-only stance for `broker_target_ip` at exactly
+/// `broker_port` (admission proves the single egress rule by
+/// strict read-back), terminate it with confirmed cleanup and
+/// return the evidence. A zero port is refused before any
+/// session exists; with no endpoint configured or reachable
+/// the precise `NOT_RUN` diagnosis comes back and nothing is
+/// constructed. The guest runs only the inert tail argv.
+pub fn verify_code_mode_profile(
+    config: &OpenSandboxConfig,
+    broker_target_ip: &str,
+    broker_port: u16,
+) -> Result<VerifiedIsolationProfile, SandboxError> {
+    if broker_port == 0 {
+        return Err(SandboxError::new(
+            SANDBOX_INVALID_RECIPE,
+            "broker port zero is not a valid requested policy; refusing verification",
+        ));
+    }
+    let recipe = PinnedRecipe {
+        image_by_digest: NODE_IMAGE_BY_DIGEST.to_string(),
+        argv: vec!["tail".to_string(), "-f".to_string(), "/dev/null".to_string()],
+        cpu: "500m".to_string(),
+        memory: "512Mi".to_string(),
+        storage: None,
+        timeout_secs: 300,
+        command_timeout_ms: 180_000,
+        uid: 10001,
+        gid: 10001,
+        network: NetworkStance::BrokerOnly {
+            target_ip: broker_target_ip.to_string(),
+            port: broker_port,
+        },
+        env: std::collections::BTreeMap::new(),
+        max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+    };
+    verify_disposable_profile(config, &recipe)
+}
+
+/// Record one sandbox verification as the discovery
+/// projection's last-verified evidence (SAI-203): the summary
+/// the projection rechecks (endpoint, digest pin, stance,
+/// strict target/port, recognized modes, backend, confirmed
+/// cleanup, freshness) before it may report `verified`.
+pub fn isolated_verification(
+    evidence: &VerifiedIsolationProfile,
+) -> crate::discovery::IsolatedVerification {
+    let (stance, target_ip, port) = match &evidence.stance {
+        NetworkStance::DenyAll => ("deny_all".to_string(), String::new(), 0),
+        NetworkStance::BrokerOnly { target_ip, port } => {
+            ("broker_only".to_string(), target_ip.clone(), *port)
+        }
+    };
+    crate::discovery::IsolatedVerification {
+        endpoint: evidence.endpoint.clone(),
+        image_by_digest: evidence.image_by_digest.clone(),
+        recipe_digest: evidence.recipe_digest.clone(),
+        stance,
+        target_ip,
+        port,
+        policy_mode: evidence.policy_mode.clone(),
+        enforcement_mode: evidence.enforcement_mode.clone(),
+        backend_type: evidence.backend_type.clone(),
+        cleanup_confirmed: true,
+        verified_unix_secs: evidence.verified_unix_secs,
+    }
 }
 
 /// Runs one isolated Code Mode composition end to end:
