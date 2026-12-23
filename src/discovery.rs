@@ -262,6 +262,10 @@ const MEDIA_SUBCOMMANDS: &[SubcommandSpec] = &[
         name: "blueprint",
         aliases: &[],
     },
+    SubcommandSpec {
+        name: "deps",
+        aliases: &[],
+    },
 ];
 const RECEIVED_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
@@ -569,7 +573,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "media",
         aliases: &[],
-        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose)",
+        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, resolve workflow dependencies by delegating node mapping to comfy-cli and Python resolution to uv into a native-lock-referenced aggregate lock, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose, deps plan, deps lock)",
         subcommands: MEDIA_SUBCOMMANDS,
     },
     CommandSpec {
@@ -1182,6 +1186,11 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!(
         "comfy_composed_blueprint",
         crate::media_comfy::ComfyComposedBlueprint
+    );
+    schema!("comfy_deps_plan", crate::media_deps::ComfyDepsPlan);
+    schema!(
+        "comfy_runtime_lock",
+        crate::media_deps::ComfyRuntimeLock
     );
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
@@ -2909,6 +2918,144 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "comfy_unprotected_transport",
         ],
         example: "saiakera media blueprint compose left.json right.json --names=left,right --connect=left:6#0>right:3.positive --catalog=object-info.json",
+    },
+    OperationSpec {
+        name: "media-deps-plan",
+        aliases: &["media deps plan"],
+        summary: "Plan workflow dependency resolution without resolving anything: node mapping delegates to comfy-cli deps-in-workflow when the pinned tool is present, the declared requirements are compared against the actual catalog snapshot with dynamic requirements marked unknown, incompatible exact node pins are attributed conflicts with separate profiles proposed instead of a silent version choice, and the declared active environment is digested before and after; tool absence degrades the plan status instead of fabricating a mapping",
+        keywords: &[
+            "comfyui",
+            "media",
+            "dependencies",
+            "deps",
+            "comfy-cli",
+            "uv",
+            "lock",
+            "conflict",
+            "profiles",
+            "requirements",
+        ],
+        scope: "workflow files plus explicitly named comfy-cli/uv binaries and a read-only catalog snapshot or file; noninteractive, staging-only writes",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "workflows",
+                "string path list",
+                None,
+                true,
+                Some("one or more workflow files; each is a profile attributed by file name"),
+            ),
+            input(
+                "pins",
+                "string list",
+                None,
+                false,
+                Some("exact node-pack pins PACK@VERSION, comma-separated, applied to every profile"),
+            ),
+            input(
+                "requirements",
+                "string list",
+                None,
+                false,
+                Some("declared Python requirements handed verbatim to uv at capture, comma-separated"),
+            ),
+            input(
+                "catalog",
+                "string path or none",
+                None,
+                false,
+                Some("served /object_info document file or none; omitted compares against no catalog (not_compared)"),
+            ),
+            input(
+                "comfy_cli",
+                "string path",
+                None,
+                false,
+                Some("comfy-cli binary to delegate deps-in-workflow to; omitted resolves the trusted comfy name on PATH"),
+            ),
+            input(
+                "uv",
+                "string path",
+                None,
+                false,
+                Some("uv binary for capture; omitted resolves the trusted uv name on PATH"),
+            ),
+            input(
+                "workspace",
+                "string path",
+                None,
+                false,
+                Some("ComfyUI workspace comfy-cli runs deps-in-workflow against"),
+            ),
+            input(
+                "active_env",
+                "string path",
+                None,
+                false,
+                Some("active environment directory digested before and after; omitted leaves intactness unrecorded"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-deps-plan.v1 (ready/conflict/degraded status, upstream mapping compared with the catalog, attributed conflicts with proposed profiles, tool observations, active-environment digests, plan digest, counters)",
+        ],
+        effects: "runs the named upstream tools noninteractively (stdin closed) with outputs only inside private staging directories; submits nothing, executes no workflow, installs nothing, mutates no active environment",
+        errors: &[
+            "comfy_deps_invalid_request",
+        ],
+        example: "saiakera media deps plan workflow.json --catalog=object-info.json --active-env=.venv",
+    },
+    OperationSpec {
+        name: "media-deps-lock",
+        aliases: &["media deps lock"],
+        summary: "Capture the aggregate runtime lock for a reviewed deps plan: Python resolution delegates to upstream uv in staging, the native uv.lock bytes are referenced by exact digest and their wheel identities and hashes carried verbatim beside node pack versions, model digests or unknowns, Python/Torch/platform provenance and license status; a conflicted or stale plan, a missing uv or an unresolvable requirement set refuses with no lock and no chosen version",
+        keywords: &[
+            "comfyui",
+            "media",
+            "dependencies",
+            "runtime-lock",
+            "uv.lock",
+            "comfy-cli",
+            "capture",
+            "wheels",
+            "hashes",
+        ],
+        scope: "the same inputs as media deps plan plus the reviewed plan digest; staging-only resolution, no storage or activation",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "plan_digest",
+                "string hex",
+                None,
+                true,
+                Some("the saiakera.comfy-deps-plan.v1 plan digest reviewed by the operator; a mismatch is comfy_deps_stale_plan"),
+            ),
+            input(
+                "workflows",
+                "string path list",
+                None,
+                true,
+                Some("the same workflow files the plan reviewed, in the same order"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-runtime-lock.v1 (native uv.lock reference by digest, exact wheel identities, node packs with pins, model digests or unknowns, environment provenance, license status)",
+        ],
+        effects: "runs uv lock once in a private staging directory and discards it after capture; never invents or rewrites a uv.lock, never mutates the active environment (verified by digest), installs and activates nothing",
+        errors: &[
+            "comfy_deps_active_env_changed",
+            "comfy_deps_conflict",
+            "comfy_deps_invalid_request",
+            "comfy_deps_stale_plan",
+            "comfy_deps_tool_failed",
+            "comfy_deps_tool_missing",
+        ],
+        example: "saiakera media deps lock workflow.json --plan-digest=HEX --requirements=packaging==24.2",
     },
     // SAI-154: the Orbe v2.1 authoring operations join the same
     // catalog, so a filtered topic query and the lens route

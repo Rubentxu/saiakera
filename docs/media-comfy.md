@@ -198,6 +198,69 @@ this CLI through `comfyBlueprintImport` /
 `sdk/typescript/fixtures/comfy-visual-workflow.json` and
 `sdk/typescript/fixtures/comfy-blueprint.json`.
 
+## Dependency resolution and runtime lock (SAI-230)
+
+Saiakera provisions and pins; it does not resolve Python
+dependencies itself (`doc-010`/`decision-009`). Node
+mapping delegates to `comfy-cli node deps-in-workflow`
+(upstream ComfyUI-Manager mapping, comfy-cli >= 0.6) and
+Python resolution to `uv`; the captured native `uv.lock`
+is referenced by exact-byte digest in the aggregate lock,
+never invented or rewritten.
+
+```text
+saiakera media deps plan WORKFLOW.json...
+  [--pins=PACK@VERSION,...] [--requirements=REQ,...]
+  [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH]
+  [--workspace=PATH] [--mode=remote|local|cache]
+  [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT]
+  [--python=VER] [--torch=VER] [--timeout-ms=N]
+saiakera media deps lock WORKFLOW.json... --plan-digest=HEX
+  [same flags as plan]
+```
+
+`plan` is data (exit 0): upstream packs and unknown
+nodes verbatim, the declared SAI-228 requirements
+compared against the actual catalog snapshot (dynamic
+requirements neither side resolves are marked
+`dynamic_unknown`), tool observations, counters, and the
+declared active environment digested before and after —
+planning is noninteractive (stdin closed), writes only
+inside private staging, and mutates no active
+environment. Tool absence degrades the status to
+`degraded` (catalog projection only); it never fabricates
+a mapping. Each workflow file is a profile attributed by
+file stem; `--pins` applies its exact pins to every
+profile.
+
+`lock` discharges a reviewed `plan_digest` (a mismatch is
+`comfy_deps_stale_plan`): it runs `uv lock` once in
+staging over the declared requirements and assembles
+`saiakera.comfy-runtime-lock.v1` — the native lock
+reference (tool version, blake3 of the exact bytes,
+`requires-python`, package count), exact wheel
+identities with the lock's own sha256 hashes, node packs
+with upstream state/hash and declared pin versions,
+model digests only for files present under `--model-dir`
+(`unknown` otherwise), Python/Torch/platform each with
+declared/observed/unknown provenance, and license status
+(`unknown`: neither upstream output carries per-artifact
+licenses). `verify_runtime_lock` re-derives all of it
+from the exact native bytes.
+
+Incompatible exact pins for one pack are an attributed
+conflict (`comfy_deps_conflict` at capture): the plan
+names the pack, both versions and the profiles that
+declared them, proposes those profiles separately, and
+chooses no version. A `uv` resolution failure refuses
+the same way with its attributed error; the active
+environment digest is re-checked after capture and a
+move discards the lock. Storage and activation are out
+of scope (later Media keys). Fixture:
+`tests/fixtures/sai230/custom-visual-workflow.json`;
+session evidence (real comfy-cli 1.33.0 + uv 0.13.5
+beside the stub leg) in `evidence/sai230-comfy-deps.json`.
+
 ## Evidence
 
 `evidence/sai225-comfy-real.json` records the real local run

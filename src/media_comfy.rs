@@ -2151,6 +2151,28 @@ impl ComfyCatalogSnapshot {
         self.models.len()
     }
 
+    /// Whether this snapshot catalogs node class
+    /// `class_type` at all (SAI-230 catalog comparison).
+    pub fn catalogs_node(&self, class_type: &str) -> bool {
+        self.nodes.contains_key(class_type)
+    }
+
+    /// Observed `python_module` of one cataloged class
+    /// (SAI-230 catalog comparison); `None` when the
+    /// class is not cataloged, `Some("")` when the
+    /// server spelled no module for it.
+    pub fn node_python_module(&self, class_type: &str) -> Option<&str> {
+        self.nodes
+            .get(class_type)
+            .map(|node| node.python_module.as_str())
+    }
+
+    /// Whether this snapshot catalogs model file `name`
+    /// (SAI-230 catalog comparison).
+    pub fn catalogs_model(&self, name: &str) -> bool {
+        self.models.contains_key(name)
+    }
+
     fn check_revision(&self, options: &ComfyCatalogOptions) -> Result<(), JobError> {
         if let Some(expected) = &options.expected_revision
             && !expected.is_empty()

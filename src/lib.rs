@@ -321,6 +321,13 @@
 //!   explicit refusal of unsupported frontend-only behavior,
 //!   and two fragments compose through named ports under
 //!   stable remapped ids with a retained dependency manifest.
+//!   SAI-230 adds dependency resolution over the same
+//!   seams: node mapping delegates to comfy-cli
+//!   `deps-in-workflow` compared against the catalog,
+//!   Python resolution delegates to `uv`, and the native
+//!   lock is captured by digest into the aggregate
+//!   runtime lock — never invented; incompatible pins are
+//!   attributed conflicts, never silent choices.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned
@@ -368,6 +375,7 @@ pub mod look;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod media_comfy;
+pub mod media_deps;
 pub mod modules;
 pub mod motion;
 pub mod narration;

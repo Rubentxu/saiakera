@@ -167,6 +167,24 @@ impl DesiredProfile {
         }
     }
 
+    /// The ComfyUI dependency desired profile (SAI-230):
+    /// a captured native `uv.lock` must be observable
+    /// under its referenced identity. The aggregate lock
+    /// itself stays owned by
+    /// [`crate::media_deps::ComfyRuntimeLock`]; this
+    /// projection only names the required capability, so
+    /// generic plan/verify refuse a lock that cannot show
+    /// a captured native lock.
+    pub fn comfy_deps() -> Self {
+        Self {
+            provider_id: "comfy-deps".to_string(),
+            target: "comfy-runtime".to_string(),
+            required_capabilities: vec!["python.lock_captured".to_string()],
+            platform: None,
+            space_budget_bytes: None,
+        }
+    }
+
     /// Blake3 of the canonical desired profile: the
     /// fingerprint plan digests and stale checks bind.
     pub fn profile_digest(&self) -> String {
@@ -1014,6 +1032,55 @@ pub fn observed_instance_of_locked(target: &crate::project::LockedTarget) -> Obs
         origin: target.provenance.origin.clone(),
         ownership: target.provenance.ownership.clone(),
         license: target.provenance.license.clone(),
+        revoked: false,
+        expires_on: None,
+    }
+}
+
+/// The observed instance a captured aggregate runtime
+/// lock names, without probing anything (SAI-230): the
+/// aggregate lock digest as identity, the resolving `uv`
+/// version as version, capabilities only where the lock
+/// captured them (`python.lock_captured` when a native
+/// lock is referenced, `comfy.deps_mapping` when node
+/// packs were observed or pinned), wheel sizes summed
+/// where the native lock carried them, and the lock's
+/// own license status verbatim. Declared-vs-observed
+/// stays honest: an `unknown` platform projects empty
+/// so generic planning surfaces it as an unknown.
+pub fn observed_instance_of_runtime_lock(
+    lock: &crate::media_deps::ComfyRuntimeLock,
+) -> ObservedInstance {
+    let mut capabilities = Vec::new();
+    if !lock.native_lock.digest_blake3.is_empty() && lock.native_lock.digest_blake3 != "unknown" {
+        capabilities.push("python.lock_captured".to_string());
+    }
+    if lock
+        .node_packs
+        .iter()
+        .any(|pack| pack.status == "observed" || pack.status == "declared")
+    {
+        capabilities.push("comfy.deps_mapping".to_string());
+    }
+    let size_bytes: u64 = lock
+        .wheels
+        .iter()
+        .filter_map(|wheel| wheel.size_bytes)
+        .sum();
+    ObservedInstance {
+        provider_id: "comfy-deps".to_string(),
+        instance_id: lock.lock_digest.clone(),
+        version: lock.native_lock.tool_version.clone(),
+        platform: if lock.environment.platform_status == "unknown" {
+            String::new()
+        } else {
+            lock.environment.platform.clone()
+        },
+        capabilities,
+        size_bytes,
+        origin: "captured".to_string(),
+        ownership: "user".to_string(),
+        license: lock.license_status.clone(),
         revoked: false,
         expires_on: None,
     }

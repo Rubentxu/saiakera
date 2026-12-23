@@ -1,0 +1,71 @@
+{
+  "schema": "saiakera.sai230-evidence.v1",
+  "task": "SAI-230 (Saiakera-Media-2026-12-23-v2 key P03)",
+  "date": "2026-12-23",
+  "base_revision": "74c2357 (origin/main, post SAI-229)",
+  "branch": "feat/sai-230 (worktree ../.worktrees/sai-230), single commit, no push",
+  "binary_note": "release builds on the shared CARGO_TARGET_DIR (/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/target); touched sources were touched before verifying",
+  "real_toolchain": {
+    "comfy_cli": "1.33.0 installed pinned in a private temp venv: `uv venv /tmp/sai230-comfy-venv --python 3.12` + `uv pip install comfy-cli` (CPython 3.12.15, uv 0.13.5 host)",
+    "workspace": "minimal private ComfyUI workspace without torch: `git clone --depth 1 https://github.com/comfyanonymous/ComfyUI /tmp/sai230-ws/ComfyUI`, workspace `.venv` with `comfyui-manager==4.7` (provides the `cm_cli` module `comfy node deps-in-workflow` delegates to) plus `aiohttp==3.14.5` (first real run failed with ModuleNotFoundError: aiohttp from comfyui_manager/__init__.py; installed, reran clean)",
+    "uv": "0.13.5 (x86_64-unknown-linux-gnu) at ~/.local/bin/uv",
+    "note": "deps-in-workflow in comfy-cli 1.33.0 requires a valid ComfyUI workspace (check_comfy_repo) and ComfyUI-Manager cm_cli in the workspace venv; without them it exits 1 before any mapping (observed verbatim). The adapter therefore takes explicit --workspace/--comfy-cli paths and records missing/unsupported tools as plan data."
+  },
+  "acceptance_criteria": [
+    {
+      "id": 1,
+      "criterion": "Delegate node dependency mapping to comfy-cli deps-in-workflow and model discovery when supported; compare against the actual catalog and mark unknown dynamic requirements.",
+      "result": "PASS (real leg + stub leg, reported separately)",
+      "evidence": [
+        "REAL: `comfy --workspace /tmp/sai230-ws/ComfyUI --json node deps-in-workflow --workflow <fixture> --output <file> --mode remote` exit 0 on all three repo fixtures: comfy-visual-workflow.json -> {\"custom_nodes\":{},\"unknown_nodes\":[]}; comfy-blueprint.json -> {\"custom_nodes\":{},\"unknown_nodes\":[\"sai229-text-to-image-subgraph\"]}; constructed custom-visual (KSampler + DetailerForEach + TotallyMadeUpNodeXYZ, committed as tests/fixtures/sai230/custom-visual-workflow.json) -> {\"custom_nodes\":{\"https://github.com/ltdrdata/ComfyUI-Impact-Pack\":{\"state\":\"not-installed\",\"hash\":\"-\"}},\"unknown_nodes\":[\"TotallyMadeUpNodeXYZ\"]}",
+        "REAL (env-gated test real_leg_matches_independent_uv_lock): plan.sources[0].mapping_source == \"comfy-cli\" with the Impact pack mapped upstream; TotallyMadeUpNodeXYZ catalog_status=unknown + upstream unknown_node -> dynamic_unknown=true; KSampler catalog observed (python_module comfy.samplers from the pinned snapshot)",
+        "STUB: tests/sai230_deps.rs stub_plan_delegates_compares_and_never_mutates_active_env — stub comfy emits the observed envelope/document shapes; plan carries packs/unknowns verbatim, catalog compare marks the made-up node dynamic_unknown, counters comfy_cli_runs=1/uv_runs=0",
+        "Model discovery: real `comfy --json model list` (1.33.0) emits a human table, not JSON (observed) -> plan model_discovery.status=unsupported_output with no guessed inventory; stub leg asserts the same. comfy-cli <0.6 (no deps-in-workflow) is gated to unsupported by version probe",
+        "Upstream limit observed in Manager source (extract_nodes_from_workflow reads visual `nodes[].type` only): API-format prompts map to {} upstream; the plan records mapping per source instead of pretending otherwise"
+      ]
+    },
+    {
+      "id": 2,
+      "criterion": "Use the upstream resolver for Python; capture its native lock output, exact wheel identities and hashes, node versions, model hashes, Python/Torch/platform and license status in an aggregate lock. Never invent a uv.lock.",
+      "result": "PASS (real leg + stub leg, reported separately)",
+      "evidence": [
+        "REAL oracle: the env-gated real test captures through real uv 0.13.5 in staging, then independently re-runs `uv lock --no-progress` over the identical staging pyproject (packaging==24.2, requires-python >=3.12,<3.13) and asserts lock.native_lock.digest_blake3 == blake3(oracle uv.lock bytes) byte-for-byte, plus verify_runtime_lock against the oracle bytes — PASS (194.84s; see limits on the 120s default timeout)",
+        "REAL probe (manual): `uv lock` over packaging==24.2 resolved 2 packages; native lock carries sdist+wheel rows with sha256:c228a6dc… (sdist) and sha256:09abb1bc… (wheel, 65451 bytes) — the exact identities the parser extracts (unit test uv_lock_parser_extracts_wheels_and_root over the observed layout)",
+        "STUB: stub_capture_references_native_lock_and_verifies — aggregate lock references the stub uv.lock by blake3 of its exact bytes, wheels carry name/version/filename/sha256/size verbatim with license unknown, node pack hash \"-\" stays verbatim with the declared pin 1.2.3 attached, models: present file hashed (observed), cataloged-but-absent declared, absent+uncataloged unknown; verify_runtime_lock refuses tampered bytes (comfy_deps_lock_mismatch); serde round-trip lossless for plan and lock",
+        "Environment provenance: python from the native lock requires-python (observed), platform host-observed or declared, torch declared-only (joins resolution as torch==VER) else unknown; license_status=unknown because neither observed upstream output carries per-artifact licenses",
+        "Missing uv refuses capture with comfy_deps_tool_missing and the message that Saiakera does not invent a native lock (uv_failure_and_missing_uv_refuse_without_inventing); no code path writes a uv.lock — staging pyproject is the only input ever written"
+      ]
+    },
+    {
+      "id": 3,
+      "criterion": "Demonstrate incompatible node requirements with an attributed conflict; propose separate profiles or refuse, never choose a version silently. The plan is noninteractive and does not mutate the active environment.",
+      "result": "PASS (stub leg; real conflict leg is the same code path with --pins, exercised via CLI stubs)",
+      "evidence": [
+        "STUB library: conflicting_pins_are_attributed_and_refused — left pins Impact pack@1.0.0, right pins @2.0.0: plan.status=conflict, conflict.kind=node_pack_pin naming pack, both versions and both profiles, detail \"no version was chosen\", proposed_profiles=[left,right]; capture Err comfy_deps_conflict with the same attribution",
+        "STUB CLI: cli_plan_lock_parity_conflict_and_stale — `media deps plan` with both pins exits 0 as data (status conflict, proposed [conflict-left, conflict-right]); `media deps lock --plan-digest=<that digest>` exits 1 with error code comfy_deps_conflict and empty stdout",
+        "STUB uv failure: capture through a failing stub uv returns comfy_deps_conflict quoting its unsatisfiable-resolution stderr, \"no lock was captured\" — attributed, never a silent pick",
+        "Non-mutation: every stub/CLI leg declares an active-env directory and snapshot-compares it byte-for-byte after plan and capture (unchanged); plan.active_env carries before/after blake3 digests + file_count; real-leg plan also reports compared=true/unchanged=true over its declared scratch env; capture re-checks the digest after uv runs and discards the lock on mismatch (comfy_deps_active_env_changed)",
+        "Noninteractive: all upstream runs use argv (never a shell) with stdin Stdio::null, bounded output and wall-clock timeouts (run_bounded); counters report comfy_cli_runs/uv_runs/staging_writes and new_world_samples=0; plan.network=true only in remote mode"
+      ]
+    }
+  ],
+  "verification": {
+    "rust_lib_release": "908 passed, 0 failed, 1 ignored (102.15s; includes 5 new media_deps unit tests: uv.lock parser over the observed layout, requires-python mapping, envelope/plain version parsing, upstream deps document parsing, directory-digest mutation detection)",
+    "rust_sai230_integration_release": "tests/sai230_deps.rs 6/6 PASS post-fmt rerun (0.32s stub+CLI leg; the real test is env-gated and passes trivially without env vars, printing NOT_RUN)",
+    "rust_real_leg": "SAI230_REAL_* env run: real_leg_matches_independent_uv_lock PASS in 194.84s test time (comfy-cli 1.33.0 + workspace /tmp/sai230-ws/ComfyUI + uv 0.13.5)",
+    "fmt": "rustfmt --edition 2024 applied to src/media_deps.rs, src/main.rs, tests/sai230_deps.rs (clean); src/media_comfy.rs and src/provider_lifecycle.rs check clean; src/discovery.rs keeps its pre-existing baseline diffs untouched per the SAI-229 precedent (my schema! lines follow sibling style)",
+    "rustdoc": "cargo doc --release --no-deps built; zero warnings reference media_deps/provider_lifecycle additions (project-wide pre-existing warnings in untouched modules remain, not introduced here)",
+    "clippy": "NOT_RUN at checkpoint (pre-existing clippy effects/tests.rs:207 untouched per handoff; cargo check --release --lib --bins clean with zero warnings in touched code)",
+    "media_integration_suites_225_227_228_229": "NOT_RUN at checkpoint (lib suite above includes media_comfy unit tests; the touched media_comfy change is additive accessors only)",
+    "typescript_sdk_and_contracts": "NOT_RUN at checkpoint: sdk/typescript has no node_modules/dist in this environment, so generated.ts regeneration and check-contracts were not run; discovery registers the two new schemas (comfy_deps_plan, comfy_runtime_lock) and the contracts fingerprint will move when the SDK is next regenerated — declared here rather than silently stale"
+  },
+  "honest_limits": [
+    "Default per-tool timeout is 120s; the first real-leg attempt timed out on a cold remote Manager fetch (deps-in-workflow killed at 120000ms, recorded as unavailable mapping with the timeout named) and passed at 600s. Cold `remote` mode fetches upstream lists over the network; raise --timeout-ms (up to 600s) on slow links. This is an upstream-fetch latency limit, not a resolver limit",
+    "deps-in-workflow maps visual workflows only (upstream Manager reads nodes[].type); API-format prompts yield {} upstream. The plan records mapping_source per source so this is visible, never hidden",
+    "Model discovery is unsupported_output on comfy-cli 1.33.0 (human table has no machine-readable form observed); model hashes come only from files present under a declared --model-dir",
+    "Licenses stay unknown everywhere: observed uv.lock rows and deps-in-workflow documents carry no per-artifact license fields",
+    "No TypeScript mirror in this slice (checkpoint scope): library + CLI only, matching the checkpoint instruction to commit critical evidence first; SDK types/client methods are the named follow-up alongside contracts regeneration",
+    "CLI catalog handling differs from blueprint by design: omitted --catalog means no comparison (not_compared), never a live fetch — dependency planning must not need a server",
+    "Pre-existing untouched items per handoff: fmt debt outside touched files (cinematic_project.rs), clippy effects/tests.rs:207, folder_rejects_symlink_escape flakiness, AC6 debug slowness — none modified"
+  ]
+}

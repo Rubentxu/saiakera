@@ -1,0 +1,8 @@
+{
+  "nodes": [
+    {"id": 1, "type": "KSampler", "widgets_values": [42]},
+    {"id": 2, "type": "DetailerForEach", "widgets_values": []},
+    {"id": 3, "type": "TotallyMadeUpNodeXYZ", "widgets_values": []}
+  ],
+  "links": []
+}
