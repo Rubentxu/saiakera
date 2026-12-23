@@ -201,11 +201,106 @@ pub struct RehearsalShot {
     pub note: Option<String>,
 }
 
+/// Inclusive-exclusive range of output frames (`end` exclusive).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct FrameRange {
+    /// First frame of the range.
+    pub start: u32,
+    /// Frame after the last one of the range.
+    pub end: u32,
+}
+
+/// Film coverage of a generated rehearsal (SAI-206): what was encoded,
+/// what was actually measured for cut continuity, and what was not.
+///
+/// Every output frame is drawn and encoded (`encoded_frames` equals
+/// `total_frames` on success; encoding failure publishes nothing).
+/// Continuity is measured only at the sampled boundary frames around
+/// each cut (last two of the previous shot, first two of the next),
+/// so `sampled_ranges` names exactly the measured frames and
+/// `unobserved_ranges` the encoded frames no cut sample observed:
+/// an unobserved frame carries no continuity evidence, whatever its
+/// neighbours show. Declared key samples (`muestras`) are poses
+/// stored for evidence, listed in `key_sample_frames`; they are a
+/// separate sampling from the cut samples and carry no pixel counts.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct FilmCoverage {
+    /// Output frames of the montage.
+    pub total_frames: u32,
+    /// Frames drawn and encoded (equals `total_frames` here).
+    pub encoded_frames: u32,
+    /// Frames with a cut sample measured pre-codec.
+    pub measured_frames: u32,
+    /// Merged ranges of measured cut-sample frames, in output order.
+    pub sampled_ranges: Vec<FrameRange>,
+    /// Merged ranges of encoded frames with no cut sample.
+    pub unobserved_ranges: Vec<FrameRange>,
+    /// Declared key-sample frames stored in the manifest, in order.
+    pub key_sample_frames: Vec<u32>,
+}
+
+/// Merges sorted measured frames into ranges and complements them
+/// against `[0, total)` (SAI-206): only measured frames appear as
+/// sampled; everything else is reported unobserved, never inferred.
+fn film_coverage(
+    total_frames: u32,
+    encoded_frames: u32,
+    measured: &BTreeSet<u32>,
+    key_sample_frames: &[u32],
+) -> FilmCoverage {
+    let mut sampled_ranges: Vec<FrameRange> = Vec::new();
+    for &frame in measured {
+        match sampled_ranges.last_mut() {
+            Some(range) if range.end == frame => range.end = frame + 1,
+            _ => sampled_ranges.push(FrameRange {
+                start: frame,
+                end: frame + 1,
+            }),
+        }
+    }
+    let mut unobserved_ranges: Vec<FrameRange> = Vec::new();
+    let mut cursor = 0u32;
+    for range in &sampled_ranges {
+        if range.start > cursor {
+            unobserved_ranges.push(FrameRange {
+                start: cursor,
+                end: range.start,
+            });
+        }
+        cursor = cursor.max(range.end);
+    }
+    if cursor < total_frames {
+        unobserved_ranges.push(FrameRange {
+            start: cursor,
+            end: total_frames,
+        });
+    }
+    FilmCoverage {
+        total_frames,
+        encoded_frames,
+        measured_frames: measured.len() as u32,
+        sampled_ranges,
+        unobserved_ranges,
+        key_sample_frames: key_sample_frames.to_vec(),
+    }
+}
+
 /// Report of a generated rehearsal: destination, manifest and cut verdicts.
-/// /
-/// `passed` judges only required continuity: it is false if any cut with
-/// required direction reverses; indeterminate does not block the rehearsal
-/// (it stays judged in `cortes`, with its reason; published v1 field).
+///
+/// Three readings stay independent here (SAI-206): this report's
+/// `required_cut_passed` judges only required cut continuity — it is
+/// false if any cut with required direction reverses (indeterminate
+/// does not block the rehearsal; it stays judged in `cuts`, with its
+/// reason) — while `film_coverage` states which frames were measured
+/// and which were not. Neither reading includes the separate static
+/// preview visibility of the top-level `modules` report, whose pixel
+/// counts come from the scene (base) camera, whereas the pixel counts
+/// inside `cuts[].samples` come from each shot camera's pre-codec
+/// draw at that sampled montage frame. The published v1 field
+/// `passed` is kept as a compatible alias of `required_cut_passed`;
+/// consumers that need the exit signal of the `modules` command in
+/// movie mode must read the top-level `exit_passed` (identical to
+/// `required_cut_passed` in this mode), never a static measurement.
 #[derive(Clone, Debug, Serialize)]
 pub struct RehearsalReport {
     /// Identifier of the rehearsal document schema generated from;
@@ -229,8 +324,19 @@ pub struct RehearsalReport {
     pub height: usize,
     /// Duration in seconds (`frames / fps`).
     pub duration_seconds: f64,
-    /// Whether no cut with required direction reverses.
+    /// Whether no cut with required direction reverses (published
+    /// v1 field; compatible alias of `required_cut_passed`).
     pub passed: bool,
+    /// Required cut continuity verdict (SAI-206): the same truth as
+    /// `passed`, named for its own reading. False only when a cut
+    /// with required direction reverses; indeterminate cuts keep
+    /// their reason in `cuts` and do not block.
+    pub required_cut_passed: bool,
+    /// Film coverage (SAI-206): encoded frames, measured cut-sample
+    /// ranges and unobserved ranges. Coverage is evidence about
+    /// observation, not a verdict: it never upgrades an unobserved
+    /// frame to measured.
+    pub film_coverage: FilmCoverage,
     /// Continuity subject: the editable scene's `subject`.
     #[serde(rename = "sujeto", alias = "subject")]
     pub subject: String,
@@ -1751,7 +1857,14 @@ fn encode(
 /// (`<destination without .mp4>.manifest.json`). It never overwrites existing destinations or
 /// manifests; on any encoding failure it publishes nothing. A reversed cut
 /// does not block the rehearsal: it publishes and warns in
-/// `RehearsalReport::warnings`, in the manifest and in the `passed` verdict.
+/// `RehearsalReport::warnings`, in the manifest and in the
+/// `required_cut_passed` verdict (aliased by the v1 `passed`). The
+/// verdict judges only the shot cameras and sampled boundary frames;
+/// the scene (base) camera behind the separate static preview cannot
+/// move it (SAI-206). Pixel counts in `cuts[].samples` come from the
+/// shot-camera draws at those sampled frames; frames outside
+/// `film_coverage.sampled_ranges` were encoded but not observed for
+/// continuity (`unobserved_ranges`).
 pub fn generate(
     doc: &Rehearsal,
     destination: &str,
@@ -1847,6 +1960,17 @@ fn generate_with_program(
         })
         .collect();
     let passed = !required || warnings.is_empty();
+    // SAI-206 coverage: measured frames are exactly the cut samples
+    // taken during encoding; encoded-but-unsampled frames stay
+    // unobserved instead of inheriting a neighbour's evidence.
+    let measured: BTreeSet<u32> = cortes_muestra.keys().copied().collect();
+    let key_sample_frames: Vec<u32> = key_samples.iter().map(|k| k.frame).collect();
+    let coverage = film_coverage(
+        frames,
+        attribution.len() as u32,
+        &measured,
+        &key_sample_frames,
+    );
     let shots_report: Vec<RehearsalShot> = doc
         .film
         .shots
@@ -1993,6 +2117,8 @@ fn generate_with_program(
         height: H,
         duration_seconds: f64::from(frames) / f64::from(fps),
         passed,
+        required_cut_passed: passed,
+        film_coverage: coverage,
         subject: doc.scene.subject.clone(),
         shots: shots_report,
         cuts,
@@ -2472,6 +2598,108 @@ mod tests {
         );
         // The reversed rehearsal also publishes: it is a rehearsal, not an exam.
         assert!(destination.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-206 AC3 (pure): coverage names only measured frames as
+    /// sampled and every other encoded frame as unobserved.
+    #[test]
+    fn sai206_coverage_names_only_measured_frames() {
+        let measured: BTreeSet<u32> = [2, 3, 4, 5].into_iter().collect();
+        let coverage = film_coverage(8, 8, &measured, &[3, 4]);
+        assert_eq!(coverage.total_frames, 8);
+        assert_eq!(coverage.encoded_frames, 8);
+        assert_eq!(coverage.measured_frames, 4);
+        assert_eq!(
+            coverage.sampled_ranges,
+            vec![FrameRange { start: 2, end: 6 }]
+        );
+        assert_eq!(
+            coverage.unobserved_ranges,
+            vec![
+                FrameRange { start: 0, end: 2 },
+                FrameRange { start: 6, end: 8 },
+            ]
+        );
+        assert_eq!(coverage.key_sample_frames, vec![3, 4]);
+        let none = film_coverage(4, 4, &BTreeSet::new(), &[]);
+        assert!(none.sampled_ranges.is_empty());
+        assert_eq!(
+            none.unobserved_ranges,
+            vec![FrameRange { start: 0, end: 4 }]
+        );
+        let edge = film_coverage(1, 1, &BTreeSet::from([0]), &[]);
+        assert_eq!(edge.sampled_ranges, vec![FrameRange { start: 0, end: 1 }]);
+        assert!(edge.unobserved_ranges.is_empty());
+    }
+
+    /// SAI-206 AC1/AC3 (encoded): the report names required-cut
+    /// continuity and film coverage independently; cut-sample pixel
+    /// counts are the shot cameras' counts at the sampled frames.
+    #[test]
+    fn sai206_report_names_coverage_and_required_cut() {
+        if !ffmpeg_present() {
+            eprintln!("ffmpeg absent: encoding skipped");
+            return;
+        }
+        let dir = tmpdir("sai206-coverage");
+        let destination = dir.join("mini.mp4");
+        let report = generate_with_program(
+            &mini(),
+            destination.to_str().unwrap(),
+            &Appearance::no_effects(),
+            Path::new("ffmpeg"),
+        )
+        .unwrap();
+        assert!(report.required_cut_passed);
+        assert_eq!(report.passed, report.required_cut_passed);
+        let coverage = &report.film_coverage;
+        assert_eq!((coverage.total_frames, coverage.encoded_frames), (8, 8));
+        assert_eq!(coverage.measured_frames, 4);
+        assert_eq!(
+            coverage.sampled_ranges,
+            vec![FrameRange { start: 2, end: 6 }]
+        );
+        assert_eq!(
+            coverage.unobserved_ranges,
+            vec![
+                FrameRange { start: 0, end: 2 },
+                FrameRange { start: 6, end: 8 },
+            ]
+        );
+        assert_eq!(coverage.key_sample_frames, vec![3, 4]);
+        let sampled: Vec<u32> = report.cuts[0]
+            .samples
+            .iter()
+            .map(|s| s.montage_frame)
+            .collect();
+        assert_eq!(sampled, vec![2, 3, 4, 5]);
+        assert!(
+            report.cuts[0].samples.iter().all(|s| s.isolated_px > 0),
+            "shot-view pixel counts at sampled frames: {:?}",
+            report.cuts[0].samples
+        );
+
+        let mut inverted = mini();
+        inverted.cameras[1].camera.eye = [0.0, 1.0, -8.0];
+        let destination = dir.join("inverted.mp4");
+        let report = generate_with_program(
+            &inverted,
+            destination.to_str().unwrap(),
+            &Appearance::no_effects(),
+            Path::new("ffmpeg"),
+        )
+        .unwrap();
+        assert!(!report.required_cut_passed);
+        assert_eq!(report.passed, report.required_cut_passed);
+        assert_eq!(report.cuts[0].frame_before_cut, Some(3));
+        assert_eq!(report.cuts[0].frame_after_cut, Some(4));
+        assert_eq!(report.warnings.len(), 1);
+        assert!(
+            report.warnings[0].contains("F3→F4"),
+            "{}",
+            report.warnings[0]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

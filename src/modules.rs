@@ -3457,7 +3457,12 @@ pub struct Measurement {
     pub occluded_by: Option<String>,
     /// Depth of the nearest covered point, in centimeters.
     pub depth_cm: Option<u32>,
-    /// Whether the subject is seen whole and uncropped.
+    /// Whether the subject is seen whole and uncropped in the
+    /// static preview (scene/base camera at the sampled pose).
+    /// This is static visibility only (SAI-206): in rehearsal mode
+    /// it no longer absorbs the required-cut verdict, and the pixel
+    /// counts above come from that static preview draw alone —
+    /// never from the rehearsal's shot cameras.
     pub passed: bool,
 }
 impl Measurement {
@@ -4010,7 +4015,33 @@ pub struct AppearanceReport {
     pub legibility_marked: bool,
 }
 
+/// Exit policy of the `modules` command (SAI-206), stated once:
+///
+/// - still-only mode (no rehearsal): the exit verdict is the static
+///   visibility verdict alone;
+/// - movie mode (`--rehearsal`): the exit verdict is the required
+///   cut continuity verdict alone. Static visibility is still
+///   measured and reported, but moving only the scene (base) camera
+///   cannot change the exit code of an identical movie; a reversed
+///   required cut fails with both cut frame numbers in
+///   `ensayo.warnings` and `ensayo.cuts`.
+///
+/// Encoding or input failures never reach this verdict: they exit 1
+/// with a structured error and publish nothing.
+pub fn exit_verdict(static_visibility_passed: bool, required_cut_passed: Option<bool>) -> bool {
+    required_cut_passed.unwrap_or(static_visibility_passed)
+}
+
 /// Report of the preview of an editable scene.
+///
+/// Three verdicts keep their own truth (SAI-206):
+/// `static_visibility_passed` (also `measurement.passed`) judges the
+/// static preview through the scene (base) camera;
+/// `required_cut_passed` judges only required cut continuity through
+/// the shot cameras; `film_coverage` states which frames were
+/// measured and which were encoded but unobserved. `exit_passed`
+/// combines them by the explicit policy of [`exit_verdict`] and is
+/// the only field `main` maps to the process exit code.
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
     /// Identifier of the report schema.
@@ -4031,6 +4062,29 @@ pub struct Report {
     pub instances: Vec<InstanceReport>,
     /// Measurement of the subject in the preview.
     pub measurement: Measurement,
+    /// Static visibility verdict (SAI-206): identical to
+    /// `measurement.passed`, named as its own reading. Pixel counts
+    /// in `measurement` come from the static preview draw (scene/
+    /// base camera at the static pose); pixel counts inside
+    /// `ensayo.cuts[].samples` come from the shot-camera draws.
+    pub static_visibility_passed: bool,
+    /// Required cut continuity verdict (SAI-206): `Some` only in
+    /// movie mode, identical to `ensayo.required_cut_passed`;
+    /// absent (not run) in still-only mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_cut_passed: Option<bool>,
+    /// Film coverage (SAI-206): `Some` only in movie mode, identical
+    /// to `ensayo.film_coverage`; absent (not run) in still-only mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub film_coverage: Option<rehearsal::FilmCoverage>,
+    /// Exit verdict under [`exit_verdict`]: static visibility in
+    /// still-only mode, required cut continuity in movie mode.
+    /// Migration (SAI-206): pre-SAI-206 movie-mode consumers read
+    /// `measurement.passed`, which then mixed static visibility with
+    /// the cut verdict; read this field (or `required_cut_passed`)
+    /// instead. Still-only consumers are unaffected:
+    /// `exit_passed == measurement.passed` there, as before.
+    pub exit_passed: bool,
     /// Applied displacement, if there was one.
     pub move_applied: Option<MoveReport>,
     /// Sampled world-clock frame (SAI-012); `None` is the static v1 pose,
@@ -4044,11 +4098,12 @@ pub struct Report {
     /// Legibility of the lenses in this preview.
     pub legibility: Legibility,
     /// Rehearsal generated when `--ensayo` was requested (SAI-014; published flag); absent in the
-    /// usual preview. In that mode `measurement` stays the preview's geometric
-    /// measure, but its `passed` integrates the rehearsal continuity verdict:
-    /// it is the only exit signal consumed by `main`, untouched in this wave;
-    /// detail goes in `ensayo.cortes` and `ensayo.avisos` (published v1 fields).
-    /// `ensayo.cortes` y `ensayo.avisos`.
+    /// usual preview. In that mode `measurement` stays the static
+    /// preview's own geometric measure (SAI-206): its counts come
+    /// from the base-camera draw and its `passed` judges static
+    /// visibility alone, while continuity detail goes in
+    /// `ensayo.cortes` and `ensayo.avisos` (published v1 fields) and
+    /// the exit signal is `exit_passed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "ensayo", alias = "rehearsal")]
     pub rehearsal: Option<rehearsal::RehearsalReport>,
@@ -4401,7 +4456,11 @@ fn parse_displacement(text: &str) -> Result<(String, [f32; 3]), SceneError> {
 ///
 /// With `--rehearsal` (SAI-014) the path is a rehearsal document: it encodes the
 /// full MP4 with its manifest and the rest of the report describes the
-/// embedded scene at its static pose, as always. A `--move` naming a
+/// embedded scene at its static pose, as always. The static preview
+/// verdict, the required-cut verdict and film coverage stay
+/// independent (SAI-206, [`exit_verdict`]): the base camera behind
+/// the static preview cannot move the movie verdict, and the exit
+/// signal is `Report::exit_passed` alone. A `--move` naming a
 /// rig-owned instance (bone host or attachment instance, SAI-139)
 /// fails with [`RIG_OWNED_MOVE`] before anything is displaced or
 /// written.
@@ -4491,7 +4550,7 @@ pub fn run(opts: &Options) -> Result<Report, SceneError> {
     // The preview is sampled at u = 0, as always: for a fixed camera
     // it is its only position and travelling its declared initial end.
     let camera = camera_at(&scene.camera, &resolved, 0.0)?;
-    let (image, mut measurement, legibility) = draw_with(
+    let (image, measurement, legibility) = draw_with(
         &resolved,
         &camera,
         &scene.road,
@@ -4499,12 +4558,17 @@ pub fn run(opts: &Options) -> Result<Report, SceneError> {
         &opts.appearance,
         opts.legibility,
     );
-    // In rehearsal mode, `passed` integrates the continuity verdict: it is the
-    // only exit signal consumed by `main` (read-only in this wave).
-    // Reproducible detail goes in `ensayo.cortes` and `ensayo.avisos` (published v1 fields).
-    if let Some(informe) = &rehearsal_report {
-        measurement.passed = measurement.passed && informe.passed;
-    }
+    // SAI-206: each verdict keeps its own truth. `measurement.passed`
+    // stays the static preview's verdict (base camera, static pose)
+    // in every mode; the rehearsal's required-cut verdict lives in
+    // `ensayo` and reaches the exit code only through `exit_passed`
+    // below. Detail goes in `ensayo.cortes` and `ensayo.avisos`
+    // (published v1 fields).
+    let static_visibility_passed = measurement.passed;
+    let required_cut_passed = rehearsal_report
+        .as_ref()
+        .map(|informe| informe.required_cut_passed);
+    let exit_passed = exit_verdict(static_visibility_passed, required_cut_passed);
     let preview = match &opts.preview {
         None => None,
         Some(path) => {
@@ -4578,6 +4642,12 @@ pub fn run(opts: &Options) -> Result<Report, SceneError> {
         shapes,
         instances,
         measurement,
+        static_visibility_passed,
+        required_cut_passed,
+        film_coverage: rehearsal_report
+            .as_ref()
+            .map(|informe| informe.film_coverage.clone()),
+        exit_passed,
         move_applied,
         frame: opts.frame,
         preview,
@@ -4974,6 +5044,165 @@ mod tests {
         assert_eq!(informe.road.x_limits, [-9.0, 9.0]);
         assert_eq!(informe.road.span_m, 18.0);
         assert!(informe.measurement.passed);
+    }
+
+    /// SAI-206 mini rehearsal document as JSON: two 4-frame shots,
+    /// required direction, subject crossing +X (same geometry as the
+    /// rehearsal module's fixture).
+    fn sai206_mini_doc() -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "name": "mini",
+            "escena": {
+                "version": 1,
+                "name": "mini-escena",
+                "road": { "x_limits": [-9, 9], "z_limits": [-1.5, 1.5] },
+                "camera": { "eye": [0, 24, 0], "target": [0, 0, 0], "fov_deg": 38, "up": [0, 0, -1] },
+                "subject": "carro",
+                "instances": [
+                    { "id": "bloque", "form": "box", "size": [6, 0.6, 3], "position": [0, -0.3, 3] },
+                    { "id": "carro", "form": "box", "size": [2.4, 1.4, 1.6], "position": [-3.5, 0, 0],
+                      "trayectoria": { "claves": [
+                        { "fotograma": 0, "posicion": [-3.5, 0, 0] },
+                        { "fotograma": 7, "posicion": [3.5, 0, 0] }
+                      ] } }
+                ]
+            },
+            "pelicula": {
+                "version": 1, "film": "mini", "fps": 24, "subject": "probe",
+                "continuity": { "preserve_direction": true, "min_displacement_px": 0.5 },
+                "shots": [
+                    { "id": "A", "start": 0, "end": 4, "world_origin": 0, "camera_end_cm": 0 },
+                    { "id": "B", "start": 4, "end": 8, "world_origin": 4, "camera_end_cm": 0 }
+                ]
+            },
+            "camaras": [
+                { "id": "A", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } },
+                { "id": "B", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } }
+            ],
+            "muestras": [3, 4]
+        })
+    }
+
+    /// Runs `modules::run` in movie mode over `doc` into `dir/name.mp4`.
+    fn sai206_run_movie(dir: &std::path::Path, name: &str, doc: &serde_json::Value) -> Report {
+        let source = dir.join(format!("{name}.json"));
+        std::fs::write(&source, serde_json::to_string(doc).unwrap()).unwrap();
+        let destination = dir.join(format!("{name}.mp4"));
+        let opts = Options {
+            scene: source.to_string_lossy().into_owned(),
+            preview: None,
+            move_id: None,
+            move_delta: [0.0, 0.0, 0.0],
+            appearance: Appearance::no_effects(),
+            legibility: false,
+            frame: None,
+            rehearsal: Some(destination.to_string_lossy().into_owned()),
+        };
+        run(&opts).unwrap()
+    }
+
+    /// SAI-206 AC1/AC2/AC3: static visibility, required cut
+    /// continuity and film coverage keep independent truths. In
+    /// movie mode the exit verdict ignores base-camera-only changes
+    /// (identical movie bytes, same exit) and a reversed required
+    /// cut fails naming F3→F4; the still-only path is preserved.
+    /// Routed by `lane direct` (`modules::tests::`, scripts/gates.sh).
+    #[test]
+    fn sai206_exit_policy_and_base_camera_independence() {
+        // Explicit exit policy, pure.
+        assert!(exit_verdict(true, None));
+        assert!(!exit_verdict(false, None));
+        assert!(exit_verdict(false, Some(true)));
+        assert!(!exit_verdict(true, Some(false)));
+
+        // Still-only path preserved: no rehearsal readings, the exit
+        // verdict is the static visibility verdict.
+        let still = run(&parse(&["examples/modulos.json".into()]).unwrap()).unwrap();
+        assert!(still.rehearsal.is_none());
+        assert_eq!(still.required_cut_passed, None);
+        assert_eq!(still.film_coverage, None);
+        assert_eq!(still.static_visibility_passed, still.measurement.passed);
+        assert_eq!(still.exit_passed, still.measurement.passed);
+
+        let ffmpeg = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ffmpeg {
+            eprintln!("ffmpeg absent: movie-mode cases skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("sai206-modules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Matching movie, passing required cut, base camera shows the subject.
+        let ok = sai206_run_movie(&dir, "ok", &sai206_mini_doc());
+        assert!(ok.static_visibility_passed && ok.measurement.passed);
+        assert_eq!(ok.required_cut_passed, Some(true));
+        assert!(ok.exit_passed);
+        let coverage = ok.film_coverage.clone().expect("movie coverage");
+        assert_eq!((coverage.total_frames, coverage.encoded_frames), (8, 8));
+        assert_eq!(coverage.measured_frames, 4);
+        assert_eq!(
+            coverage.sampled_ranges,
+            vec![rehearsal::FrameRange { start: 2, end: 6 }]
+        );
+        assert_eq!(
+            coverage.unobserved_ranges,
+            vec![
+                rehearsal::FrameRange { start: 0, end: 2 },
+                rehearsal::FrameRange { start: 6, end: 8 },
+            ]
+        );
+        let ok_bytes = std::fs::read(dir.join("ok.mp4")).unwrap();
+
+        // Same document, only the base (scene) camera moved to look
+        // away from the subject: static visibility fails, the movie
+        // is byte-identical and the exit verdict does not move.
+        let mut away = sai206_mini_doc();
+        away["escena"]["camera"] = serde_json::json!({
+            "eye": [0, 1, 8], "target": [0, 1, 40], "fov_deg": 38, "up": [0, 1, 0]
+        });
+        let moved = sai206_run_movie(&dir, "away", &away);
+        assert!(!moved.static_visibility_passed);
+        assert!(!moved.measurement.passed);
+        assert_eq!(moved.measurement.isolated_px, 0);
+        assert_eq!(moved.required_cut_passed, Some(true));
+        assert!(
+            moved.exit_passed,
+            "base-only change must not move movie exit"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("away.mp4")).unwrap(),
+            ok_bytes,
+            "identical movie bytes under a base-only camera change"
+        );
+
+        // Negative control: invert only the second shot camera. The
+        // required cut reverses and fails with both frame numbers,
+        // while static visibility keeps its own (passing) truth.
+        let mut inverted = sai206_mini_doc();
+        inverted["camaras"][1]["camera"]["eye"] = serde_json::json!([0, 1, -8]);
+        let failed = sai206_run_movie(&dir, "inverted", &inverted);
+        assert!(failed.static_visibility_passed && failed.measurement.passed);
+        assert_eq!(failed.required_cut_passed, Some(false));
+        assert!(!failed.exit_passed);
+        let ensayo = failed.rehearsal.as_ref().expect("movie report");
+        assert_eq!(ensayo.cuts[0].frame_before_cut, Some(3));
+        assert_eq!(ensayo.cuts[0].frame_after_cut, Some(4));
+        assert_eq!(ensayo.warnings.len(), 1);
+        assert!(
+            ensayo.warnings[0].contains("F3→F4"),
+            "{}",
+            ensayo.warnings[0]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Command arguments are parsed and errors are readable.
