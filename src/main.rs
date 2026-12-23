@@ -4140,7 +4140,7 @@ fn print_capabilities_plain() {
     }
 }
 
-const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] [--for GUIDE.mp4 [--verify]] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | finish REQUEST.json | finish - | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) lesson plan BRIEF.json [--font=PATH] | lesson cues BRIEF.json DEST.json | lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | lesson verify BRIEF.json MOVIE.mp4 | | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
+const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] [--for GUIDE.mp4 [--verify]] | tools plan --for guide.mp4 [--project DIR] [--json] | tools adopt --for guide.mp4 --ffmpeg PATH [--ffprobe PATH] [--project DIR] [--origin=system|user-local|managed [--artifact-digest=HEX]] | tools sync --locked --offline [--for guide.mp4] [--project DIR] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | finish REQUEST.json | finish - | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) lesson plan BRIEF.json [--font=PATH] | lesson cues BRIEF.json DEST.json | lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | lesson verify BRIEF.json MOVIE.mp4 | | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
 clock-range FILM START END reads the clock of the montage range [START, END) of a Film document in one call and publishes saiakera.film.clock-range.v1 (0 success; 1 incorrect usage or invalid range —with its stable code in the error JSON—): ordered rows with montage, shot, local and world indices plus the declared pauses intersecting the range, under the film's revision. It only locates frames on the film clock: no view is built, measured or drawn, so no raster or encoder runs. The range must be non-empty, ordered, inside the assembly and span at most 256 frames (published as clock_range_max_frames in capabilities); repeated sampled frames under a nonzero rate are not pauses — only a declared zero-rate segment is. Its MCP mirror saiakera_read_clock_range resolves the effectively selected take (original or ruling take) once and requires that effective revision as base_revision; the legacy frame command and the read_frame image tool are unchanged.
 --cache enables the local measure cache in inspect, plan and check; with no value it uses .saiakera-cache in the current directory, and with no option there is no cache. diagnose and film do not admit it in this increment.
 --store fixes the local take store of accept, takes, open-take and select; with no value it uses .saiakera-takes in the current directory. accept makes an already check-film-verified proposal durable (0 if saved or already saved, 1 if rejected without touching the store); the original document is never written. open-take returns 0 only if the saved check reproduces, and 2 if it no longer does.
@@ -4165,6 +4165,8 @@ processing executes a declared processing (SAI-036) and publishes JSON reports t
 environment replaces the environment keeping the interior (SAI-030) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] composes locally keeping the source's opaque interior (gray >=128) over a new background: the declaration fixes source (with provenance and optional license), mask, background, output rate and, when rates differ, the explicit temporal correspondence table (who declares it and why); without that table a different rate is rejected naming each rate, and a mask of another duration, geometry or shifted in time is rejected naming the measured values. It publishes the composite losslessly (libx264rgb, qp 0) and its sidecar report <dest>.entorno.json citing provenance, license, applied correspondence and region verification (exact interior before compression and after decoding, exterior faithful to the background), classified composicion_local_interna: the interior is exact by construction and the source, mask and background are never opened for writing nor changed. export REPORT.json DEST.mp4 reads a composition's sidecar report and, only if the registered license authorizes external use, copies the verified composite to a new destination citing provenance and license in its <dest>.entorno-export.json report; without authorization it creates neither the clip nor its report. Video-only scope: the mask is provided by the operator (gray ≥128 is kept interior), with no automatic segmentation nor biometrics, and no audio track is read nor kept (NOT_RUN audio). No source is opened for writing and no destination is overwritten. Legacy spellings: entorno, componer|compose, exportar|export.
 version [--json] | --version prints the package version and build revision (saiakera.version.v1 with --json; one plain line otherwise; the revision is the git HEAD captured at build time, or unknown when built without a checkout). capabilities [--json] lists every dispatchable CLI command -- canonical English name, legacy Spanish aliases and suboperations -- derived from the shared command registry (saiakera.discovery in the library), plus the MCP tools only when built with --features mcp (saiakera.capabilities.v1); no separate catalog is maintained. capabilities also publishes the cinematic operations registry and the shared limits object (SAI-064), the same limits saiakera_discover publishes over MCP; --route and --describe answers carry the one isolated-route projection (SAI-203: saiakera.isolated-route.v1 -- not_compiled, compiled, configured, authorized or verified, callable only at verified; below verified an isolated brief selects the portable direct route and constructs no sandbox environment, and with no endpoint configured or verified offline the live leg stays NOT_RUN); doctor's mcp_configuration check derives from the same registry and fails only if it stops matching. doctor [--json] runs read-only checks with stable codes -- binary_version (required), ffmpeg, ffprobe, mcp_configuration and disk_space, each pass|warn|fail with a required flag -- probes PATH with -version and df, and writes nothing; ffmpeg/ffprobe are optional for most commands, so their absence is warn (required: false), never a report failure. Findings are data: an emitted doctor report is exit 0 even with warn/fail checks; usage errors are exit 1 with the structured {code, message, path} error on stderr. SAI-211 bounded probes: a provider passes only when its -version run exits successfully within the deadline and bounded output and its first complete line is that program's own version line; printed plausibility from a failed process, missing/malformed/truncated/excessive output and timeouts are warn with a stable reason (provider_exit_failed, provider_identity_mismatch, provider_output_missing, provider_output_malformed, provider_output_truncated, provider_output_excessive, provider_timeout, provider_not_found), never a pass, and the v1 fields (schema, name, version, build_revision, overall, checks with code/status/required/message/version) are preserved. doctor --for GUIDE.mp4 [--json] adds guide_encoder (the exact libx264 name must appear as an encoder name in the -encoders listing under one resolved ffmpeg identity; descriptions and longer names such as libx264rgb do not count) and an additive guide object (encoding, verification, sibling_wav) without rendering, network or writes; the sibling WAV is the native PCM track and is never reported as a track muxed into the MP4 (muxed_track: false). With explicit --verify it encodes a tiny synthetic guide (64x64, 12 frames, libx264/yuv420p MP4) in private temporary storage, inspects container format, pixel profile and decoded frame count with the selected verifier (ffprobe when trusted, otherwise the ffmpeg decoder, reported as not independent) and removes the synthetic file on every exit; a listing alone never passes verification. With only ffprobe absent, encoding and independent verification are reported separately (independent_verification warns verifier_unavailable); with FFmpeg absent the report still describes the working plan/clock and the native PCM WAV capability.
 init --template puerto [DIR] creates a usable project in a NEW directory (default ./puerto) from the puerto example embedded in the binary, so no source checkout is needed: puerto.json, the near.json patch example, a README quickstart and the .saiakera-complete marker written last (saiakera.init.v1). demo [DIR] runs the embedded Puerto and two-view examples into a NEW output directory (default ./saiakera-demo) and nothing outside it: the three inputs, the measured puerto-inspect.json / puerto-plan.json / two-views-film.json reports, demo-report.json (saiakera.demo.v1), a README and the marker; the guide video (guide.mp4 + manifest, the base shot as written) is encoded only when ffmpeg is found on PATH, otherwise the step is declared not_run with reason ffmpeg_not_found_on_path and no video is faked. An existing destination is rejected untouched (destination_exists); both commands publish through the atomic directory claim, so a handled error — cancellation or budget exhaustion included — rolls the whole directory back and certifies nothing. Emitted init/demo reports are exit 0, findings included as data; usage, input and destination errors are exit 1 with the structured {code, message, path} error on stderr.
+tools (SAI-214) pins the external guide provider pair per project without ever owning the binaries. `tools plan --for guide.mp4 [--project DIR] [--json]` is read-only and offline: it reports the requested profile (data-only `saiakera.tools.json` in the project, or the fixed guide default libx264/fast/crf 17/yuv420p/mp4), every ffmpeg pair candidate on PATH as compatible or rejected with ownership, size, license, origin and impact, and the lock state; execution directives, URLs, local paths and credentials in `saiakera.tools.json` are rejected with stable reasons and nothing they name is executed, ambiguous compatible pairs are reported and never chosen silently, and incompatible requested profiles are rejected rather than substituted. `tools adopt --for guide.mp4 --ffmpeg PATH [--ffprobe PATH] [--project DIR] [--origin=system|user-local|managed [--artifact-digest=HEX]]` explicitly pins the named pair into `saiakera.tools.lock.json` (platform, version lines, sizes, Blake3 digests, provenance; no host paths or credentials), marking observed-only system/user providers non-restorable without a trusted artifact digest; external binaries are probed and hashed, never modified. `tools sync --locked --offline [--for guide.mp4] [--project DIR]` validates the locked pair verbatim on PATH without resolving another version or using the network, with distinct codes/next actions for missing, changed and wrong-platform binaries, and never writes project files. When a guide's project lock names a pair, the guide encodes only through that pair matched by digest in any PATH order (its manifest and report carry the `saiakera.provider-resolution.v1` receipt; the pair digest is the jobs backend binding via `provider_bound_backend_name`), and stops with the exact locked mismatch otherwise. Installing providers stays separate (SAI-215).
+
 resources and cancellation (SAI-048): JSON/text inputs are bounded to 16 MiB and GLB resources to the importer's 64 MiB budget before parsing (the SAI-039 codes input_too_large, invalid_input, sample_budget_exceeded and constraint_violation are unchanged; a v1 brief beyond 5760 samples is sample_budget_exceeded). The covered long operations — inspect, plan, check, diagnose, still or rgb with a patch, film, repair, check-film, note (one context for its repair and every verification), guide encoding and the MCP measuring tools — charge every measured frame to one shared per-operation budget (default 120000 frame-measures) and consult a cooperative cancellation token at each frame boundary; an abort exits 1 with the structured operation_cancelled or operation_budget_exceeded code, publishes nothing and certifies nothing. MCP stdio messages are bounded to 1048576 bytes excluding the newline (message_too_large, rejected before dispatch; saiakera_discover publishes the limits). No shell signal handler is wired and no new crate was added: killing the process still publishes nothing, because publication follows computation through temp-and-link. Not yet under the shared budget: lab's internal sweep, takes accept and open-take rechecks, and the modules, package, received, style, blind, assembly, environment, sound and processing paths, which keep their per-input caps; MCP cancellation arriving mid-computation is not interrupted (single-threaded ordered loop; pre-dispatch cancellation is honored). init and demo (SAI-053) run under the same shared context: demo charges its inspect, plan and film sweeps and its guide encode to it and declares the charged frames in its report; init consults the token between writes; an abort in either rolls the claimed directory back whole and certifies nothing.
 job manages local render jobs (SAI-159) over a persistent store directory and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid intention or rejected operation —with its stable JobError code in the error JSON—; never 2). submit binds base revision, backend, input digest and quota to one stable job id and reserves the quota once; replaying the same intention returns the existing job, and a changed input under the same idempotency key conflicts. With --run it also renders locally to completion (fake-render-v1 deterministic, or cpu-render-v1 drawing the one declared view) and returns the job view with its artifact handle and publication receipt; without it the job stays accepted until job run DIR JOB executes or resumes it. status publishes the saiakera.jobs-report.v1 view (accepted, running, unknown, cancelled, failed or complete). cancel records an explicit cancellation: repeated cancellation is a safe no-op, a completed job keeps its artifact, and a grant held for status alone can never cancel. --client names the owning principal (default local-owner) and only its jobs are visible; --cap declares the store quota cap AMOUNT:UNIT (default 1000000000:frames) and must match an existing store; --date|--fecha injects the evaluation date (default real UTC at this boundary). No provider, network or paid call exists on any job path. Legacy spellings: trabajo, enviar|submit, ejecutar|run, estado|status, cancelar|cancel, --motivo|--reason, --fecha|--date, --cliente|--client.
 "#;
@@ -4485,6 +4487,343 @@ fn lesson_font_set(path: &str) -> Result<saiakera::vector::render::FontSet, Box<
     let mut fonts = saiakera::vector::render::FontSet::new();
     fonts.add_bytes(lesson::FONT_ID, bytes);
     Ok(fonts)
+}
+
+/// Subcommand of the `tools` provider-lock CLI (SAI-214).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolsSubcommand {
+    Plan,
+    Adopt,
+    Sync,
+}
+
+/// Parsed `tools` request (SAI-214): `plan` is read-only,
+/// `adopt` pins an explicitly named pair into the project
+/// lock, and `sync` validates the locked pair offline.
+/// Defaults: project `.`, target `guide.mp4`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ToolsRequest {
+    subcommand: ToolsSubcommand,
+    project_dir: PathBuf,
+    target: String,
+    as_json: bool,
+    ffmpeg: Option<PathBuf>,
+    ffprobe: Option<PathBuf>,
+    origin: Option<String>,
+    artifact_digest: Option<String>,
+    locked: bool,
+    offline: bool,
+}
+
+/// Parses `tools plan|adopt|sync` arguments (SAI-214).
+/// `--for` accepts both spellings and only the `guide.mp4`
+/// target exists in this increment; any other target is an
+/// incompatible-target usage error. `sync` requires both
+/// `--locked` and `--offline` explicitly (it never resolves
+/// another version or uses the network); `adopt` requires
+/// an explicit `--ffmpeg`. Unknown/duplicate flags and
+/// subcommand-foreign flags are usage errors (exit 1,
+/// structured, path `tools`).
+fn parse_tools_args(rest: &[String]) -> Result<ToolsRequest, Box<dyn Error>> {
+    fn usage(message: String) -> Box<dyn Error> {
+        usage_error(message, "tools")
+    }
+    const USAGE: &str = "tools plan --for guide.mp4 [--project DIR] [--json] | tools adopt --for guide.mp4 --ffmpeg PATH [--ffprobe PATH] [--project DIR] [--origin=system|user-local|managed [--artifact-digest=HEX]] | tools sync --locked --offline [--for guide.mp4] [--project DIR]; try saiakera help";
+    let subcommand = match rest.first().map(String::as_str) {
+        Some("plan") => ToolsSubcommand::Plan,
+        Some("adopt") => ToolsSubcommand::Adopt,
+        Some("sync") => ToolsSubcommand::Sync,
+        _ => return Err(usage(USAGE.to_string())),
+    };
+    let mut request = ToolsRequest {
+        subcommand,
+        project_dir: PathBuf::from("."),
+        target: project::GUIDE_TARGET.to_string(),
+        as_json: false,
+        ffmpeg: None,
+        ffprobe: None,
+        origin: None,
+        artifact_digest: None,
+        locked: false,
+        offline: false,
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut index = 1;
+    while index < rest.len() {
+        let arg = &rest[index];
+        let (flag, inline) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        let mut take_value = |seen: &mut Vec<String>| -> Result<String, Box<dyn Error>> {
+            if seen.iter().any(|item| item == flag) {
+                return Err(usage(format!("tools accepts a single {flag}; {USAGE}")));
+            }
+            seen.push(flag.to_string());
+            match inline.clone() {
+                Some(value) if !value.is_empty() => Ok(value),
+                Some(_) => Err(usage(format!("{flag} requires a value; {USAGE}"))),
+                None => {
+                    index += 1;
+                    match rest.get(index) {
+                        Some(value) if !value.starts_with("--") => Ok(value.clone()),
+                        _ => Err(usage(format!("{flag} requires a value; {USAGE}"))),
+                    }
+                }
+            }
+        };
+        match flag {
+            "--json" => {
+                if inline.is_some() || seen.iter().any(|item| item == flag) {
+                    return Err(usage(format!("tools accepts a single --json; {USAGE}")));
+                }
+                seen.push(flag.to_string());
+                request.as_json = true;
+            }
+            "--locked" => {
+                if inline.is_some() || seen.iter().any(|item| item == flag) {
+                    return Err(usage(format!("tools accepts a single --locked; {USAGE}")));
+                }
+                seen.push(flag.to_string());
+                request.locked = true;
+            }
+            "--offline" => {
+                if inline.is_some() || seen.iter().any(|item| item == flag) {
+                    return Err(usage(format!("tools accepts a single --offline; {USAGE}")));
+                }
+                seen.push(flag.to_string());
+                request.offline = true;
+            }
+            "--for" => {
+                let value = take_value(&mut seen)?;
+                if value != project::GUIDE_TARGET {
+                    return Err(usage(format!(
+                        "tools --for only supports {0} in this increment (incompatible target); got `{value}`; {USAGE}",
+                        project::GUIDE_TARGET
+                    )));
+                }
+                request.target = value;
+            }
+            "--project" => {
+                request.project_dir = PathBuf::from(take_value(&mut seen)?);
+            }
+            "--ffmpeg" => {
+                request.ffmpeg = Some(PathBuf::from(take_value(&mut seen)?));
+            }
+            "--ffprobe" => {
+                request.ffprobe = Some(PathBuf::from(take_value(&mut seen)?));
+            }
+            "--origin" => {
+                let value = take_value(&mut seen)?;
+                if !matches!(value.as_str(), "system" | "user-local" | "managed") {
+                    return Err(usage(format!(
+                        "tools --origin expects system, user-local or managed; got `{value}`; {USAGE}"
+                    )));
+                }
+                request.origin = Some(value);
+            }
+            "--artifact-digest" => {
+                let value = take_value(&mut seen)?;
+                let valid = value.len() == 64
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+                if !valid {
+                    return Err(usage(format!(
+                        "tools --artifact-digest expects 64 lowercase hex; {USAGE}"
+                    )));
+                }
+                request.artifact_digest = Some(value);
+            }
+            _ => return Err(usage(format!("tools does not admit {flag}; {USAGE}"))),
+        }
+        index += 1;
+    }
+    let foreign = |flag: &str| {
+        usage(format!("tools {subcommand:?} does not admit {flag}; {USAGE}").to_lowercase())
+    };
+    match subcommand {
+        ToolsSubcommand::Plan => {
+            if request.locked {
+                return Err(foreign("--locked"));
+            }
+            if request.offline {
+                return Err(foreign("--offline"));
+            }
+            if request.ffmpeg.is_some() {
+                return Err(foreign("--ffmpeg"));
+            }
+            if request.ffprobe.is_some() {
+                return Err(foreign("--ffprobe"));
+            }
+            if request.origin.is_some() {
+                return Err(foreign("--origin"));
+            }
+            if request.artifact_digest.is_some() {
+                return Err(foreign("--artifact-digest"));
+            }
+        }
+        ToolsSubcommand::Adopt => {
+            if request.locked {
+                return Err(foreign("--locked"));
+            }
+            if request.offline {
+                return Err(foreign("--offline"));
+            }
+            if request.ffmpeg.is_none() {
+                return Err(usage(format!(
+                    "tools adopt requires --ffmpeg PATH (the pair is pinned only when named explicitly); {USAGE}"
+                )));
+            }
+        }
+        ToolsSubcommand::Sync => {
+            if request.ffmpeg.is_some() {
+                return Err(foreign("--ffmpeg"));
+            }
+            if request.ffprobe.is_some() {
+                return Err(foreign("--ffprobe"));
+            }
+            if request.origin.is_some() {
+                return Err(foreign("--origin"));
+            }
+            if request.artifact_digest.is_some() {
+                return Err(foreign("--artifact-digest"));
+            }
+            let mut missing: Vec<&str> = Vec::new();
+            if !request.locked {
+                missing.push("--locked");
+            }
+            if !request.offline {
+                missing.push("--offline");
+            }
+            if !missing.is_empty() {
+                return Err(usage(format!(
+                    "tools sync requires --locked --offline (validates the locked pair verbatim, offline, resolving nothing else); missing: {}; {USAGE}",
+                    missing.join(" ")
+                )));
+            }
+        }
+    }
+    Ok(request)
+}
+
+/// Plain summary of a `tools plan` report: the same facts
+/// as the JSON, one candidate per line, no host paths.
+fn print_tools_plan_plain(report: &project::ToolsPlanReport) {
+    println!("tools plan --for {} (read-only, offline)", report.target);
+    println!("status: {}", report.status);
+    println!(
+        "profile: {}/{} crf {} {}/{}",
+        report.requested_profile.encoder,
+        report.requested_profile.preset,
+        report.requested_profile.crf,
+        report.requested_profile.pixel_format,
+        report.requested_profile.container
+    );
+    println!(
+        "requirements: {} (file {})",
+        report.requirements_status,
+        project::TOOLS_REQUIREMENTS_FILE
+    );
+    println!(
+        "lock: {} (file {})",
+        report.lock_status,
+        project::TOOLS_LOCK_FILE
+    );
+    println!(
+        "candidates: {} seen, {} compatible, {} rejected, {} distinct pairs",
+        report.counters.candidates_seen,
+        report.counters.compatible,
+        report.counters.rejected,
+        report.counters.distinct_compatible_pairs
+    );
+    for candidate in &report.candidates {
+        let verdict = if candidate.compatible {
+            "compatible".to_string()
+        } else {
+            format!("rejected[{}]", candidate.reason.unwrap_or("unknown"))
+        };
+        let size = candidate
+            .size_bytes
+            .map_or_else(|| "?".to_string(), |n| n.to_string());
+        let digest = candidate
+            .blake3_hex
+            .as_deref()
+            .map(|digest| &digest[..digest.len().min(16)])
+            .unwrap_or("?");
+        let verifier = candidate.verifier_reason.as_deref().unwrap_or("verified");
+        println!(
+            "candidate {} (path entry {}, {}): {} size={} digest={} license={} origin={} ownership={} verifier={} impact={}",
+            candidate.index,
+            candidate.path_entry_index,
+            verdict,
+            candidate
+                .version_line
+                .as_deref()
+                .unwrap_or("no version line"),
+            size,
+            digest,
+            candidate.license,
+            candidate.origin,
+            candidate.ownership,
+            verifier,
+            candidate.impact
+        );
+    }
+    match &report.selected_pair_digest {
+        Some(pair) => println!(
+            "selected: pair {} (candidate {})",
+            &pair[..pair.len().min(16)],
+            report
+                .selected_candidate_index
+                .map_or_else(|| "?".to_string(), |i| i.to_string())
+        ),
+        None => println!("selected: none"),
+    }
+    if let Some(reason) = &report.reason {
+        println!("reason: {reason}");
+    }
+    println!("detail: {}", report.detail);
+    println!("next action: {}", report.next_action);
+}
+
+/// Runs the `tools` provider-lock commands (SAI-214).
+/// `plan` findings are data (exit 0, like `doctor`); adopt
+/// and sync failures are structured errors (exit 1) with
+/// the stable code and next action in the message.
+fn run_tools(rest: &[String]) -> Result<bool, Box<dyn Error>> {
+    let request = parse_tools_args(rest)?;
+    match request.subcommand {
+        ToolsSubcommand::Plan => {
+            let report = project::plan_tools(&request.project_dir, &request.target)
+                .map_err(project_cli_error)?;
+            if request.as_json {
+                emit(&report)?;
+            } else {
+                print_tools_plan_plain(&report);
+            }
+            Ok(true)
+        }
+        ToolsSubcommand::Adopt => {
+            let report = project::adopt_provider(&project::AdoptRequest {
+                project_dir: request.project_dir.clone(),
+                target: request.target.clone(),
+                ffmpeg: request.ffmpeg.clone().expect("parser requires --ffmpeg"),
+                ffprobe: request.ffprobe.clone(),
+                origin: request.origin.clone(),
+                artifact_digest: request.artifact_digest.clone(),
+            })
+            .map_err(project_cli_error)?;
+            emit(&report)?;
+            Ok(true)
+        }
+        ToolsSubcommand::Sync => {
+            let report = project::sync_tools_locked(&request.project_dir, &request.target)
+                .map_err(project_cli_error)?;
+            emit(&report)?;
+            Ok(true)
+        }
+    }
 }
 
 fn run_job(args: &[String]) -> Result<bool, Box<dyn Error>> {
@@ -4905,6 +5244,14 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // Findings are data: an emitted doctor report is exit 0
         // even when a check WARNs or FAILs (usage errors exit 1).
         return Ok(true);
+    }
+    if command == "tools" {
+        // SAI-214: provider plan/adopt/sync for the guide
+        // pair. The name is not in the discovery registry
+        // yet (that surface is owned elsewhere); unknown
+        // names fall through untouched above, so raw `tools`
+        // dispatches here while the registry is unchanged.
+        return run_tools(&args[1..]);
     }
     if command == "init" {
         // SAI-053: create a usable project from an embedded template
@@ -10576,6 +10923,9 @@ mod discovery_wiring_tests {
             "version [--json]",
             "capabilities [--json]",
             "doctor [--json]",
+            "tools plan --for guide.mp4",
+            "tools adopt --for guide.mp4 --ffmpeg PATH",
+            "tools sync --locked --offline",
             "init --template puerto [DIR]",
             "demo [DIR]",
             "ffmpeg_not_found_on_path",
@@ -10634,5 +10984,67 @@ mod discovery_wiring_tests {
             .expect("structured usage error");
         assert_eq!(structured.code, USAGE_ERROR);
         assert_eq!(structured.path.as_deref(), Some("demo"));
+    }
+
+    /// SAI-214: `tools` args parse their three subcommands
+    /// with both flag spellings, and every negative control
+    /// (missing subcommand/ffmpeg, sync without the explicit
+    /// locked+offline pair, foreign/duplicate flags, a
+    /// non-guide target, a bad digest) is a structured
+    /// usage error on path `tools`.
+    #[test]
+    fn tools_args_parse_subcommands_and_reject_foreign_forms() {
+        let strings =
+            |args: &[&str]| -> Vec<String> { args.iter().map(|s| s.to_string()).collect() };
+
+        let plan = parse_tools_args(&strings(&["plan", "--for", "guide.mp4", "--json"])).unwrap();
+        assert_eq!(plan.subcommand, ToolsSubcommand::Plan);
+        assert_eq!(plan.target, "guide.mp4");
+        assert!(plan.as_json);
+        assert_eq!(plan.project_dir, PathBuf::from("."));
+
+        let adopt = parse_tools_args(&strings(&[
+            "adopt",
+            "--for=guide.mp4",
+            "--ffmpeg=/opt/bin/ffmpeg",
+            "--origin=managed",
+            &format!("--artifact-digest={}", "e".repeat(64)),
+            "--project",
+            "proj",
+        ]))
+        .unwrap();
+        assert_eq!(adopt.subcommand, ToolsSubcommand::Adopt);
+        assert_eq!(adopt.ffmpeg, Some(PathBuf::from("/opt/bin/ffmpeg")));
+        assert_eq!(adopt.project_dir, PathBuf::from("proj"));
+
+        let sync = parse_tools_args(&strings(&["sync", "--locked", "--offline"])).unwrap();
+        assert_eq!(sync.subcommand, ToolsSubcommand::Sync);
+        assert!(sync.locked && sync.offline);
+
+        for bad in [
+            vec![],
+            vec!["bogus"],
+            vec!["plan", "--for", "movie.mov"],
+            vec!["plan", "--locked"],
+            vec!["plan", "--ffmpeg", "ffmpeg"],
+            vec!["plan", "--json", "--json"],
+            vec!["plan", "--bogus"],
+            vec!["plan", "positional"],
+            vec!["adopt"],
+            vec!["adopt", "--for", "guide.mp4"],
+            vec!["adopt", "--ffmpeg", "ffmpeg", "--origin", "bogus"],
+            vec!["adopt", "--ffmpeg", "ffmpeg", "--artifact-digest", "xyz"],
+            vec!["sync"],
+            vec!["sync", "--locked"],
+            vec!["sync", "--offline"],
+            vec!["sync", "--locked", "--offline", "--ffmpeg", "ffmpeg"],
+        ] {
+            let error = parse_tools_args(&strings(&bad)).unwrap_err();
+            let structured = error
+                .downcast_ref::<InputError>()
+                .expect("structured usage error");
+            assert_eq!(structured.code, USAGE_ERROR, "{bad:?}");
+            assert_eq!(structured.path.as_deref(), Some("tools"), "{bad:?}");
+        }
     }
 }

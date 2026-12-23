@@ -33,6 +33,25 @@
 //! separating identities without changing this formula for
 //! any other backend.
 //!
+//! **Provider binding (SAI-214).** A job that depends on an
+//! external media provider pair (for example the locked
+//! ffmpeg/ffprobe pair of a guide) binds that pair and the
+//! effective encode profile the same way: the backend name
+//! minted by [`provider_bound_backend_name`] carries 16 hex of
+//! the pair digest and 16 hex of the profile digest, so the
+//! job identity, the status view and the publication receipt
+//! (its `provider_binding`, mirrored on the
+//! artifact handle) all name the selected pair and profile.
+//! The geometry/physics input stays bound separately by
+//! `input_digest`: changing the encoder changes the backend
+//! and therefore the job — dependent outputs are invalidated
+//! — while the same `input_digest` proves the unchanged
+//! geometry inputs. Resolving the bound name still yields the
+//! base local backend, and execution resolves from the
+//! stored bound name — no `PATH` lookup is involved — so a
+//! changed `PATH` after submission cannot alter an active
+//! job: the pair it was submitted against is in its identity.
+//!
 //! **Quota.** The store declares one cap amount with its unit at
 //! open (changing it on reopen is refused, as in `authorization`).
 //! Committed quota — `accepted` + `running` + `unknown` +
@@ -567,6 +586,12 @@ pub struct ArtifactHandle {
     pub generation: u64,
     /// Bounded expiry (`AAAA-MM-DD`, inclusive).
     pub expires_on: String,
+    /// Provider/profile binding fingerprint when the job's
+    /// backend was minted by [`provider_bound_backend_name`]
+    /// (SAI-214); `None` for an unbound backend. Absent on
+    /// handles persisted before SAI-214.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_binding: Option<String>,
 }
 
 /// Attributable receipt of the single publication. Verifying it
@@ -587,18 +612,28 @@ pub struct PublishReceipt {
     pub size_bytes: u64,
     /// Claim generation that published it.
     pub generation: u64,
+    /// Provider/profile binding fingerprint of the job that
+    /// published the artifact (SAI-214), when bound; absent
+    /// on receipts persisted before SAI-214. A receipt whose
+    /// binding differs from its handle's is rejected like
+    /// any other mismatch, so evidence cannot travel across
+    /// an encoder change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_binding: Option<String>,
 }
 
 /// Rejects a receipt that does not correspond to the handle:
-/// job, base, project, digest, size and generation must all be
-/// the publication's own. Pure comparison; no store needed.
+/// job, base, project, digest, size, generation and provider
+/// binding must all be the publication's own. Pure
+/// comparison; no store needed.
 pub fn verify_receipt(receipt: &PublishReceipt, handle: &ArtifactHandle) -> Result<(), JobError> {
     let matches = receipt.job_id == handle.job_id
         && receipt.base_id == handle.base_id
         && receipt.project_id == handle.project_id
         && receipt.blake3_hex == handle.blake3_hex
         && receipt.size_bytes == handle.size_bytes
-        && receipt.generation == handle.generation;
+        && receipt.generation == handle.generation
+        && receipt.provider_binding == handle.provider_binding;
     if matches {
         Ok(())
     } else {
@@ -885,16 +920,114 @@ impl RenderBackend for CpuRenderer {
     }
 }
 
+/// The provider/profile binding carried by a bound backend
+/// name (SAI-214): the base local backend plus the digest
+/// prefixes of the selected provider pair and the effective
+/// profile. `fingerprint` is the exact suffix the receipt
+/// and handle publish, so evidence names the pair without
+/// naming any host path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderBinding {
+    /// Base local backend name (before the `+` suffix).
+    pub base_backend: String,
+    /// First 16 hex of the selected provider pair digest.
+    pub pair_prefix: String,
+    /// First 16 hex of the effective profile digest.
+    pub profile_prefix: String,
+    /// Full binding suffix (`provider-<16>-profile-<16>`).
+    pub fingerprint: String,
+}
+
+fn binding_tail(tail: &str) -> Option<(&str, &str)> {
+    let rest = tail.strip_prefix("provider-")?;
+    let (pair, profile) = rest.split_once("-profile-")?;
+    let hex16 = |value: &str| {
+        value.len() == 16
+            && value
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    };
+    (hex16(pair) && hex16(profile)).then_some((pair, profile))
+}
+
+/// Parses a provider-bound backend name minted by
+/// [`provider_bound_backend_name`]; `None` for an unbound
+/// name or a malformed suffix (which then matches no base
+/// backend and fails closed at resolution).
+pub fn provider_binding_of_backend(backend: &str) -> Option<ProviderBinding> {
+    let (base, tail) = backend.split_once('+')?;
+    let (pair, profile) = binding_tail(tail)?;
+    Some(ProviderBinding {
+        base_backend: base.to_string(),
+        pair_prefix: pair.to_string(),
+        profile_prefix: profile.to_string(),
+        fingerprint: tail.to_string(),
+    })
+}
+
+/// The base backend name of `backend`: itself when unbound,
+/// the part before the provider-binding suffix when bound.
+pub fn backend_base_name(backend: &str) -> &str {
+    match backend.split_once('+') {
+        Some((base, tail)) if binding_tail(tail).is_some() => base,
+        _ => backend,
+    }
+}
+
+/// Mints the backend name binding a job to a selected
+/// provider pair and an effective profile (SAI-214):
+/// `{base}+provider-{pair16}-profile-{profile16}`. Both
+/// digests must be 64 lowercase hex (Blake3) and `base` a
+/// shipped local backend, so a bound name still resolves to
+/// exactly that backend while its job identity, view and
+/// receipt name the pair. The same intention bound to a
+/// different pair is a different job (dependent outputs are
+/// invalidated) with the same `input_digest` (unchanged
+/// geometry inputs).
+pub fn provider_bound_backend_name(
+    base: &str,
+    pair_digest: &str,
+    profile_digest: &str,
+) -> Result<String, JobError> {
+    if !matches!(base, FAKE_BACKEND | CPU_BACKEND) {
+        return Err(JobError::with_path(
+            INVALID_ARGUMENT,
+            format!("provider binding base \"{base}\" is not a shipped local backend"),
+            "backend".to_string(),
+        ));
+    }
+    for (label, digest) in [
+        ("pair_digest", pair_digest),
+        ("profile_digest", profile_digest),
+    ] {
+        if !valid_hash(digest) {
+            return Err(JobError::with_path(
+                INVALID_ARGUMENT,
+                format!("{label} is not 64 lowercase Blake3 hex"),
+                label.to_string(),
+            ));
+        }
+    }
+    Ok(format!(
+        "{base}+provider-{}-profile-{}",
+        &pair_digest[..16],
+        &profile_digest[..16]
+    ))
+}
+
 /// The shipped local backend named `name`, boxed for the
-/// execute/resume calls. Unknown names are refused: a job
-/// never silently falls back to a different backend.
+/// execute/resume calls. A provider-bound name (SAI-214)
+/// resolves to its base backend; the binding itself is
+/// checked against the stored intention at execution, never
+/// here. Unknown names are refused: a job never silently
+/// falls back to a different backend.
 pub fn backend_by_name(name: &str) -> Result<Box<dyn RenderBackend + Send>, JobError> {
-    match name {
+    match backend_base_name(name) {
         FAKE_BACKEND => Ok(Box::new(FakeRenderer)),
         CPU_BACKEND => Ok(Box::new(CpuRenderer)),
-        other => Err(JobError::with_path(
+        _ => Err(JobError::with_path(
             INVALID_ARGUMENT,
-            format!("unknown local backend \"{other}\""),
+            format!("unknown local backend \"{name}\""),
             "backend".to_string(),
         )),
     }
@@ -1575,6 +1708,7 @@ fn receipt_of(handle: &ArtifactHandle) -> PublishReceipt {
         blake3_hex: handle.blake3_hex.clone(),
         size_bytes: handle.size_bytes,
         generation: handle.generation,
+        provider_binding: handle.provider_binding.clone(),
     }
 }
 
@@ -1729,7 +1863,17 @@ impl JobStore {
             let mut ledger = self.load_locked()?;
             let record = Self::record_or_err(&ledger, job_id)?;
             grant.require("execute", grant.submit, &record.intention.owner)?;
-            if backend.name() != record.intention.backend {
+            // SAI-214: an unbound intention still requires
+            // the exact backend name. A provider-bound
+            // intention executes through its base backend
+            // (resolved from the stored bound name, so no
+            // PATH lookup is involved at execution) or
+            // through a backend carrying the stored bound
+            // name itself; any other name is refused.
+            let backend_matches = backend.name() == record.intention.backend
+                || (backend.name() == backend_base_name(&record.intention.backend)
+                    && provider_binding_of_backend(&record.intention.backend).is_some());
+            if !backend_matches {
                 return Err(JobError::with_path(
                     INVALID_ARGUMENT,
                     format!(
@@ -1876,6 +2020,8 @@ impl JobStore {
             size_bytes: found.len() as u64,
             generation,
             expires_on: intention.expires_on.clone(),
+            provider_binding: provider_binding_of_backend(&intention.backend)
+                .map(|binding| binding.fingerprint),
         };
         let record = Self::fence(&mut ledger, job_id, generation, &principal)?;
         record.state = JobState::Complete;
@@ -1995,6 +2141,8 @@ impl JobStore {
                     .size_bytes,
                 generation: record.generation,
                 expires_on: record.intention.expires_on.clone(),
+                provider_binding: provider_binding_of_backend(&record.intention.backend)
+                    .map(|binding| binding.fingerprint),
             };
             record.artifact = Some(handle);
         }
@@ -2061,6 +2209,8 @@ impl JobStore {
             size_bytes: content.len() as u64,
             generation,
             expires_on: intention.expires_on.clone(),
+            provider_binding: provider_binding_of_backend(&intention.backend)
+                .map(|binding| binding.fingerprint),
         });
         let view = record.view();
         self.persist_locked(&ledger)?;
@@ -2140,5 +2290,178 @@ impl JobStore {
             ));
         }
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::Amount;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    const PAIR_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PAIR_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const PROFILE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+    fn intention(backend: String) -> JobIntention {
+        let input = RenderInput {
+            frame: 72,
+            count: 960,
+            fps: 24,
+            end_cm: 550,
+        };
+        JobIntention {
+            project_id: "project-puerto".to_string(),
+            owner: "alice".to_string(),
+            idempotency_key: "key-1".to_string(),
+            base_revision: "revision-puerto-v1".to_string(),
+            backend,
+            input,
+            input_digest: input_digest(&input),
+            quota: Amount {
+                amount_value: 120,
+                unit: "frames".to_string(),
+            },
+            expires_on: "2026-12-31".to_string(),
+        }
+    }
+
+    /// SAI-214: a bound backend name mints and parses back,
+    /// resolves to its base backend, and rejects bad digests
+    /// or an unshipped base before any identity is derived.
+    #[test]
+    fn provider_binding_mints_parses_and_resolves() {
+        let bound = provider_bound_backend_name(FAKE_BACKEND, PAIR_A, PROFILE).unwrap();
+        assert_eq!(
+            bound,
+            "fake-render-v1+provider-aaaaaaaaaaaaaaaa-profile-cccccccccccccccc"
+        );
+        let binding = provider_binding_of_backend(&bound).expect("bound name parses");
+        assert_eq!(binding.base_backend, FAKE_BACKEND);
+        assert_eq!(binding.pair_prefix, "aaaaaaaaaaaaaaaa");
+        assert_eq!(binding.profile_prefix, "cccccccccccccccc");
+        assert_eq!(
+            binding.fingerprint,
+            "provider-aaaaaaaaaaaaaaaa-profile-cccccccccccccccc"
+        );
+        assert_eq!(backend_base_name(&bound), FAKE_BACKEND);
+        assert_eq!(backend_base_name(FAKE_BACKEND), FAKE_BACKEND);
+        assert!(provider_binding_of_backend(FAKE_BACKEND).is_none());
+        assert!(provider_binding_of_backend("fake-render-v1+provider-x").is_none());
+        let resolved = backend_by_name(&bound).expect("bound name resolves");
+        assert_eq!(resolved.name(), FAKE_BACKEND);
+        assert!(provider_bound_backend_name(FAKE_BACKEND, "not-hex", PROFILE).is_err());
+        assert!(provider_bound_backend_name("other-backend", PAIR_A, PROFILE).is_err());
+        assert!(backend_by_name("other-backend").is_err());
+    }
+
+    /// SAI-214: changing the selected pair changes the job
+    /// identity (dependent outputs invalidated) while the
+    /// geometry input digest stays identical, and a receipt
+    /// bound to one pair never verifies against a handle of
+    /// the other.
+    #[test]
+    fn provider_binding_separates_identity_but_not_geometry_input() {
+        let bound_a = provider_bound_backend_name(FAKE_BACKEND, PAIR_A, PROFILE).unwrap();
+        let bound_b = provider_bound_backend_name(FAKE_BACKEND, PAIR_B, PROFILE).unwrap();
+        let fingerprint_b = provider_binding_of_backend(&bound_b).unwrap().fingerprint;
+        let a = intention(bound_a);
+        let b = intention(bound_b);
+        assert_ne!(job_id_for(&a), job_id_for(&b), "encoder change invalidates");
+        assert_eq!(a.input_digest, b.input_digest, "geometry input unchanged");
+        assert_eq!(a.input, b.input);
+
+        let handle = ArtifactHandle {
+            job_id: job_id_for(&a),
+            base_id: job_id_for(&a),
+            project_id: a.project_id.clone(),
+            path: "artifacts/job-x".to_string(),
+            blake3_hex: "d".repeat(64),
+            size_bytes: 10,
+            generation: 1,
+            expires_on: "2026-12-31".to_string(),
+            provider_binding: provider_binding_of_backend(&a.backend)
+                .map(|binding| binding.fingerprint),
+        };
+        let mut foreign = receipt_of(&handle);
+        assert!(verify_receipt(&foreign, &handle).is_ok());
+        foreign.provider_binding = Some(fingerprint_b);
+        let err = verify_receipt(&foreign, &handle).unwrap_err();
+        assert_eq!(err.code, RECEIPT_MISMATCH);
+    }
+
+    /// SAI-214 end to end over a real store: a job submitted
+    /// with a bound backend executes through the backend
+    /// resolved from its stored bound name, and its receipt,
+    /// handle and view all name the selected pair/profile.
+    /// The unbound path is unchanged (no binding anywhere).
+    #[test]
+    fn bound_job_receipt_carries_the_provider_binding() {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("sai214-jobs-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = JobStore::open(
+            dir.join("store"),
+            "project-puerto",
+            Amount {
+                amount_value: 1000,
+                unit: "frames".to_string(),
+            },
+        )
+        .unwrap();
+        let grant = JobGrant::owner("alice");
+        let bound = provider_bound_backend_name(FAKE_BACKEND, PAIR_A, PROFILE).unwrap();
+        let submitted = store
+            .submit(&intention(bound.clone()), &grant, "2026-12-21")
+            .unwrap();
+        let job_id = submitted.view.job_id.clone();
+        assert_eq!(submitted.view.backend, bound);
+        let mut backend = backend_by_name(&submitted.view.backend).unwrap();
+        let ctx = OperationContext::with_default_budget();
+        let mut hook = |_: ExecPoint| Ok(());
+        let done = store
+            .execute(
+                &job_id,
+                &grant,
+                &mut *backend,
+                &ctx,
+                "2026-12-21",
+                &mut hook,
+            )
+            .unwrap();
+        let expected = Some("provider-aaaaaaaaaaaaaaaa-profile-cccccccccccccccc".to_string());
+        assert_eq!(done.receipt.provider_binding, expected);
+        assert_eq!(done.handle.provider_binding, expected);
+        assert_eq!(done.view.backend, bound);
+        verify_receipt(&done.receipt, &done.handle).unwrap();
+
+        // Negative control: the wrong base backend is refused
+        // and the active job is not altered.
+        let bound_cpu = provider_bound_backend_name(CPU_BACKEND, PAIR_A, PROFILE).unwrap();
+        let mut other = intention(bound_cpu);
+        other.idempotency_key = "key-2".to_string();
+        let second = store.submit(&other, &grant, "2026-12-21").unwrap();
+        let mut wrong = backend_by_name(FAKE_BACKEND).unwrap();
+        let mut hook2 = |_: ExecPoint| Ok(());
+        let err = store
+            .execute(
+                &second.view.job_id,
+                &grant,
+                &mut *wrong,
+                &ctx,
+                "2026-12-21",
+                &mut hook2,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_ARGUMENT);
+        let view = store.status(&second.view.job_id, &grant).unwrap();
+        assert_eq!(
+            view.state,
+            JobState::Accepted,
+            "refused execute alters nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

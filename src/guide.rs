@@ -7,9 +7,15 @@
 //! destination nor manifest). Manifest measures (cuts) come from pre-codec geometry
 //! (`film::query`); never from decoded video, which only serves to compare pixels with tolerance.
 use crate::film::{Film, FrameRate, Placement};
-use crate::headless_encode::{GUIDE_ENCODER, ResolvedProvider};
+use crate::headless_encode::{
+    FFPROBE_PROGRAM, GUIDE_ENCODER, ResolvedProvider, VERIFIER_UNAVAILABLE, probe_provider_facts_at,
+};
 use crate::operation::{OperationContext, OperationError};
 use crate::planner::{Brief, Patch};
+use crate::project::{
+    GuideProviderProfile, LockedComponent, LockedResolution, guide_provider_profile,
+    locked_ffmpeg_component, provider_pair_digest,
+};
 use crate::render;
 use crate::scene::{H, View, W};
 use crate::sound;
@@ -23,6 +29,10 @@ use std::process::{Command, Stdio};
 
 /// Identifier of the guide and its manifest schema.
 pub const SCHEMA: &str = "saiakera.guide.v1";
+/// Identifier of the provider resolution receipt schema
+/// (SAI-214): the manifest/report record of the exact
+/// provider pair and effective profile that encoded a guide.
+pub const PROVIDER_RESOLUTION_SCHEMA: &str = "saiakera.provider-resolution.v1";
 /// The destination or the manifest already exist and are not touched.
 pub const DESTINATION_EXISTS: &str = "destination_exists";
 /// The encoder cannot be launched (missing tool or no permission).
@@ -163,6 +173,75 @@ pub struct GuideReport {
     /// Path of the published guide track; absent without `--sonido` (published v1 flag).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
+    /// Resolution receipt of the provider pair and
+    /// effective profile that encoded this guide (SAI-214);
+    /// the same receipt the manifest publishes.
+    pub provider_resolution: ProviderResolutionReceipt,
+}
+
+/// One provider component of a resolution receipt
+/// (SAI-214): path-free identity (program, verified version
+/// line, size, Blake3). Never carries a host path.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProviderComponentReceipt {
+    /// Trusted program name (`ffmpeg` or `ffprobe`).
+    pub program: String,
+    /// Verified `-version` line.
+    pub version_line: String,
+    /// File size in bytes when hashed.
+    pub size_bytes: u64,
+    /// Blake3 of the file bytes (64 lowercase hex).
+    pub blake3_hex: String,
+    /// Exact encoder provided, for the ffmpeg component.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoder: Option<String>,
+}
+
+/// Resolution receipt binding a guide to the exact provider
+/// pair and effective profile that encoded it (SAI-214
+/// AC4). In `locked` mode the pair is the project lock's
+/// pair (`lock_digest` present) and a changed PATH cannot
+/// substitute another encoder; in `path` mode it records
+/// the PATH-derived pair actually used, for evidence. The
+/// receipt never carries a host path or credential.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProviderResolutionReceipt {
+    /// Receipt schema (`saiakera.provider-resolution.v1`).
+    pub schema: &'static str,
+    /// Guide target file name (`guide.mp4`).
+    pub target: String,
+    /// `locked` or `path`.
+    pub mode: &'static str,
+    /// Platform the resolution was made on.
+    pub platform: String,
+    /// Effective encode profile used.
+    pub profile: GuideProviderProfile,
+    /// Pair digest over profile + components.
+    pub pair_digest: String,
+    /// Lock fingerprint, only in `locked` mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_digest: Option<String>,
+    /// Declared origin of the pair.
+    pub origin: String,
+    /// Observed ownership of the binaries.
+    pub ownership: String,
+    /// Whether a trusted artifact can restore this pair.
+    pub restorable: bool,
+    /// Why not, when observed-only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub non_restorable_reason: Option<String>,
+    /// License text recorded for the ffmpeg component.
+    pub license: String,
+    /// Encoder component that ran.
+    pub ffmpeg: ProviderComponentReceipt,
+    /// Verified verifier component, when the pair has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ffprobe: Option<ProviderComponentReceipt>,
+    /// Verifier absence/rejection status, when no verified
+    /// ffprobe component exists (`absent:<reason>` or
+    /// `rejected:<reason>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ffprobe_reason: Option<String>,
 }
 
 /// A shot of the sequence in the manifest.
@@ -238,6 +317,8 @@ struct Manifest {
     frames: u32,
     duration_seconds: f64,
     codec: CodecInfo,
+    /// Resolution receipt of the encoding pair (SAI-214).
+    provider_resolution: ProviderResolutionReceipt,
     shots: Vec<ManifestShot>,
     frame_attribution: Vec<FrameAttribution>,
     cuts: Vec<ManifestCut>,
@@ -891,6 +972,130 @@ fn run_with_program_ctx(
     run_impl(source_path, dest, patch, None, program, ctx)
 }
 
+fn component_receipt(component: &LockedComponent) -> ProviderComponentReceipt {
+    ProviderComponentReceipt {
+        program: component.program.clone(),
+        version_line: component.version_line.clone(),
+        size_bytes: component.size_bytes,
+        blake3_hex: component.blake3_hex.clone(),
+        encoder: component.encoder.clone(),
+    }
+}
+
+/// Resolution receipt for a locked resolution (SAI-214):
+/// the lock's components, provenance and fingerprints,
+/// verbatim. No host path is read into the receipt.
+fn receipt_for_locked(resolution: &LockedResolution, target: &str) -> ProviderResolutionReceipt {
+    let target_locked = &resolution.target;
+    let ffmpeg =
+        locked_ffmpeg_component(target_locked).expect("validated lock has an ffmpeg component");
+    ProviderResolutionReceipt {
+        schema: PROVIDER_RESOLUTION_SCHEMA,
+        target: target.to_string(),
+        mode: "locked",
+        platform: target_locked.platform.clone(),
+        profile: target_locked.profile.clone(),
+        pair_digest: target_locked.pair_digest.clone(),
+        lock_digest: Some(resolution.lock_digest.clone()),
+        origin: target_locked.provenance.origin.clone(),
+        ownership: target_locked.provenance.ownership.clone(),
+        restorable: target_locked.provenance.restorable,
+        non_restorable_reason: target_locked.provenance.non_restorable_reason.clone(),
+        license: target_locked.provenance.license.clone(),
+        ffmpeg: component_receipt(ffmpeg),
+        ffprobe: resolution.verifier.as_ref().map(component_receipt),
+        ffprobe_reason: (resolution.verifier.is_none())
+            .then(|| target_locked.verifier_status.clone()),
+    }
+}
+
+/// Resolution receipt for a PATH-derived resolution
+/// (SAI-214): hashes the verified provider (and its
+/// verified ffprobe sibling, when present) under the
+/// SAI-211 identity, so the evidence names the exact bytes
+/// that encoded. Observed-only: never restorable.
+fn receipt_for_path(
+    provider: &ResolvedProvider,
+    target: &str,
+) -> Result<ProviderResolutionReceipt, GuideError> {
+    let (size, digest) = crate::project::file_identity_digest(provider.path()).map_err(|e| {
+        GuideError::new(
+            ENCODER_UNAVAILABLE,
+            format!("[{}] {}: {e}", crate::project::IO_ERROR, e.message),
+        )
+    })?;
+    provider.check_unchanged().map_err(|rejection| {
+        GuideError::new(
+            ENCODER_UNAVAILABLE,
+            format!("[{}] {}", rejection.reason, rejection.detail),
+        )
+    })?;
+    let ffmpeg_component = LockedComponent {
+        program: provider.program().to_string(),
+        version_line: provider.version_line().to_string(),
+        size_bytes: size,
+        blake3_hex: digest,
+        encoder: Some(GUIDE_ENCODER.to_string()),
+    };
+    let sibling = provider
+        .path()
+        .parent()
+        .and_then(|dir| crate::project::sibling_program(dir, FFPROBE_PROGRAM));
+    let (verifier_component, verifier_status) = match sibling {
+        None => (None, format!("absent:{VERIFIER_UNAVAILABLE}")),
+        Some(path) => {
+            let vfacts = probe_provider_facts_at(FFPROBE_PROGRAM, &path);
+            match &vfacts.resolved {
+                Some(vprovider) => match crate::project::file_identity_digest(vprovider.path()) {
+                    Ok((vsize, vdigest)) => (
+                        Some(LockedComponent {
+                            program: FFPROBE_PROGRAM.to_string(),
+                            version_line: vprovider.version_line().to_string(),
+                            size_bytes: vsize,
+                            blake3_hex: vdigest,
+                            encoder: None,
+                        }),
+                        "verified".to_string(),
+                    ),
+                    Err(_) => (
+                        None,
+                        format!("rejected:{}", crate::headless_encode::PROVIDER_UNUSABLE),
+                    ),
+                },
+                None => (
+                    None,
+                    format!("rejected:{}", vfacts.reason.unwrap_or("provider_not_found")),
+                ),
+            }
+        }
+    };
+    let profile = guide_provider_profile();
+    let pair_digest = provider_pair_digest(
+        &profile,
+        &ffmpeg_component,
+        verifier_component.as_ref(),
+        &verifier_status,
+    );
+    let (ownership, origin) = crate::project::classify_ownership(provider.path());
+    Ok(ProviderResolutionReceipt {
+        schema: PROVIDER_RESOLUTION_SCHEMA,
+        target: target.to_string(),
+        mode: "path",
+        platform: crate::project::current_platform(),
+        profile,
+        pair_digest,
+        lock_digest: None,
+        origin: origin.to_string(),
+        ownership: ownership.to_string(),
+        restorable: false,
+        non_restorable_reason: Some(crate::project::OBSERVED_ONLY_NO_TRUSTED_ARTIFACT.to_string()),
+        license: "unknown".to_string(),
+        ffmpeg: component_receipt(&ffmpeg_component),
+        ffprobe_reason: (verifier_component.is_none()).then_some(verifier_status),
+        ffprobe: verifier_component.as_ref().map(component_receipt),
+    })
+}
+
 fn run_impl(
     source_path: &str,
     dest: &str,
@@ -935,26 +1140,75 @@ fn run_impl(
     // SAI-048: a cancelled operation stops before reserving any
     // temporary or writing the sister track.
     ctx.check()?;
-    // SAI-211: verify the selected encoder before promising
-    // (or spending) the encode. The trusted ffmpeg is
-    // resolved once here; disallowed, failed, mismatched or
-    // replacement-suspect providers are rejected before any
-    // encode launch, with their stable probe reason. The
-    // sister WAV track below still needs no encoder at all:
-    // it is written natively once this gate passes.
-    let encoder_facts = crate::headless_encode::probe_encoder_facts_at(GUIDE_ENCODER, program);
-    let Some(provider) = encoder_facts.resolved else {
-        return Err(GuideError::new(
-            ENCODER_UNAVAILABLE,
-            format!(
-                "[{}] {}. Install FFmpeg ({GUIDE_ENCODER}) or adjust PATH; \
-                 RGB output stays available with `rgb`",
-                encoder_facts
-                    .reason
-                    .unwrap_or(crate::headless_encode::ENCODER_NOT_LISTED),
-                encoder_facts.detail
-            ),
-        ));
+    // SAI-211 + SAI-214: verify the selected encoder before
+    // promising (or spending) the encode. When the project
+    // directory next to the source holds a lock for this
+    // target, only the locked pair (matched by pair digest
+    // on PATH, in any PATH order) may encode; a missing,
+    // changed or wrong-platform pair stops with the exact
+    // locked mismatch and no other encoder is substituted.
+    // Without a lock, the trusted ffmpeg from `program` is
+    // resolved once here as before; disallowed, failed,
+    // mismatched or replacement-suspect providers are
+    // rejected before any encode launch, with their stable
+    // probe reason. The sister WAV track below still needs
+    // no encoder at all: it is written natively once this
+    // gate passes.
+    let target_name = dest_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let project_dir = Path::new(source_path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    // An explicit non-bare program (the test seam) scans
+    // only its own directory for the locked pair; the bare
+    // `ffmpeg` program scans the process PATH.
+    let lock_path_var: std::ffi::OsString = if program == Path::new("ffmpeg") {
+        std::env::var_os("PATH").unwrap_or_default()
+    } else {
+        let dir = program
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::env::join_paths([dir.to_path_buf()]).unwrap_or_default()
+    };
+    let (provider, provider_resolution) = match crate::project::resolve_locked_provider_on(
+        &project_dir,
+        &target_name,
+        &lock_path_var,
+    ) {
+        Ok(Some(locked)) => {
+            let receipt = receipt_for_locked(&locked, &target_name);
+            (locked.provider, receipt)
+        }
+        Ok(None) => {
+            let encoder_facts =
+                crate::headless_encode::probe_encoder_facts_at(GUIDE_ENCODER, program);
+            let Some(provider) = encoder_facts.resolved else {
+                return Err(GuideError::new(
+                    ENCODER_UNAVAILABLE,
+                    format!(
+                        "[{}] {}. Install FFmpeg ({GUIDE_ENCODER}) or adjust PATH; \
+                             RGB output stays available with `rgb`",
+                        encoder_facts
+                            .reason
+                            .unwrap_or(crate::headless_encode::ENCODER_NOT_LISTED),
+                        encoder_facts.detail
+                    ),
+                ));
+            };
+            let receipt = receipt_for_path(&provider, &target_name)?;
+            (provider, receipt)
+        }
+        Err(e) => {
+            return Err(GuideError::new(
+                ENCODER_UNAVAILABLE,
+                format!("[{}] {}", e.code, e.message),
+            ));
+        }
     };
     // The sister track is written and validated before encoding: an out-of-range mark
     // aborts without spending the encoding nor publishing anything.
@@ -1045,6 +1299,7 @@ fn run_impl(
         frames,
         duration_seconds: source.duration_seconds(),
         codec: codec_info(),
+        provider_resolution: provider_resolution.clone(),
         shots: source.shots(),
         frame_attribution: attribution,
         cuts: Vec::new(),
@@ -1136,6 +1391,7 @@ fn run_impl(
         duration_seconds: source.duration_seconds(),
         shots: source.shots(),
         sound: sound_path.as_ref().map(|path| path.display().to_string()),
+        provider_resolution,
     })
 }
 
@@ -1969,6 +2225,181 @@ mod tests {
             "nothing reserved: {:?}",
             leftovers(&dir)
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-214 stub pair: ffmpeg that passes the bounded
+    /// probe and, on the encode launch, consumes stdin and
+    /// creates the output file named last; ffprobe sibling
+    /// that verifies. Each version string is distinct bytes.
+    #[cfg(unix)]
+    fn write_encoding_pair(dir: &Path, version: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let ffmpeg = bin.join("ffmpeg");
+        fs::write(
+            &ffmpeg,
+            format!(
+                "#!/bin/sh\n\
+                 for a in \"$@\"; do case \"$a\" in \\\n                 -version) echo \"ffmpeg version {version} Copyright test\"; exit 0;; \\\n                 -encoders) printf \"Encoders:\\n V....D libx264 stub listing\\n\"; exit 0;; \\\n                 esac; done\n\
+                 cat >/dev/null\nfor a in \"$@\"; do last=$a; done\n: > \"$last\"\nexit 0\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let ffprobe = bin.join("ffprobe");
+        fs::write(
+            &ffprobe,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in \\\n                 -version) echo \"ffprobe version {version} Copyright test\"; exit 0;; \\\n                 esac; done\nexit 0\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ffprobe, fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    /// SAI-214 AC4: the same guide encoded by two different
+    /// pairs keeps identical pre-codec geometry (shots,
+    /// attribution, cuts) while the resolution receipt —
+    /// the codec-dependent evidence — names each pair.
+    #[cfg(unix)]
+    #[test]
+    fn sai214_receipt_separates_encoder_from_geometry() {
+        let dir = tmpdir("sai214-receipt-geometry");
+        let bin_a = write_encoding_pair(&dir.join("a"), "9.9.9-a");
+        let bin_b = write_encoding_pair(&dir.join("b"), "9.9.9-b");
+        let dest_a = dir.join("guide-a.mp4");
+        let dest_b = dir.join("guide-b.mp4");
+        let report_a = run_with_program(
+            "examples/two-views.json",
+            dest_a.to_str().unwrap(),
+            None,
+            &bin_a.join("ffmpeg"),
+        )
+        .unwrap();
+        let report_b = run_with_program(
+            "examples/two-views.json",
+            dest_b.to_str().unwrap(),
+            None,
+            &bin_b.join("ffmpeg"),
+        )
+        .unwrap();
+        assert_eq!(report_a.provider_resolution.mode, "path");
+        assert_eq!(
+            report_a.provider_resolution.schema,
+            PROVIDER_RESOLUTION_SCHEMA
+        );
+        assert!(report_a.provider_resolution.lock_digest.is_none());
+        assert!(
+            report_a.provider_resolution.ffprobe.is_some(),
+            "verified sibling"
+        );
+        assert_ne!(
+            report_a.provider_resolution.pair_digest, report_b.provider_resolution.pair_digest,
+            "different encoders, different receipts"
+        );
+        let (_, digest_a) = crate::project::file_identity_digest(&bin_a.join("ffmpeg")).unwrap();
+        assert_eq!(report_a.provider_resolution.ffmpeg.blake3_hex, digest_a);
+        let serialized = serde_json::to_string(&report_a.provider_resolution).unwrap();
+        assert!(
+            !serialized.contains(&dir.display().to_string()),
+            "receipt carries no host path: {serialized}"
+        );
+
+        let manifest_a: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report_a.manifest).unwrap()).unwrap();
+        let manifest_b: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report_b.manifest).unwrap()).unwrap();
+        for field in [
+            "shots",
+            "frame_attribution",
+            "cuts",
+            "frames",
+            "duration_seconds",
+        ] {
+            assert_eq!(
+                manifest_a[field], manifest_b[field],
+                "pre-codec geometry unchanged by encoder change: {field}"
+            );
+        }
+        assert_eq!(
+            manifest_a["provider_resolution"]["pair_digest"],
+            report_a.provider_resolution.pair_digest
+        );
+        assert_eq!(manifest_a["codec"], manifest_b["codec"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-214 AC4/first check at the guide path: with pair
+    /// A adopted next to the source, the guide encodes
+    /// through A and publishes the locked receipt; pointing
+    /// the same guide at pair B stops with the exact locked
+    /// mismatch and publishes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn sai214_locked_guide_reproduces_selected_pair_and_stops_on_mismatch() {
+        let dir = tmpdir("sai214-locked-guide");
+        let project = dir.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let scene = project.join("scene.json");
+        fs::copy("examples/two-views.json", &scene).unwrap();
+        let bin_a = write_encoding_pair(&dir.join("a"), "9.9.9-a");
+        let bin_b = write_encoding_pair(&dir.join("b"), "9.9.9-b");
+        let adopted = crate::project::adopt_provider(&crate::project::AdoptRequest {
+            project_dir: project.clone(),
+            target: "guide.mp4".to_string(),
+            ffmpeg: bin_a.join("ffmpeg"),
+            ffprobe: None,
+            origin: None,
+            artifact_digest: None,
+        })
+        .unwrap();
+
+        let dest = project.join("guide.mp4");
+        let report = run_with_program(
+            scene.to_str().unwrap(),
+            dest.to_str().unwrap(),
+            None,
+            &bin_a.join("ffmpeg"),
+        )
+        .unwrap();
+        assert_eq!(report.provider_resolution.mode, "locked");
+        assert_eq!(
+            report.provider_resolution.lock_digest.as_deref(),
+            Some(adopted.lock_digest.as_str())
+        );
+        assert_eq!(report.provider_resolution.pair_digest, adopted.pair_digest);
+        assert!(report.provider_resolution.ffprobe.is_some());
+        assert!(dest.is_file());
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report.manifest).unwrap()).unwrap();
+        assert_eq!(manifest["provider_resolution"]["mode"], "locked");
+        assert_eq!(
+            manifest["provider_resolution"]["lock_digest"],
+            adopted.lock_digest
+        );
+
+        // Mismatch control: pair B is not the locked pair.
+        let dest_b = project.join("guide.mp4");
+        let _ = fs::remove_file(&dest_b);
+        let _ = fs::remove_file(project.join("guide.manifest.json"));
+        let err = run_with_program(
+            scene.to_str().unwrap(),
+            dest_b.to_str().unwrap(),
+            None,
+            &bin_b.join("ffmpeg"),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ENCODER_UNAVAILABLE, "{err}");
+        assert!(
+            err.message.contains("locked_provider_mismatch"),
+            "exact mismatch stops the guide: {err}"
+        );
+        assert!(!dest_b.exists(), "nothing published on mismatch");
+        assert!(!project.join("guide.manifest.json").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
