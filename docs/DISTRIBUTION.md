@@ -1150,8 +1150,10 @@ recording a history receipt
 (`saiakera.managed-update-receipt.v1`) in the cache
 `history.json`. Subsequent jobs bind the new pair through
 their provider-bound backend name; jobs already bound to
-the previous pair keep resolving it because old version
-directories are never deleted. No update or rollback path
+the previous pair keep resolving it while the old version
+directory is retained — retirement (next section) is the
+only path that ever deletes it, and only once nothing
+references it. No update or rollback path
 renders a project frame — reports count
 `new_world_samples: 0`, and a repeated check is served
 from the capability cache with zero new probes.
@@ -1170,6 +1172,65 @@ selection; re-running the same reviewed apply or rollback
 completes the switch. Real `https:` sources remain
 **NOT_RUN** (SAI-215 limit): update/rollback inherit the
 install source kinds and bounds unchanged.
+
+## Managed version retirement (SAI-217)
+
+Cached versions accumulate as updates land, so an unused
+version can be retired — but an active render, a stale
+lease or a recovery target must never be mistaken for
+garbage:
+
+```text
+saiakera tools remove ffmpeg --plan \
+  [--bundle=HEX|--version=VER] [--cache DIR] \
+  [--project DIR]... [--job-store DIR]... [--json]
+saiakera tools remove ffmpeg --apply --bundle=HEX|--version=VER \
+  --plan-digest=HEX --maintenance-grant [--cache DIR] \
+  [--project DIR]... [--job-store DIR]... [--json]
+saiakera tools gc [--dry-run] [--cache DIR] \
+  [--project DIR]... [--job-store DIR]... [--json]
+saiakera tools gc --apply --plan-digest=HEX --maintenance-grant \
+  [--cache DIR] [--project DIR]... [--job-store DIR]... [--json]
+```
+
+Both plans are the default and read-only (no grant needed,
+nothing written): they list every cached version as
+`retained` or `removable` with its reasons — active
+selection, rollback target, project pin, active or stale
+job lease (`unknown`/expired leases protect exactly like
+running ones), unknown ownership, unreachable reference,
+unverified contents, path outside the managed root — plus
+affected operations, pinning projects, live job leases,
+exact byte size, expected recoverable bytes and the
+`plan_digest` over versions, pins, leases, selection,
+unreachable references, history and date. A named project
+or job store that cannot be reached (missing directory,
+invalid lock/ledger) protects every version until it is
+reconciled; content that no longer hashes to its bundle
+metadata, and any symlinked path, is likewise retained.
+
+`--apply` requires `--maintenance-grant` and that exact
+reviewed digest. It rechecks every reference under the
+managed cache lock, so a concurrent maintenance holder
+(`managed_install_in_progress`), a job acquired after
+review, a moved pin or any other changed input
+(`managed_plan_stale`), and a still-referenced selection
+(`managed_version_retained`) all refuse with nothing
+removed. Deletion re-verifies the version directory is a
+real directory directly under the managed root holding
+only regular allowlisted files, then removes exactly those
+files, records one `remove` history receipt
+(`saiakera.managed-update-receipt.v1`) per version and
+reports actual bytes reclaimed against the reviewed
+expectation with the active selection preserved. Repeating
+a completed `remove` reports `already_removed` with zero
+bytes; a removed version is restored by reinstalling its
+approved bundle with `tools install`. Retirement touches
+only the private managed cache — never system or PATH
+providers. Registered job stores are named with
+`--job-store DIR` (repeatable); at the CLI, existing
+`<project>/jobs.json` and `<project>/jobs/jobs.json`
+ledgers are registered read-only when none is named.
 
 ## Publish steps left (NOT_RUN — need explicit authorization)
 

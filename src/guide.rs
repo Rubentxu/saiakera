@@ -1515,6 +1515,24 @@ pub const MANAGED_ROLLBACK_SCHEMA: &str = "saiakera.tools-rollback.v1";
 pub const MANAGED_RECEIPT_SCHEMA: &str = "saiakera.managed-update-receipt.v1";
 /// Schema of the cache history document (SAI-216).
 pub const MANAGED_HISTORY_SCHEMA: &str = "saiakera.managed-history.v1";
+/// Schema of the `tools remove ffmpeg --plan` report (SAI-217).
+pub const MANAGED_REMOVE_PLAN_SCHEMA: &str = "saiakera.tools-remove-plan.v1";
+/// Schema of the `tools remove ffmpeg --apply` report (SAI-217).
+pub const MANAGED_REMOVE_SCHEMA: &str = "saiakera.tools-remove.v1";
+/// Schema of the `tools gc --dry-run` report (SAI-217).
+pub const MANAGED_GC_PLAN_SCHEMA: &str = "saiakera.tools-gc-plan.v1";
+/// Schema of the `tools gc --apply` report (SAI-217).
+pub const MANAGED_GC_SCHEMA: &str = "saiakera.tools-gc.v1";
+/// Stable code (SAI-217): the selected version is still
+/// referenced (active, rollback target, project pin, job
+/// lease or unverifiable) and removal was refused.
+pub const MANAGED_VERSION_RETAINED: &str = "managed_version_retained";
+/// Stable code (SAI-217): the selected version is not in the
+/// managed cache (and no removal receipt records it).
+pub const MANAGED_VERSION_NOT_FOUND: &str = "managed_version_not_found";
+/// Stable code (SAI-217): a version path escapes the managed
+/// cache root (symlinked root, version or component).
+pub const MANAGED_PATH_OUTSIDE_ROOT: &str = "managed_path_outside_root";
 /// Byte cap of a catalog document read from disk.
 pub const MANAGED_CATALOG_MAX_BYTES: u64 = 1024 * 1024;
 /// Byte cap of a bundle metadata document.
@@ -1888,7 +1906,8 @@ pub struct ManagedLockReceipt {
 pub struct ManagedHistoryReceipt {
     /// Receipt schema (`saiakera.managed-update-receipt.v1`).
     pub schema: String,
-    /// `install`, `update` or `rollback`.
+    /// `install`, `update`, `rollback` or `remove` (SAI-217:
+    /// one receipt per retired version).
     pub kind: String,
     /// Injected commit date (`YYYY-MM-DD`).
     pub date: String,
@@ -4667,6 +4686,1075 @@ pub fn rollback_managed_update(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Managed version retirement: remove and garbage collection (SAI-217).
+//
+// On top of the SAI-215/216 store: a version directory is
+// garbage only when nothing references it — not the active
+// selection, not the rollback target the next rollback would
+// restore, not a registered project's managed pin, and not a
+// live job lease (a non-terminal provider-bound job; stale
+// `unknown`/expired leases protect exactly like active ones).
+// Unknown ownership (no receipt/lock/active record names the
+// pair), unreachable projects or job stores, symlinked or
+// substituted contents and paths outside the managed root
+// all stay retained until reconciled: planning fails closed
+// rather than guessing. Plans are read-only and carry a
+// `plan_digest` over versions, pins, leases, active/rollback
+// selection, unreachable references, history and date;
+// `--apply` requires the maintenance grant and that digest,
+// rechecks every reference under the cache lock, and only
+// then deletes the selected version(s), recording one
+// `remove` history receipt per version. Repeating a completed
+// removal reports `already_removed` instead of failing.
+// ---------------------------------------------------------------------------
+
+/// Work counters of one retirement plan or apply (SAI-217).
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedRetireCounters {
+    /// Version entries scanned in the managed cache.
+    pub versions_scanned: usize,
+    /// Registered projects scanned for pins.
+    pub projects_scanned: usize,
+    /// Job stores actually read for leases.
+    pub job_stores_scanned: usize,
+    /// Live job leases found across the scanned stores.
+    pub leases_found: usize,
+    /// Inventory answers served from the shared capability
+    /// cache without launching anything.
+    pub capability_cache_hits: u64,
+    /// Inventory capabilities actually probed.
+    pub capability_probes_run: u32,
+    /// Requests made: retirement is offline, always zero.
+    pub requests_made: u32,
+    /// Project world samples rendered: always zero.
+    pub new_world_samples: u64,
+}
+
+/// One cached version as a retirement plan sees it
+/// (SAI-217): `retained` with every blocking reason, or
+/// `removable` (reason `unused`) with its exact byte size.
+/// Reason tokens: `active_selection`, `rollback_target`,
+/// `project_pin`, `job_lease_active`, `job_lease_stale`,
+/// `unknown_ownership`, `unreachable_reference`,
+/// `unverified_contents`, `path_outside_root`, `unused`.
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedVersionEntry {
+    /// Cache version directory name (bundle digest, or the
+    /// raw entry name for non-bundle entries).
+    pub bundle_digest: String,
+    /// Bundle version from verified cache metadata, when read.
+    pub version: Option<String>,
+    /// Bundle license from verified cache metadata, when read.
+    pub license: Option<String>,
+    /// Total regular-file bytes inside the version directory.
+    pub size_bytes: u64,
+    /// `retained` or `removable`.
+    pub status: String,
+    /// Every reason for that status, in check order.
+    pub reasons: Vec<String>,
+    /// Operation profiles this version's pair provides
+    /// (empty when its contents did not verify).
+    pub affected_operations: Vec<String>,
+    /// Path-free labels of projects pinning this version.
+    pub project_labels: Vec<String>,
+    /// Live job leases bound to this version's pair.
+    pub job_refs: Vec<crate::jobs::ProviderLeaseRef>,
+    /// Pair digest naming this bundle, when any record does.
+    pub pair_digest: Option<String>,
+    /// Whether this is the active managed selection.
+    pub active: bool,
+    /// Whether a rollback now would restore this version.
+    pub rollback_target: bool,
+}
+
+/// The retirement plan shared by `tools remove ffmpeg --plan`
+/// and `tools gc --dry-run` (SAI-217 AC1): retained and
+/// removable versions with reasons, affected operations and
+/// expected recoverable bytes, plus the digest `--apply`
+/// must present unchanged. Read-only: writes nothing.
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedRetirePlan {
+    /// Report schema (`saiakera.tools-remove-plan.v1` or
+    /// `saiakera.tools-gc-plan.v1`).
+    pub schema: String,
+    /// Provider being retired (`ffmpeg`).
+    pub provider: String,
+    /// Selected bundle digest for a remove-one plan, when
+    /// a selector was given (resolved from `--version`).
+    pub selector_bundle_digest: Option<String>,
+    /// Every version entry in the cache, name order.
+    pub versions: Vec<ManagedVersionEntry>,
+    /// Entries whose status is `retained`.
+    pub retained_count: usize,
+    /// Entries whose status is `removable`.
+    pub removable_count: usize,
+    /// Bytes an apply would reclaim from the removable set.
+    pub expected_recoverable_bytes: u64,
+    /// Active bundle digest, when any.
+    pub active_bundle_digest: Option<String>,
+    /// Bundle digest a rollback now would restore, when any.
+    pub rollback_bundle_digest: Option<String>,
+    /// Labels of named projects that were unreachable.
+    pub unreachable_projects: Vec<String>,
+    /// Labels of named job stores that were unreachable.
+    pub unreachable_job_stores: Vec<String>,
+    /// Digest over versions, pins, leases, selection,
+    /// unreachable references, history and date: what
+    /// `--apply` re-derives and compares.
+    pub plan_digest: String,
+    /// How retained versions become removable, and how a
+    /// removed version is restored.
+    pub recovery: String,
+    /// Observed work counters.
+    pub counters: ManagedRetireCounters,
+}
+
+/// One managed retirement request (SAI-217). `projects` are
+/// the registered projects whose managed pins protect
+/// versions; `job_stores` are the registered job-store
+/// directories whose live provider-bound jobs lease
+/// versions. At most one selector (`bundle_selector` or
+/// `version_selector`) names a single version for
+/// `tools remove`; both `None` plans the whole cache (gc).
+#[derive(Clone, Debug)]
+pub struct ManagedRetireRequest {
+    /// Projects whose managed locks may pin a version.
+    pub projects: Vec<PathBuf>,
+    /// Job-store directories scanned for live leases.
+    pub job_stores: Vec<PathBuf>,
+    /// Exact bundle digest to select, when removing one.
+    pub bundle_selector: Option<String>,
+    /// Exact cached bundle version to select, when removing
+    /// one (must match exactly one cached version).
+    pub version_selector: Option<String>,
+    /// Managed cache root override; `None` resolves the
+    /// default per-user cache.
+    pub cache_dir: Option<PathBuf>,
+    /// Maintenance grant covering removal. Read-only plans
+    /// do not require it; the library ignores it there.
+    pub grant: crate::jobs::MaintenanceGrant,
+    /// Reference date (`YYYY-MM-DD`) for stale-lease checks
+    /// and the plan digest.
+    pub today: String,
+}
+
+/// One version a retirement apply actually removed (SAI-217).
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedRemovedVersion {
+    /// Bundle digest removed.
+    pub bundle_digest: String,
+    /// Bundle version recorded in its cached metadata.
+    pub version: Option<String>,
+    /// Bytes actually deleted for this version.
+    pub size_bytes: u64,
+}
+
+/// Successful `tools remove` / `tools gc` apply report
+/// (SAI-217 AC3): what was removed, the actual bytes
+/// reclaimed against the reviewed expectation, and whether
+/// the active selection survived untouched.
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedRetireReport {
+    /// Report schema (`saiakera.tools-remove.v1` or
+    /// `saiakera.tools-gc.v1`).
+    pub schema: &'static str,
+    /// Versions removed by this call, in name order.
+    pub removed: Vec<ManagedRemovedVersion>,
+    /// Bundle digests already removed by an earlier apply
+    /// (the safe repeat: nothing was deleted again).
+    pub already_removed: Vec<String>,
+    /// Bytes actually reclaimed by this call.
+    pub bytes_reclaimed: u64,
+    /// Recoverable bytes of the rechecked reviewed plan.
+    pub expected_recoverable_bytes: u64,
+    /// Active bundle digest after the removal, when any.
+    pub active_bundle_digest: Option<String>,
+    /// Whether the active selection and its version
+    /// directory are intact after the removal.
+    pub active_preserved: bool,
+    /// Blake3 of the committed history document (the new
+    /// `remove` receipt is its last entry, when any ran).
+    pub receipt_digest: String,
+    /// Observed work counters of the rechecked plan.
+    pub counters: ManagedRetireCounters,
+}
+
+/// Path-free label for one job store in retirement reports:
+/// a digest prefix of its canonical path, like project
+/// labels (see `managed_project_label`).
+fn managed_job_store_label(store_dir: &Path) -> String {
+    let canonical = fs::canonicalize(store_dir).unwrap_or_else(|_| store_dir.to_path_buf());
+    let digest = blake3::hash(canonical.to_string_lossy().as_bytes())
+        .to_hex()
+        .to_string();
+    format!("job-store-{}", &digest[..16])
+}
+
+/// Blake3 of the committed history document bytes (the
+/// empty hash when no history exists yet).
+fn managed_history_digest(root: &Path) -> String {
+    match managed_read_bounded(&managed_history_path(root), MANAGED_CATALOG_MAX_BYTES) {
+        Ok(raw) => blake3::hash(&raw).to_hex().to_string(),
+        Err(_) => blake3::hash(b"").to_hex().to_string(),
+    }
+}
+
+/// Computes the retirement plan (SAI-217 AC1): scans every
+/// version directory in the cache, every registered
+/// project's managed pin and every registered job store's
+/// live leases, and classifies each version retained or
+/// removable. Writes nothing, launches no unverified binary
+/// (inventory probes run only on digest-verified cached
+/// bytes) and makes zero requests.
+fn managed_compute_retire_plan(
+    request: &ManagedRetireRequest,
+    schema: &str,
+) -> Result<ManagedRetirePlan, GuideError> {
+    use std::collections::BTreeMap;
+    if !crate::calendar::is_valid_date(&request.today) {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!("today `{}` is not a YYYY-MM-DD date", request.today),
+        ));
+    }
+    if request.bundle_selector.is_some() && request.version_selector.is_some() {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            "select at most one of a bundle digest or a version".to_string(),
+        ));
+    }
+    if let Some(digest) = &request.bundle_selector
+        && !managed_valid_hex(digest)
+    {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!("bundle selector `{digest}` is not a 64 lowercase hex bundle digest"),
+        ));
+    }
+    if request
+        .version_selector
+        .as_ref()
+        .is_some_and(|version| version.is_empty())
+    {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            "version selector must not be empty".to_string(),
+        ));
+    }
+    let root = managed_cache_root(request.cache_dir.as_deref());
+    let versions_root = root.join("versions");
+    // The versions root itself must never be a symlink: every
+    // later path check assumes this root is the real cache.
+    let mut version_names: Vec<String> = Vec::new();
+    let mut versions_root_canonical: Option<PathBuf> = None;
+    match fs::symlink_metadata(&versions_root) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(managed_err(
+                MANAGED_PATH_OUTSIDE_ROOT,
+                format!(
+                    "managed versions root {} is a symbolic link; refusing to scan or delete through it so nothing outside the managed root can be reached",
+                    versions_root.display()
+                ),
+            ));
+        }
+        Ok(_) => {
+            if let Ok(canonical) = fs::canonicalize(&versions_root) {
+                versions_root_canonical = Some(canonical.clone());
+                let entries = fs::read_dir(&versions_root).map_err(|e| {
+                    managed_err(
+                        IO_ERROR,
+                        format!("cannot list managed cache {}: {e}", versions_root.display()),
+                    )
+                })?;
+                for entry in entries.flatten() {
+                    version_names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+                version_names.sort();
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(managed_err(
+                IO_ERROR,
+                format!("cannot stat managed cache {}: {e}", versions_root.display()),
+            ));
+        }
+    }
+    let active = managed_read_active(&root)?;
+    let active_digest = active.as_ref().map(|item| item.bundle_digest.clone());
+    let receipts = managed_load_history(&root)?;
+    // Bundle -> pair mapping from every record that names one:
+    // history receipts, the active selection and project pins.
+    let mut pair_by_bundle: BTreeMap<String, String> = BTreeMap::new();
+    for receipt in &receipts {
+        if managed_valid_hex(&receipt.bundle_digest) && managed_valid_hex(&receipt.pair_digest) {
+            pair_by_bundle.insert(receipt.bundle_digest.clone(), receipt.pair_digest.clone());
+        }
+    }
+    if let Some(item) = &active
+        && managed_valid_hex(&item.pair_digest)
+    {
+        pair_by_bundle.insert(item.bundle_digest.clone(), item.pair_digest.clone());
+    }
+    // Rollback protection: the version a rollback now would
+    // restore, resolved exactly like `rollback_managed_update`.
+    let rollback_digest = active_digest
+        .as_ref()
+        .and_then(|current| {
+            receipts
+                .iter()
+                .rev()
+                .find_map(|receipt| {
+                    if &receipt.bundle_digest == current {
+                        receipt.previous_bundle_digest.clone()
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    receipts
+                        .iter()
+                        .rev()
+                        .find_map(|receipt| receipt.previous_bundle_digest.clone())
+                })
+        })
+        .filter(|digest| Some(digest) != active_digest.as_ref());
+    // Registered project pins.
+    let mut unreachable_projects: Vec<String> = Vec::new();
+    let mut pin_labels: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut pin_basis: Vec<serde_json::Value> = Vec::new();
+    for project in &request.projects {
+        let label = managed_project_label(project);
+        let scan = crate::project::scan_provider_pin(project, crate::project::GUIDE_TARGET);
+        if !scan.reachable {
+            unreachable_projects.push(label.clone());
+            pin_basis.push(serde_json::json!([label, "unreachable"]));
+            continue;
+        }
+        if let (Some(bundle), Some(pair)) = (&scan.bundle_digest, &scan.pair_digest) {
+            pair_by_bundle
+                .entry(bundle.clone())
+                .or_insert_with(|| pair.clone());
+            pin_labels
+                .entry(bundle.clone())
+                .or_default()
+                .push(label.clone());
+        }
+        pin_basis.push(serde_json::json!([
+            label,
+            scan.lock_digest.clone().unwrap_or_default(),
+            scan.bundle_digest.clone().unwrap_or_default(),
+        ]));
+    }
+    // Registered job-store leases, keyed by pair prefix.
+    let mut prefixes: Vec<String> = pair_by_bundle
+        .values()
+        .map(|pair| pair[..16].to_string())
+        .collect();
+    prefixes.sort();
+    prefixes.dedup();
+    let mut leases_by_prefix: BTreeMap<String, Vec<crate::jobs::ProviderLeaseRef>> =
+        BTreeMap::new();
+    let mut unreachable_job_stores: Vec<String> = Vec::new();
+    let mut job_stores_scanned = 0usize;
+    let mut leases_found = 0usize;
+    for store_dir in &request.job_stores {
+        let label = managed_job_store_label(store_dir);
+        if !store_dir.is_dir() {
+            unreachable_job_stores.push(label);
+            continue;
+        }
+        match crate::jobs::load_ledger_readonly(store_dir) {
+            Ok(Some(ledger)) => {
+                job_stores_scanned += 1;
+                let leases = crate::jobs::provider_leases(&ledger, &prefixes, &request.today);
+                leases_found += leases.len();
+                for lease in leases {
+                    leases_by_prefix
+                        .entry(lease.pair_prefix.clone())
+                        .or_default()
+                        .push(lease);
+                }
+            }
+            Ok(None) => {
+                // Never opened: the directory cannot hold a job.
+                job_stores_scanned += 1;
+            }
+            Err(_) => unreachable_job_stores.push(label),
+        }
+    }
+    let any_unreachable = !unreachable_projects.is_empty() || !unreachable_job_stores.is_empty();
+    // Version entries.
+    let mut cache_hits = 0u64;
+    let mut probes_run = 0u32;
+    let mut versions: Vec<ManagedVersionEntry> = Vec::new();
+    for name in &version_names {
+        let path = versions_root.join(name);
+        let mut entry = ManagedVersionEntry {
+            bundle_digest: name.clone(),
+            version: None,
+            license: None,
+            size_bytes: 0,
+            status: "retained".to_string(),
+            reasons: Vec::new(),
+            affected_operations: Vec::new(),
+            project_labels: Vec::new(),
+            job_refs: Vec::new(),
+            pair_digest: None,
+            active: false,
+            rollback_target: false,
+        };
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                entry.reasons.push("unknown_ownership".to_string());
+                versions.push(entry);
+                continue;
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            entry.reasons.push("path_outside_root".to_string());
+            versions.push(entry);
+            continue;
+        }
+        if !metadata.is_dir() || !managed_valid_hex(name) {
+            entry.reasons.push("unknown_ownership".to_string());
+            versions.push(entry);
+            continue;
+        }
+        let inside_root = match (&versions_root_canonical, fs::canonicalize(&path)) {
+            (Some(expected), Ok(canonical)) => canonical.parent() == Some(expected.as_path()),
+            _ => false,
+        };
+        if !inside_root {
+            entry.reasons.push("path_outside_root".to_string());
+            versions.push(entry);
+            continue;
+        }
+        // Regular allowlisted files only, with their total size.
+        let mut entries_ok = true;
+        let mut dir_size = 0u64;
+        match fs::read_dir(&path) {
+            Ok(read_dir) => {
+                for child in read_dir.flatten() {
+                    let child_name = child.file_name().to_string_lossy().into_owned();
+                    match fs::symlink_metadata(child.path()) {
+                        Ok(child_meta)
+                            if child_meta.is_file()
+                                && !child_meta.file_type().is_symlink()
+                                && managed_allowlisted_entry(&child_name) =>
+                        {
+                            dir_size += child_meta.len();
+                        }
+                        _ => entries_ok = false,
+                    }
+                }
+            }
+            Err(_) => entries_ok = false,
+        }
+        entry.size_bytes = dir_size;
+        // Contents authenticate against the directory name: the
+        // metadata bytes hash to the metadata digest the bundle
+        // digest was computed over, and every component file
+        // still hashes to its metadata entry.
+        let mut verified_contents = false;
+        if let Ok(raw) =
+            managed_read_bounded(&path.join("metadata.json"), MANAGED_METADATA_MAX_BYTES)
+        {
+            let metadata_digest = blake3::hash(&raw).to_hex().to_string();
+            if let Ok(meta) = serde_json::from_slice::<ManagedBundleMetadata>(&raw)
+                && meta.schema == MANAGED_BUNDLE_SCHEMA
+                && managed_bundle_digest(&metadata_digest, &meta) == *name
+            {
+                entry.version = Some(meta.version.clone());
+                entry.license = Some(meta.license.clone());
+                let mut programs: Vec<&str> =
+                    meta.components.iter().map(|c| c.program.as_str()).collect();
+                programs.sort_unstable();
+                let shape_ok = programs == vec![FFMPEG_PROGRAM, FFPROBE_PROGRAM];
+                verified_contents = shape_ok
+                    && entries_ok
+                    && meta.components.iter().all(|component| {
+                        managed_hashed_file(&path.join(&component.program))
+                            .map(|(size, digest)| {
+                                size == component.size_bytes && digest == component.blake3_hex
+                            })
+                            .unwrap_or(false)
+                    });
+            }
+        }
+        if verified_contents {
+            let (inventory, hits, misses) = managed_capability_inventory(
+                &path.join(FFMPEG_PROGRAM),
+                &path.join(FFPROBE_PROGRAM),
+            );
+            cache_hits += hits;
+            probes_run += misses;
+            entry.affected_operations = managed_available_operations(&inventory)
+                .into_iter()
+                .collect();
+        }
+        entry.pair_digest = pair_by_bundle.get(name).cloned();
+        entry.active = active_digest.as_deref() == Some(name.as_str());
+        entry.rollback_target = rollback_digest.as_deref() == Some(name.as_str());
+        if let Some(labels) = pin_labels.get(name) {
+            entry.project_labels = labels.clone();
+        }
+        if let Some(pair) = &entry.pair_digest
+            && let Some(leases) = leases_by_prefix.get(&pair[..16])
+        {
+            entry.job_refs = leases.clone();
+        }
+        if entry.active {
+            entry.reasons.push("active_selection".to_string());
+        }
+        if entry.rollback_target {
+            entry.reasons.push("rollback_target".to_string());
+        }
+        if !entry.project_labels.is_empty() {
+            entry.reasons.push("project_pin".to_string());
+        }
+        if entry.job_refs.iter().any(|lease| !lease.stale) {
+            entry.reasons.push("job_lease_active".to_string());
+        }
+        if entry.job_refs.iter().any(|lease| lease.stale) {
+            entry.reasons.push("job_lease_stale".to_string());
+        }
+        if entry.pair_digest.is_none() {
+            entry.reasons.push("unknown_ownership".to_string());
+        }
+        if !verified_contents {
+            entry.reasons.push("unverified_contents".to_string());
+        }
+        if any_unreachable {
+            entry.reasons.push("unreachable_reference".to_string());
+        }
+        if entry.reasons.is_empty() {
+            entry.status = "removable".to_string();
+            entry.reasons.push("unused".to_string());
+        }
+        versions.push(entry);
+    }
+    // Selector resolution (`--version` must name exactly one).
+    let mut selector_digest = request.bundle_selector.clone();
+    if let Some(wanted) = &request.version_selector {
+        let matches: Vec<String> = versions
+            .iter()
+            .filter(|entry| entry.version.as_deref() == Some(wanted.as_str()))
+            .map(|entry| entry.bundle_digest.clone())
+            .collect();
+        match matches.len() {
+            1 => selector_digest = Some(matches.into_iter().next().expect("one match")),
+            0 => {
+                return Err(managed_err(
+                    MANAGED_VERSION_NOT_FOUND,
+                    format!(
+                        "no cached managed version `{wanted}` exists in {}; nothing was selected — re-run the plan to list cached versions",
+                        versions_root.display()
+                    ),
+                ));
+            }
+            _ => {
+                let named: Vec<String> = matches
+                    .iter()
+                    .map(|d| d[..d.len().min(16)].to_string())
+                    .collect();
+                return Err(managed_err(
+                    INVALID_ARGUMENT,
+                    format!(
+                        "version selector `{wanted}` is ambiguous: it matches {} cached bundles {:?}; select one by --bundle=HEX instead",
+                        matches.len(),
+                        named
+                    ),
+                ));
+            }
+        }
+    }
+    let retained_count = versions.iter().filter(|e| e.status == "retained").count();
+    let removable_count = versions.iter().filter(|e| e.status == "removable").count();
+    let expected_recoverable_bytes: u64 = versions
+        .iter()
+        .filter(|e| e.status == "removable")
+        .map(|e| e.size_bytes)
+        .sum();
+    let lease_basis: Vec<serde_json::Value> = versions
+        .iter()
+        .flat_map(|entry| &entry.job_refs)
+        .map(|lease| {
+            serde_json::json!([
+                lease.job_id.clone(),
+                lease.state,
+                lease.stale,
+                lease.generation,
+                lease.pair_prefix.clone(),
+            ])
+        })
+        .collect();
+    let plan_basis = serde_json::json!([
+        "saiakera.managed-retire-plan-digest.v1",
+        "ffmpeg",
+        selector_digest.clone().unwrap_or_default(),
+        request.today,
+        active_digest.clone().unwrap_or_default(),
+        rollback_digest.clone().unwrap_or_default(),
+        managed_history_digest(&root),
+        versions
+            .iter()
+            .map(|entry| serde_json::json!([
+                entry.bundle_digest.clone(),
+                entry.status.clone(),
+                entry.size_bytes,
+                entry.reasons.clone(),
+                entry.pair_digest.clone().unwrap_or_default(),
+                entry.version.clone().unwrap_or_default(),
+                entry.project_labels.clone(),
+            ]))
+            .collect::<Vec<_>>(),
+        pin_basis,
+        lease_basis,
+        unreachable_projects.clone(),
+        unreachable_job_stores.clone(),
+    ]);
+    let plan_digest = blake3::hash(plan_basis.to_string().as_bytes())
+        .to_hex()
+        .to_string();
+    Ok(ManagedRetirePlan {
+        schema: schema.to_string(),
+        provider: "ffmpeg".to_string(),
+        selector_bundle_digest: selector_digest,
+        retained_count,
+        removable_count,
+        expected_recoverable_bytes,
+        active_bundle_digest: active_digest,
+        rollback_bundle_digest: rollback_digest,
+        unreachable_projects,
+        unreachable_job_stores,
+        versions,
+        plan_digest,
+        recovery: "release every listed reference (re-lock pinning projects onto a current bundle, finish or cancel leased jobs, move past the rollback target by activating a newer bundle), reconcile unreachable projects/job stores and unknown or unverified cache entries, then apply with the reviewed plan_digest under --maintenance-grant; a removed version is restored by reinstalling its approved bundle with `tools install`".to_string(),
+        counters: ManagedRetireCounters {
+            versions_scanned: version_names.len(),
+            projects_scanned: request.projects.len(),
+            job_stores_scanned,
+            leases_found,
+            capability_cache_hits: cache_hits,
+            capability_probes_run: probes_run,
+            requests_made: 0,
+            new_world_samples: 0,
+        },
+    })
+}
+
+/// Read-only managed remove plan (SAI-217 AC1): retained
+/// and removable versions with reasons and affected
+/// operations. Requires no maintenance grant and writes
+/// nothing; unknown ownership, stale leases and unreachable
+/// references stay retained until reconciled.
+pub fn plan_managed_remove(
+    request: &ManagedRetireRequest,
+) -> Result<ManagedRetirePlan, GuideError> {
+    managed_compute_retire_plan(request, MANAGED_REMOVE_PLAN_SCHEMA)
+}
+
+/// Read-only garbage-collection dry run (SAI-217 AC1): the
+/// same plan under the gc schema. Default behaviour of
+/// `tools gc`; writes nothing.
+pub fn plan_managed_gc(request: &ManagedRetireRequest) -> Result<ManagedRetirePlan, GuideError> {
+    if request.bundle_selector.is_some() || request.version_selector.is_some() {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            "tools gc plans the whole cache and admits no version selector (use `tools remove ffmpeg --plan --bundle=HEX)` for one version)".to_string(),
+        ));
+    }
+    managed_compute_retire_plan(request, MANAGED_GC_PLAN_SCHEMA)
+}
+
+/// Deletes one verified version directory inside the managed
+/// root (SAI-217 AC2): the directory and every entry are
+/// re-checked immediately before deletion (real directory
+/// directly under the canonical versions root, regular
+/// allowlisted files only, no symlinks), then the files are
+/// removed and the actual bytes counted. Any substituted or
+/// escaping path fails closed before anything is deleted in
+/// the verification pass. Returns `(bytes_deleted, version)`.
+fn managed_delete_version(
+    root: &Path,
+    bundle_digest: &str,
+) -> Result<(u64, Option<String>), GuideError> {
+    if !managed_valid_hex(bundle_digest) {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!("bundle selector `{bundle_digest}` is not a 64 lowercase hex bundle digest"),
+        ));
+    }
+    let versions_root = root.join("versions");
+    let dir = managed_version_dir(root, bundle_digest);
+    let metadata = fs::symlink_metadata(&dir).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot stat managed version {}: {e}", dir.display()),
+        )
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(managed_err(
+            MANAGED_PATH_OUTSIDE_ROOT,
+            format!(
+                "managed version {} is not a real directory inside the managed root; refusing to delete through it",
+                &bundle_digest[..16]
+            ),
+        ));
+    }
+    let expected_parent = fs::canonicalize(&versions_root).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!(
+                "cannot resolve managed cache {}: {e}",
+                versions_root.display()
+            ),
+        )
+    })?;
+    let canonical_dir = fs::canonicalize(&dir).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot resolve managed version {}: {e}", dir.display()),
+        )
+    })?;
+    if canonical_dir.parent() != Some(expected_parent.as_path()) {
+        return Err(managed_err(
+            MANAGED_PATH_OUTSIDE_ROOT,
+            format!(
+                "managed version {} resolves outside the managed cache root; refusing to delete anything outside it",
+                &bundle_digest[..16]
+            ),
+        ));
+    }
+    // Verification pass: collect every entry before deleting any.
+    let mut files: Vec<(PathBuf, u64)> = Vec::new();
+    let read_dir = fs::read_dir(&dir).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot list managed version {}: {e}", dir.display()),
+        )
+    })?;
+    for child in read_dir.flatten() {
+        let child_name = child.file_name().to_string_lossy().into_owned();
+        let child_meta = fs::symlink_metadata(child.path()).map_err(|e| {
+            managed_err(
+                IO_ERROR,
+                format!(
+                    "cannot stat managed version entry {}: {e}",
+                    child.path().display()
+                ),
+            )
+        })?;
+        if child_meta.file_type().is_symlink() {
+            return Err(managed_err(
+                MANAGED_PATH_OUTSIDE_ROOT,
+                format!(
+                    "managed version {} entry `{child_name}` is a symbolic link; refusing to delete through it (nothing was removed)",
+                    &bundle_digest[..16]
+                ),
+            ));
+        }
+        if !child_meta.is_file() || !managed_allowlisted_entry(&child_name) {
+            return Err(managed_err(
+                MANAGED_DIGEST_MISMATCH,
+                format!(
+                    "managed version {} entry `{child_name}` is not a verified bundle file; the version changed during removal, refusing to delete part of it (nothing was removed)",
+                    &bundle_digest[..16]
+                ),
+            ));
+        }
+        files.push((child.path(), child_meta.len()));
+    }
+    let version = managed_read_bounded(&dir.join("metadata.json"), MANAGED_METADATA_MAX_BYTES)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<ManagedBundleMetadata>(&raw).ok())
+        .map(|meta| meta.version);
+    // Deletion pass: only the verified regular files above.
+    let mut deleted = 0u64;
+    for (path, size) in &files {
+        fs::remove_file(path).map_err(|e| {
+            managed_err(
+                IO_ERROR,
+                format!("cannot remove managed version file {}: {e}", path.display()),
+            )
+        })?;
+        deleted += *size;
+    }
+    fs::remove_dir(&dir).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot remove managed version {}: {e}", dir.display()),
+        )
+    })?;
+    let _ = crate::publish::sync_dir(&versions_root);
+    Ok((deleted, version))
+}
+
+/// Whether the active selection still names a present
+/// version directory (SAI-217 AC3 survival check).
+fn managed_active_preserved(root: &Path, expected: &Option<String>) -> bool {
+    match managed_read_active(root) {
+        Ok(active) => {
+            let current = active.as_ref().map(|item| item.bundle_digest.clone());
+            if &current != expected {
+                return false;
+            }
+            match &current {
+                None => true,
+                Some(digest) => managed_version_dir(root, digest).is_dir(),
+            }
+        }
+        Err(_) => false,
+    }
+}
+
+/// Shared apply core for remove-one and gc (SAI-217 AC2):
+/// requires the maintenance grant and the reviewed plan
+/// digest, rechecks every reference under the cache lock
+/// (a concurrent maintenance holder, a newly acquired job
+/// lease, a moved pin, rollback or active selection, or any
+/// other changed input makes the reviewed digest stale and
+/// prevents removal), then deletes only the target
+/// version(s) and records one `remove` receipt per version.
+fn managed_apply_retire(
+    request: &ManagedRetireRequest,
+    expected_plan_digest: &str,
+    remove_one: bool,
+    plan_schema: &str,
+    report_schema: &'static str,
+) -> Result<ManagedRetireReport, GuideError> {
+    request
+        .grant
+        .require_maintenance()
+        .map_err(|e| GuideError::new(e.code, e.message))?;
+    if remove_one && request.bundle_selector.is_none() && request.version_selector.is_none() {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            "tools remove --apply requires --bundle=HEX or --version=VER (the selected unused version); plan first with `tools remove ffmpeg --plan`".to_string(),
+        ));
+    }
+    if !remove_one && (request.bundle_selector.is_some() || request.version_selector.is_some()) {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            "tools gc applies to the whole cache and admits no version selector (use `tools remove ffmpeg --apply` for one version)".to_string(),
+        ));
+    }
+    let root = managed_cache_root(request.cache_dir.as_deref());
+    let plan = managed_compute_retire_plan(request, plan_schema)?;
+    // Safe repeat (remove-one): a version already retired
+    // under a `remove` receipt reports already_removed with
+    // zero bytes instead of failing or deleting again.
+    if remove_one {
+        let target = plan
+            .selector_bundle_digest
+            .clone()
+            .expect("compute resolves a remove-one selector");
+        let present = plan
+            .versions
+            .iter()
+            .any(|entry| entry.bundle_digest == target);
+        if !present {
+            let receipts = managed_load_history(&root)?;
+            if receipts
+                .iter()
+                .any(|receipt| receipt.kind == "remove" && receipt.bundle_digest == target)
+            {
+                return Ok(ManagedRetireReport {
+                    schema: report_schema,
+                    removed: Vec::new(),
+                    already_removed: vec![target],
+                    bytes_reclaimed: 0,
+                    expected_recoverable_bytes: 0,
+                    active_bundle_digest: plan.active_bundle_digest.clone(),
+                    active_preserved: managed_active_preserved(&root, &plan.active_bundle_digest),
+                    receipt_digest: managed_history_digest(&root),
+                    counters: plan.counters.clone(),
+                });
+            }
+            return Err(managed_err(
+                MANAGED_VERSION_NOT_FOUND,
+                format!(
+                    "managed cache {} does not hold bundle {}; nothing was removed — re-run `tools remove ffmpeg --plan` to list cached versions",
+                    root.display(),
+                    &target[..target.len().min(16)]
+                ),
+            ));
+        }
+    }
+    if plan.plan_digest != expected_plan_digest {
+        return Err(managed_err(
+            MANAGED_PLAN_STALE,
+            format!(
+                "the reviewed plan digest {expected_plan_digest} does not match the current references (digest {}): a version, project pin, job lease, the active or rollback selection, an unreachable reference or the date changed since --plan; re-run the plan and apply with its fresh digest — nothing was removed",
+                plan.plan_digest
+            ),
+        ));
+    }
+    let targets: Vec<String> = if remove_one {
+        let target = plan
+            .selector_bundle_digest
+            .clone()
+            .expect("compute resolves a remove-one selector");
+        let entry = plan
+            .versions
+            .iter()
+            .find(|entry| entry.bundle_digest == target)
+            .expect("present checked above");
+        if entry.status != "removable" {
+            return Err(managed_err(
+                MANAGED_VERSION_RETAINED,
+                format!(
+                    "bundle {} (version {}) is retained for {:?}; release every reference first (see the --plan reasons) — nothing was removed",
+                    &target[..target.len().min(16)],
+                    entry.version.as_deref().unwrap_or("unknown"),
+                    entry.reasons
+                ),
+            ));
+        }
+        vec![target]
+    } else {
+        plan.versions
+            .iter()
+            .filter(|entry| entry.status == "removable")
+            .map(|entry| entry.bundle_digest.clone())
+            .collect()
+    };
+    if targets.is_empty() {
+        // Gc over a cache with nothing removable: a safe no-op.
+        return Ok(ManagedRetireReport {
+            schema: report_schema,
+            removed: Vec::new(),
+            already_removed: Vec::new(),
+            bytes_reclaimed: 0,
+            expected_recoverable_bytes: plan.expected_recoverable_bytes,
+            active_bundle_digest: plan.active_bundle_digest.clone(),
+            active_preserved: managed_active_preserved(&root, &plan.active_bundle_digest),
+            receipt_digest: managed_history_digest(&root),
+            counters: plan.counters.clone(),
+        });
+    }
+    // One maintenance action at a time per cache: a concurrent
+    // install/update/rollback/removal holding the lock refuses
+    // this apply before anything is rechecked or deleted.
+    let lock_file = managed_acquire_cache_lock(&root)?;
+    // Recheck every reference under the store lock: a job
+    // acquired, a pin moved or a selection switched since the
+    // reviewed plan changes the digest and prevents removal.
+    let recheck = managed_compute_retire_plan(request, plan_schema)?;
+    if recheck.plan_digest != expected_plan_digest {
+        return Err(managed_err(
+            MANAGED_PLAN_STALE,
+            format!(
+                "references changed under the managed cache lock since the reviewed plan (digest {}): a concurrent job, pin or selection move prevents removal; re-run the plan and apply with its fresh digest — nothing was removed",
+                recheck.plan_digest
+            ),
+        ));
+    }
+    for target in &targets {
+        let entry = recheck
+            .versions
+            .iter()
+            .find(|entry| &entry.bundle_digest == target)
+            .expect("digest equality keeps the target set");
+        if entry.status != "removable" {
+            return Err(managed_err(
+                MANAGED_VERSION_RETAINED,
+                format!(
+                    "bundle {} became retained for {:?} under the cache lock; nothing was removed",
+                    &target[..target.len().min(16)],
+                    entry.reasons
+                ),
+            ));
+        }
+    }
+    let mut removed: Vec<ManagedRemovedVersion> = Vec::new();
+    let mut bytes_reclaimed = 0u64;
+    let mut receipt_digest = managed_history_digest(&root);
+    for target in &targets {
+        let pair_digest = recheck
+            .versions
+            .iter()
+            .find(|entry| &entry.bundle_digest == target)
+            .and_then(|entry| entry.pair_digest.clone())
+            .unwrap_or_default();
+        let (deleted, version) = managed_delete_version(&root, target)?;
+        bytes_reclaimed += deleted;
+        removed.push(ManagedRemovedVersion {
+            bundle_digest: target.clone(),
+            version: version.clone(),
+            size_bytes: deleted,
+        });
+        receipt_digest = managed_append_history(
+            &root,
+            ManagedHistoryReceipt {
+                schema: MANAGED_RECEIPT_SCHEMA.to_string(),
+                kind: "remove".to_string(),
+                date: request.today.clone(),
+                bundle_digest: target.clone(),
+                version: version.unwrap_or_default(),
+                previous_bundle_digest: recheck.active_bundle_digest.clone(),
+                pair_digest,
+                locks: Vec::new(),
+                gained_operations: Vec::new(),
+                lost_operations: Vec::new(),
+                requests_made: 0,
+                new_world_samples: 0,
+            },
+        )?;
+    }
+    drop(lock_file);
+    Ok(ManagedRetireReport {
+        schema: report_schema,
+        removed,
+        already_removed: Vec::new(),
+        bytes_reclaimed,
+        expected_recoverable_bytes: recheck.expected_recoverable_bytes,
+        active_bundle_digest: recheck.active_bundle_digest.clone(),
+        active_preserved: managed_active_preserved(&root, &recheck.active_bundle_digest),
+        receipt_digest,
+        counters: recheck.counters.clone(),
+    })
+}
+
+/// Applies a reviewed remove-one retirement (SAI-217 AC2):
+/// requires the maintenance grant, the exact plan digest
+/// and a bundle/version selector; rechecks references under
+/// the cache lock and removes only the selected version.
+/// Repeating a completed removal reports `already_removed`.
+pub fn apply_managed_remove(
+    request: &ManagedRetireRequest,
+    expected_plan_digest: &str,
+) -> Result<ManagedRetireReport, GuideError> {
+    managed_apply_retire(
+        request,
+        expected_plan_digest,
+        true,
+        MANAGED_REMOVE_PLAN_SCHEMA,
+        MANAGED_REMOVE_SCHEMA,
+    )
+}
+
+/// Applies a reviewed garbage collection (SAI-217 AC2):
+/// requires the maintenance grant and the exact plan
+/// digest; rechecks references under the cache lock and
+/// removes every version still removable at the recheck.
+/// Retained versions are left untouched.
+pub fn apply_managed_gc(
+    request: &ManagedRetireRequest,
+    expected_plan_digest: &str,
+) -> Result<ManagedRetireReport, GuideError> {
+    managed_apply_retire(
+        request,
+        expected_plan_digest,
+        false,
+        MANAGED_GC_PLAN_SCHEMA,
+        MANAGED_GC_SCHEMA,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7143,6 +8231,541 @@ mod tests {
         );
         assert_eq!(recheck.counters.new_world_samples, 0);
         assert_eq!(sai215_snapshot(&[&fx.project, &fx.cache]), before);
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    // ---- SAI-217: managed version retirement (remove/gc) ----
+
+    #[cfg(unix)]
+    fn sai217_request(
+        projects: Vec<PathBuf>,
+        job_stores: Vec<PathBuf>,
+        cache: &Path,
+        bundle_selector: Option<String>,
+    ) -> ManagedRetireRequest {
+        ManagedRetireRequest {
+            projects,
+            job_stores,
+            bundle_selector,
+            version_selector: None,
+            cache_dir: Some(cache.to_path_buf()),
+            grant: crate::jobs::MaintenanceGrant::owner("local-owner"),
+            today: "2026-12-23".to_string(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn sai217_entry<'a>(
+        plan: &'a ManagedRetirePlan,
+        bundle_digest: &str,
+    ) -> &'a ManagedVersionEntry {
+        plan.versions
+            .iter()
+            .find(|entry| entry.bundle_digest == bundle_digest)
+            .unwrap_or_else(|| panic!("plan lists bundle {bundle_digest}"))
+    }
+
+    #[cfg(unix)]
+    fn sai217_install_for(
+        fx: &Sai215Fixture,
+        project: &Path,
+        catalog: &Path,
+        origin: &str,
+    ) -> ManagedInstallReport {
+        install_managed_provider(
+            &ManagedInstallRequest {
+                project_dir: project.to_path_buf(),
+                target: "guide.mp4".to_string(),
+                source: Some(origin.to_string()),
+                catalog_path: catalog.to_path_buf(),
+                cache_dir: Some(fx.cache.clone()),
+                grant: crate::jobs::MaintenanceGrant::owner("local-owner"),
+                today: "2026-12-23".to_string(),
+                space_budget_bytes: None,
+                crash_after: None,
+            },
+            None,
+        )
+        .unwrap()
+    }
+
+    /// SAI-217 first check + AC1/AC3: one version shared by
+    /// two registered projects, a live job bound to it, and
+    /// removal requested with a third unreachable project.
+    /// The plan retains the shared version for pin, lease
+    /// and unreachable-reference reasons (and the new active
+    /// for the active selection) and writes nothing. After
+    /// the job completes, both projects re-lock onto newer
+    /// bundles and the active moves past the rollback
+    /// target, the old version becomes the only removable
+    /// one; a job acquired after review makes the plan
+    /// stale, cancelling it restores the reviewed digest,
+    /// and apply removes only that version (actual bytes =
+    /// expected), repeats safely as `already_removed`, and
+    /// leaves a surviving guide on the current provider —
+    /// after which the previously pinned project restores
+    /// the removed version from its approved bundle.
+    #[cfg(unix)]
+    #[test]
+    fn sai217_shared_version_unreachable_lease_then_remove_and_restore() {
+        use crate::jobs::{
+            FAKE_BACKEND, JobGrant, JobIntention, JobStore, RenderInput, backend_by_name,
+            provider_bound_backend_name,
+        };
+        let Some(fx) = sai215_fixture("sai217-first", None) else {
+            eprintln!("NOT_RUN sai217_first: no real ffmpeg/ffprobe on PATH");
+            return;
+        };
+        let project2 = fx.root.join("project2");
+        fs::create_dir_all(&project2).unwrap();
+        let a_digest = fx.bundle_digest.clone();
+        let installed_a = install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let pair_a = installed_a.pair_digest.clone();
+        // Share A across the second registered project.
+        let mut request_p2 = sai215_request(&fx);
+        request_p2.project_dir = project2.clone();
+        install_managed_provider(&request_p2, None).unwrap();
+        assert_eq!(
+            sai216_lock_bundle_digest(&fx.project).as_deref(),
+            Some(a_digest.as_str())
+        );
+        assert_eq!(
+            sai216_lock_bundle_digest(&project2).as_deref(),
+            Some(a_digest.as_str())
+        );
+
+        // A live job bound to A's pair (accepted lease).
+        let profile_digest =
+            crate::project::guide_profile_digest(&crate::project::guide_provider_profile());
+        let make_intention = |backend: String, key: &str, revision: &str| JobIntention {
+            project_id: "project-sai217".to_string(),
+            owner: "alice".to_string(),
+            idempotency_key: key.to_string(),
+            base_revision: revision.to_string(),
+            backend,
+            input: RenderInput {
+                frame: 0,
+                count: 12,
+                fps: 24,
+                end_cm: 100,
+            },
+            input_digest: crate::jobs::input_digest(&RenderInput {
+                frame: 0,
+                count: 12,
+                fps: 24,
+                end_cm: 100,
+            }),
+            quota: crate::budget::Amount {
+                amount_value: 100,
+                unit: "frames".to_string(),
+            },
+            expires_on: "2026-12-31".to_string(),
+        };
+        let store_dir = fx.root.join("jobs217");
+        let store = JobStore::open(
+            &store_dir,
+            "project-sai217",
+            crate::budget::Amount {
+                amount_value: 100_000,
+                unit: "frames".to_string(),
+            },
+        )
+        .unwrap();
+        let grant = JobGrant::owner("alice");
+        let backend_a =
+            provider_bound_backend_name(FAKE_BACKEND, &pair_a, &profile_digest).unwrap();
+        let submitted_a = store
+            .submit(
+                &make_intention(backend_a.clone(), "key-a", "revision-sai217-v1"),
+                &grant,
+                "2026-12-23",
+            )
+            .unwrap();
+        let job_a = submitted_a.view.job_id.clone();
+
+        // Update only the first project to B: P2 still pins A
+        // and A is now the rollback target.
+        let Some((_bb, b_catalog, b_origin, b_digest)) = sai216_bundle(
+            &fx.root,
+            "cand-b",
+            "9.0.3",
+            Some(Sai216Stub::Delegate),
+            false,
+        ) else {
+            eprintln!("NOT_RUN sai217_first: no real pair");
+            return;
+        };
+        let update_b = sai216_request(vec![fx.project.clone()], &b_catalog, &b_origin, &fx.cache);
+        let plan_b = plan_managed_update(&update_b).unwrap();
+        apply_managed_update(&update_b, &plan_b.plan_digest).unwrap();
+        assert_eq!(sai216_active_digest(&fx.cache), b_digest);
+
+        // First-check plan: shared A retained (pin + lease +
+        // rollback + unreachable), B retained (active).
+        let missing = fx.root.join("missing-project");
+        let first_request = sai217_request(
+            vec![fx.project.clone(), project2.clone(), missing],
+            vec![store_dir.clone()],
+            &fx.cache,
+            None,
+        );
+        let before = sai215_snapshot(&[&fx.project, &project2, &fx.cache, &store_dir]);
+        let first_plan = plan_managed_gc(&first_request).unwrap();
+        assert_eq!(first_plan.schema, MANAGED_GC_PLAN_SCHEMA);
+        assert_eq!(first_plan.provider, "ffmpeg");
+        assert_eq!(first_plan.versions.len(), 2);
+        assert_eq!(first_plan.unreachable_projects.len(), 1);
+        assert_eq!(first_plan.expected_recoverable_bytes, 0);
+        let entry_a = sai217_entry(&first_plan, &a_digest);
+        assert_eq!(entry_a.status, "retained");
+        for reason in [
+            "project_pin",
+            "job_lease_active",
+            "rollback_target",
+            "unreachable_reference",
+        ] {
+            assert!(
+                entry_a.reasons.contains(&reason.to_string()),
+                "{reason} in {:?}",
+                entry_a.reasons
+            );
+        }
+        assert_eq!(entry_a.project_labels.len(), 1);
+        assert_eq!(entry_a.job_refs.len(), 1);
+        assert_eq!(entry_a.job_refs[0].job_id, job_a);
+        assert_eq!(entry_a.job_refs[0].state, "accepted");
+        assert!(!entry_a.job_refs[0].stale);
+        assert!(
+            entry_a.affected_operations.contains(&"guide".to_string()),
+            "{:?}",
+            entry_a.affected_operations
+        );
+        let entry_b = sai217_entry(&first_plan, &b_digest);
+        assert_eq!(entry_b.status, "retained");
+        assert!(entry_b.reasons.contains(&"active_selection".to_string()));
+        assert_eq!(first_plan.counters.leases_found, 1);
+        assert_eq!(first_plan.counters.requests_made, 0);
+        assert_eq!(first_plan.counters.new_world_samples, 0);
+        assert_eq!(
+            sai215_snapshot(&[&fx.project, &project2, &fx.cache, &store_dir]),
+            before,
+            "dry-run plan writes nothing"
+        );
+
+        // Release the lease: the bound job completes.
+        let mut backend = backend_by_name(&backend_a).unwrap();
+        let ctx = OperationContext::with_default_budget();
+        let mut hook = |_: crate::jobs::ExecPoint| Ok(());
+        store
+            .execute(&job_a, &grant, &mut *backend, &ctx, "2026-12-23", &mut hook)
+            .unwrap();
+        // Release the P2 pin: install B into P2.
+        sai217_install_for(&fx, &project2, &b_catalog, &b_origin);
+        assert_eq!(
+            sai216_lock_bundle_digest(&project2).as_deref(),
+            Some(b_digest.as_str())
+        );
+        // Move the active past B (update to C): B becomes the
+        // rollback target and A loses that protection too.
+        let Some((_bc, c_catalog, c_origin, c_digest)) = sai216_bundle(
+            &fx.root,
+            "cand-c",
+            "9.0.4",
+            Some(Sai216Stub::Delegate),
+            false,
+        ) else {
+            eprintln!("NOT_RUN sai217_first: no real pair");
+            return;
+        };
+        let update_c = sai216_request(
+            vec![fx.project.clone(), project2.clone()],
+            &c_catalog,
+            &c_origin,
+            &fx.cache,
+        );
+        let plan_c = plan_managed_update(&update_c).unwrap();
+        apply_managed_update(&update_c, &plan_c.plan_digest).unwrap();
+        assert_eq!(sai216_active_digest(&fx.cache), c_digest);
+
+        // A is now the only removable version.
+        let gc_request = sai217_request(
+            vec![fx.project.clone(), project2.clone()],
+            vec![store_dir.clone()],
+            &fx.cache,
+            None,
+        );
+        let gc_plan = plan_managed_gc(&gc_request).unwrap();
+        let removable_a = sai217_entry(&gc_plan, &a_digest);
+        assert_eq!(removable_a.status, "removable");
+        assert_eq!(removable_a.reasons, vec!["unused".to_string()]);
+        assert!(removable_a.size_bytes > 0);
+        assert_eq!(gc_plan.expected_recoverable_bytes, removable_a.size_bytes);
+        assert_eq!(gc_plan.removable_count, 1);
+        assert_eq!(gc_plan.retained_count, 2);
+        assert!(
+            sai217_entry(&gc_plan, &b_digest)
+                .reasons
+                .contains(&"rollback_target".to_string())
+        );
+        assert!(
+            sai217_entry(&gc_plan, &c_digest)
+                .reasons
+                .contains(&"active_selection".to_string())
+        );
+        assert_eq!(
+            gc_plan.rollback_bundle_digest.as_deref(),
+            Some(b_digest.as_str())
+        );
+
+        // The remove-one plan digest binds the selector, so
+        // it differs from the gc digest over the same cache.
+        let remove_request = sai217_request(
+            vec![fx.project.clone(), project2.clone()],
+            vec![store_dir.clone()],
+            &fx.cache,
+            Some(a_digest.clone()),
+        );
+        let remove_plan = plan_managed_remove(&remove_request).unwrap();
+        assert_ne!(remove_plan.plan_digest, gc_plan.plan_digest);
+        // Concurrent acquisition: a new job bound to A after
+        // review makes the reviewed plan stale.
+        let late = store
+            .submit(
+                &make_intention(backend_a.clone(), "key-a-late", "revision-sai217-v2"),
+                &grant,
+                "2026-12-23",
+            )
+            .unwrap();
+        let late_job = late.view.job_id.clone();
+        let err = apply_managed_remove(&remove_request, &remove_plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_PLAN_STALE, "{err}");
+        assert!(managed_version_dir(&fx.cache, &a_digest).exists());
+        // Cancelling the late job releases the lease and the
+        // reviewed digest is exactly the current one again.
+        store
+            .cancel(&late_job, &grant, "2026-12-23", "superseded")
+            .unwrap();
+        let replanned = plan_managed_remove(&remove_request).unwrap();
+        assert_eq!(replanned.plan_digest, remove_plan.plan_digest);
+        assert_eq!(replanned.counters.leases_found, 0);
+
+        // Apply: only A removed, actual bytes = expected.
+        let report = apply_managed_remove(&remove_request, &remove_plan.plan_digest).unwrap();
+        assert_eq!(report.schema, MANAGED_REMOVE_SCHEMA);
+        assert_eq!(report.removed.len(), 1);
+        assert_eq!(report.removed[0].bundle_digest, a_digest);
+        assert_eq!(report.removed[0].version.as_deref(), Some("9.0.2"));
+        assert_eq!(
+            report.removed[0].size_bytes,
+            gc_plan.expected_recoverable_bytes
+        );
+        assert_eq!(report.bytes_reclaimed, gc_plan.expected_recoverable_bytes);
+        assert_eq!(
+            report.expected_recoverable_bytes,
+            gc_plan.expected_recoverable_bytes
+        );
+        assert!(report.already_removed.is_empty());
+        assert!(report.active_preserved);
+        assert_eq!(
+            report.active_bundle_digest.as_deref(),
+            Some(c_digest.as_str())
+        );
+        assert!(!managed_version_dir(&fx.cache, &a_digest).exists());
+        assert!(managed_version_dir(&fx.cache, &b_digest).exists());
+        assert!(managed_version_dir(&fx.cache, &c_digest).exists());
+        let receipts = managed_load_history(&fx.cache).unwrap();
+        assert_eq!(receipts.last().unwrap().kind, "remove");
+        assert_eq!(receipts.last().unwrap().bundle_digest, a_digest);
+
+        // Safe repeat: already_removed, zero bytes, no error.
+        let repeated = apply_managed_remove(&remove_request, &remove_plan.plan_digest).unwrap();
+        assert_eq!(repeated.already_removed, vec![a_digest.clone()]);
+        assert!(repeated.removed.is_empty());
+        assert_eq!(repeated.bytes_reclaimed, 0);
+        assert!(repeated.active_preserved);
+        // A fresh gc dry-run now has nothing removable.
+        let after_gc = plan_managed_gc(&gc_request).unwrap();
+        assert_eq!(after_gc.removable_count, 0);
+        assert_eq!(after_gc.expected_recoverable_bytes, 0);
+
+        // Surviving guide on the current (C) provider.
+        let sync = sync_managed_locked(&fx.project, "guide.mp4", Some(&fx.cache)).unwrap();
+        assert_eq!(sync.status, "locked_ok");
+        let c_dir = managed_version_dir(&fx.cache, &c_digest);
+        let dest = fx.project.join("guide.mp4");
+        let guide_report = run_with_program_ctx(
+            fx.project.join("scene.json").to_str().unwrap(),
+            dest.to_str().unwrap(),
+            None,
+            &c_dir.join("ffmpeg"),
+            &OperationContext::unlimited(),
+        )
+        .unwrap();
+        assert_eq!(guide_report.provider_resolution.origin, "managed");
+        let probe = Command::new(c_dir.join("ffprobe"))
+            .args([
+                "-v",
+                "error",
+                "-count_frames",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=nb_read_frames",
+                "-of",
+                "json",
+            ])
+            .arg(&dest)
+            .output()
+            .unwrap();
+        assert!(probe.status.success());
+        let doc: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+        assert_eq!(doc["streams"][0]["nb_read_frames"], "120");
+
+        // The previously pinned project restores the removed
+        // version from its approved bundle.
+        sai217_install_for(&fx, &project2, &fx.catalog, &fx.origin);
+        assert_eq!(
+            sai216_lock_bundle_digest(&project2).as_deref(),
+            Some(a_digest.as_str())
+        );
+        assert!(
+            managed_version_dir(&fx.cache, &a_digest)
+                .join("ffmpeg")
+                .exists()
+        );
+        let sync2 = sync_managed_locked(&project2, "guide.mp4", Some(&fx.cache)).unwrap();
+        assert_eq!(sync2.status, "locked_ok");
+        let resolved = resolve_managed_cache(&project2, "guide.mp4", Some(&fx.cache))
+            .unwrap()
+            .expect("restored version resolves");
+        assert_eq!(
+            resolved.provider.path(),
+            managed_version_dir(&fx.cache, &a_digest)
+                .join("ffmpeg")
+                .as_path()
+        );
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-217 AC2 negative controls: removing the active
+    /// version, a read-only grant and a wrong plan digest
+    /// are refused; unknown, substituted and symlinked
+    /// cache entries are retained and never deleted (the
+    /// symlink target outside the root is untouched); a
+    /// concurrent cache-lock holder refuses gc apply; and
+    /// gc then removes only the one unused version.
+    #[cfg(unix)]
+    #[test]
+    fn sai217_refusals_unknown_substituted_and_concurrent_gc() {
+        let Some(fx) = sai215_fixture("sai217-refuse", None) else {
+            eprintln!("NOT_RUN sai217_refuse: no real ffmpeg/ffprobe on PATH");
+            return;
+        };
+        let a_digest = fx.bundle_digest.clone();
+        install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let only_a = sai217_request(
+            vec![fx.project.clone()],
+            Vec::new(),
+            &fx.cache,
+            Some(a_digest.clone()),
+        );
+        let active_plan = plan_managed_remove(&only_a).unwrap();
+        assert_eq!(active_plan.schema, MANAGED_REMOVE_PLAN_SCHEMA);
+        let entry_a = sai217_entry(&active_plan, &a_digest);
+        assert_eq!(entry_a.status, "retained");
+        assert!(entry_a.reasons.contains(&"active_selection".to_string()));
+
+        let err = apply_managed_remove(&only_a, &active_plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_VERSION_RETAINED, "{err}");
+        let mut no_grant = only_a.clone();
+        no_grant.grant = crate::jobs::MaintenanceGrant::read_only("guest");
+        let err = apply_managed_remove(&no_grant, &active_plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, crate::jobs::PERMISSION_DENIED, "{err}");
+        let err = apply_managed_remove(&only_a, &"0".repeat(64)).unwrap_err();
+        assert_eq!(err.code, MANAGED_PLAN_STALE, "{err}");
+        assert!(managed_version_dir(&fx.cache, &a_digest).exists());
+
+        // Unknown, substituted and escaping cache entries.
+        let versions = fx.cache.join("versions");
+        let unknown_dir = versions.join("not-a-bundle");
+        fs::create_dir_all(&unknown_dir).unwrap();
+        fs::write(unknown_dir.join("keep.txt"), b"keep").unwrap();
+        let fake_digest = "d".repeat(64);
+        let fake_dir = managed_version_dir(&fx.cache, &fake_digest);
+        fs::create_dir_all(&fake_dir).unwrap();
+        for name in ["ffmpeg", "ffprobe", "metadata.json"] {
+            fs::copy(
+                managed_version_dir(&fx.cache, &a_digest).join(name),
+                fake_dir.join(name),
+            )
+            .unwrap();
+        }
+        let mut tampered = fs::read(fake_dir.join("ffmpeg")).unwrap();
+        tampered.push(0xFF);
+        fs::write(fake_dir.join("ffmpeg"), tampered).unwrap();
+        let outside = fx.root.join("outside.txt");
+        fs::write(&outside, b"outside").unwrap();
+        let link_digest = "e".repeat(64);
+        std::os::unix::fs::symlink(&outside, managed_version_dir(&fx.cache, &link_digest)).unwrap();
+
+        let gc_request = sai217_request(vec![fx.project.clone()], Vec::new(), &fx.cache, None);
+        let dirty_plan = plan_managed_gc(&gc_request).unwrap();
+        assert_eq!(dirty_plan.expected_recoverable_bytes, 0);
+        let unknown = sai217_entry(&dirty_plan, "not-a-bundle");
+        assert_eq!(unknown.status, "retained");
+        assert!(unknown.reasons.contains(&"unknown_ownership".to_string()));
+        let fake = sai217_entry(&dirty_plan, &fake_digest);
+        assert_eq!(fake.status, "retained");
+        assert!(fake.reasons.contains(&"unverified_contents".to_string()));
+        let link = sai217_entry(&dirty_plan, &link_digest);
+        assert_eq!(link.status, "retained");
+        assert!(link.reasons.contains(&"path_outside_root".to_string()));
+
+        // Move the active to C (via B) so A becomes unused;
+        // the dirty entries stay retained throughout.
+        for (name, version) in [("cand-b", "9.0.3"), ("cand-c", "9.0.4")] {
+            let Some((_b, catalog, origin, _d)) =
+                sai216_bundle(&fx.root, name, version, Some(Sai216Stub::Delegate), false)
+            else {
+                eprintln!("NOT_RUN sai217_refuse: no real pair");
+                return;
+            };
+            let update = sai216_request(vec![fx.project.clone()], &catalog, &origin, &fx.cache);
+            let update_plan = plan_managed_update(&update).unwrap();
+            apply_managed_update(&update, &update_plan.plan_digest).unwrap();
+        }
+        let gc_plan = plan_managed_gc(&gc_request).unwrap();
+        let removable_a = sai217_entry(&gc_plan, &a_digest);
+        assert_eq!(removable_a.status, "removable", "{:?}", removable_a.reasons);
+        assert_eq!(gc_plan.removable_count, 1);
+        assert_eq!(gc_plan.expected_recoverable_bytes, removable_a.size_bytes);
+
+        // Concurrent maintenance holder refuses the apply.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(fx.cache.join("install.lock"))
+            .unwrap();
+        held.try_lock().unwrap();
+        let err = apply_managed_gc(&gc_request, &gc_plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_INSTALL_IN_PROGRESS, "{err}");
+        drop(held);
+        assert!(managed_version_dir(&fx.cache, &a_digest).exists());
+
+        // Gc removes only A; everything else survives intact.
+        let report = apply_managed_gc(&gc_request, &gc_plan.plan_digest).unwrap();
+        assert_eq!(report.schema, MANAGED_GC_SCHEMA);
+        assert_eq!(report.removed.len(), 1);
+        assert_eq!(report.removed[0].bundle_digest, a_digest);
+        assert_eq!(report.bytes_reclaimed, gc_plan.expected_recoverable_bytes);
+        assert!(report.active_preserved);
+        assert!(!managed_version_dir(&fx.cache, &a_digest).exists());
+        assert!(unknown_dir.join("keep.txt").exists());
+        assert!(fake_dir.join("ffmpeg").exists());
+        assert!(managed_version_dir(&fx.cache, &link_digest).is_symlink());
+        assert_eq!(fs::read(&outside).unwrap(), b"outside");
         let _ = fs::remove_dir_all(&fx.root);
     }
 }

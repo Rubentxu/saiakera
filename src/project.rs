@@ -1211,6 +1211,98 @@ pub fn locked_target_digest(target: &LockedTarget) -> String {
     blake3::hash(canonical.as_bytes()).to_hex().to_string()
 }
 
+/// One project's provider pin as a retirement scan sees it
+/// (SAI-217): whether the project was reachable at all, and
+/// when it locks `target` as `managed`, the cached bundle
+/// digest that pin names plus the lock's pair digest and
+/// fingerprint. An unreachable project (missing directory or
+/// an invalid lock) is reported, never guessed: its pins are
+/// unknown, so anything it might name stays protected until
+/// the project is reachable again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderPinScan {
+    /// Whether the project directory and its lock were read.
+    pub reachable: bool,
+    /// Why not, when unreachable (stable code plus detail).
+    pub unreachable_reason: Option<String>,
+    /// Lock provenance origin for `target`, when locked.
+    pub origin: Option<String>,
+    /// Managed bundle digest the pin names, when `managed`.
+    pub bundle_digest: Option<String>,
+    /// Pair digest of the locked target, when locked.
+    pub pair_digest: Option<String>,
+    /// Lock fingerprint of the locked target, when locked.
+    pub lock_digest: Option<String>,
+}
+
+/// Scans one project's lock for `target` without writing
+/// anything (SAI-217): a missing directory or an invalid
+/// lock yields `reachable: false` instead of an error, so
+/// retirement planning can list the project as an
+/// unreachable reference and protect every version until it
+/// is reconciled — the lock itself is never modified here.
+pub fn scan_provider_pin(project_dir: &Path, target: &str) -> ProviderPinScan {
+    let unreachable = |reason: String| ProviderPinScan {
+        reachable: false,
+        unreachable_reason: Some(reason),
+        origin: None,
+        bundle_digest: None,
+        pair_digest: None,
+        lock_digest: None,
+    };
+    match std::fs::canonicalize(project_dir) {
+        Ok(canonical) if canonical.is_dir() => {}
+        Ok(_) => {
+            return unreachable(format!(
+                "project directory {} is not a directory",
+                project_dir.display()
+            ));
+        }
+        Err(e) => {
+            return unreachable(format!(
+                "project directory {} is not reachable: {e}",
+                project_dir.display()
+            ));
+        }
+    }
+    let lock = match load_provider_lock(project_dir) {
+        Ok(lock) => lock,
+        Err(e) => return unreachable(format!("{}: {}", e.code, e.message)),
+    };
+    let Some(lock) = lock else {
+        return ProviderPinScan {
+            reachable: true,
+            unreachable_reason: None,
+            origin: None,
+            bundle_digest: None,
+            pair_digest: None,
+            lock_digest: None,
+        };
+    };
+    match locked_target(&lock, target) {
+        None => ProviderPinScan {
+            reachable: true,
+            unreachable_reason: None,
+            origin: None,
+            bundle_digest: None,
+            pair_digest: None,
+            lock_digest: None,
+        },
+        Some(locked) => ProviderPinScan {
+            reachable: true,
+            unreachable_reason: None,
+            origin: Some(locked.provenance.origin.clone()),
+            bundle_digest: if locked.provenance.origin == "managed" {
+                locked.provenance.trusted_artifact_digest.clone()
+            } else {
+                None
+            },
+            pair_digest: Some(locked.pair_digest.clone()),
+            lock_digest: Some(locked_target_digest(locked)),
+        },
+    }
+}
+
 /// The `ffmpeg` component of a locked target.
 pub fn locked_ffmpeg_component(target: &LockedTarget) -> Option<&LockedComponent> {
     target
@@ -3236,6 +3328,64 @@ mod tests {
         let plan = plan_tools_on(&project, GUIDE_TARGET, &path_var(&[&bin_a])).unwrap();
         assert_eq!(plan.status, "lock_invalid");
         assert_eq!(plan.selected_candidate_index, None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// SAI-217: a retirement pin scan reports a managed
+    /// project's bundle/pair/lock fingerprint, an empty
+    /// project as reachable with no pin, and a missing
+    /// project or invalid lock as unreachable (never a
+    /// guessed pin), writing nothing.
+    #[cfg(unix)]
+    #[test]
+    fn sai217_scan_provider_pin_managed_empty_missing_and_invalid() {
+        let root = tmpdir("sai217-pin-scan");
+        let dir_a = root.join("a");
+        fs::create_dir_all(&dir_a).unwrap();
+        let bin_a = write_stub_pair(&dir_a, "9.9.9-a", "pair a");
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+
+        // No lock yet: reachable, no pin.
+        let empty = scan_provider_pin(&project, GUIDE_TARGET);
+        assert!(empty.reachable && empty.origin.is_none() && empty.bundle_digest.is_none());
+
+        // Missing project: unreachable with a reason.
+        let missing = scan_provider_pin(&root.join("nowhere"), GUIDE_TARGET);
+        assert!(!missing.reachable && missing.unreachable_reason.is_some());
+
+        // Managed adoption: the scan names bundle, pair, lock.
+        let artifact = "e".repeat(64);
+        let report = adopt_provider(&AdoptRequest {
+            project_dir: project.clone(),
+            target: GUIDE_TARGET.to_string(),
+            ffmpeg: bin_a.join("ffmpeg"),
+            ffprobe: None,
+            origin: Some("managed".to_string()),
+            artifact_digest: Some(artifact.clone()),
+        })
+        .unwrap();
+        let before = fs::read(project.join(TOOLS_LOCK_FILE)).unwrap();
+        let scan = scan_provider_pin(&project, GUIDE_TARGET);
+        assert!(scan.reachable && scan.unreachable_reason.is_none());
+        assert_eq!(scan.origin.as_deref(), Some("managed"));
+        assert_eq!(scan.bundle_digest.as_deref(), Some(artifact.as_str()));
+        assert_eq!(
+            scan.pair_digest.as_deref(),
+            Some(report.pair_digest.as_str())
+        );
+        assert_eq!(
+            scan.lock_digest.as_deref(),
+            Some(report.lock_digest.as_str())
+        );
+        assert_eq!(fs::read(project.join(TOOLS_LOCK_FILE)).unwrap(), before);
+
+        // Corrupt lock: unreachable, file untouched.
+        fs::write(project.join(TOOLS_LOCK_FILE), "{corrupt").unwrap();
+        let corrupt = fs::read(project.join(TOOLS_LOCK_FILE)).unwrap();
+        let scan = scan_provider_pin(&project, GUIDE_TARGET);
+        assert!(!scan.reachable && scan.unreachable_reason.is_some());
+        assert_eq!(fs::read(project.join(TOOLS_LOCK_FILE)).unwrap(), corrupt);
         let _ = fs::remove_dir_all(&root);
     }
 }

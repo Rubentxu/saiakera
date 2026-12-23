@@ -1084,6 +1084,130 @@ pub fn backend_by_name(name: &str) -> Result<Box<dyn RenderBackend + Send>, JobE
     }
 }
 
+/// One live provider lease found in a jobs ledger (SAI-217):
+/// a non-terminal job whose provider-bound backend names one
+/// of the scanned pair digests. Terminal jobs (`complete`,
+/// `cancelled`, `failed`) hold no lease: their artifact bytes
+/// and receipts remain valid without the cached pair, so they
+/// never block retiring a managed version. A lease is `stale`
+/// when the job is `unknown` (interrupted with uncertain
+/// outcome) or its declared expiry has passed; stale leases
+/// are protected exactly like active ones until reconciled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderLeaseRef {
+    /// Record id of the leased job.
+    pub job_id: String,
+    /// Declared state of the job (`accepted`, `running` or
+    /// `unknown`).
+    pub state: &'static str,
+    /// Whether the lease is stale (`unknown` or expired).
+    pub stale: bool,
+    /// Principal holding the live claim, if `running`.
+    pub worker: Option<String>,
+    /// Fencing generation of the leased record.
+    pub generation: u64,
+    /// First 16 hex of the pair digest the job binds.
+    pub pair_prefix: String,
+}
+
+/// Lists the live provider leases in `ledger` for any of
+/// `pair_prefixes` (16-hex pair prefixes, as minted by
+/// [`provider_bound_backend_name`]) (SAI-217). Pure scan over
+/// the already-loaded ledger: no store is opened, locked or
+/// written, so a read-only retirement plan can use it.
+pub fn provider_leases(
+    ledger: &JobsLedger,
+    pair_prefixes: &[String],
+    today: &str,
+) -> Vec<ProviderLeaseRef> {
+    let mut leases = Vec::new();
+    for record in &ledger.records {
+        if record.state.is_terminal() {
+            continue;
+        }
+        let Some(binding) = provider_binding_of_backend(&record.intention.backend) else {
+            continue;
+        };
+        if !pair_prefixes.contains(&binding.pair_prefix) {
+            continue;
+        }
+        let stale = record.state == JobState::Unknown
+            || !is_valid_date(&record.intention.expires_on)
+            || record.intention.expires_on.as_str() < today;
+        leases.push(ProviderLeaseRef {
+            job_id: record.job_id.clone(),
+            state: record.state.name(),
+            stale,
+            worker: record.worker.clone(),
+            generation: record.generation,
+            pair_prefix: binding.pair_prefix.clone(),
+        });
+    }
+    leases
+}
+
+/// Byte cap of a ledger read by [`load_ledger_readonly`].
+const LEDGER_READONLY_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Reads a job store ledger without opening the store
+/// (SAI-217): creates nothing, takes no lock and writes
+/// nothing. `Ok(None)` when the store directory holds no
+/// ledger yet (never opened, so it cannot hold a job);
+/// `Err` ([`INVALID_STORE`]) when the ledger is unreadable,
+/// oversized or off-schema, so callers fail closed instead
+/// of guessing that no lease exists. Ledger writes are
+/// atomic renames, so this snapshot is always whole.
+pub fn load_ledger_readonly(directory: &Path) -> Result<Option<JobsLedger>, JobError> {
+    let path = directory.join(STATE_FILE);
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(JobError::with_path(
+                INVALID_STORE,
+                format!("Could not stat the local store \"{}\": {e}", path.display()),
+                path.display().to_string(),
+            ));
+        }
+    };
+    if metadata.len() > LEDGER_READONLY_MAX_BYTES {
+        return Err(JobError::with_path(
+            INVALID_STORE,
+            format!(
+                "The local store \"{}\" exceeds the {} byte read bound; refusing to guess at its leases",
+                path.display(),
+                LEDGER_READONLY_MAX_BYTES
+            ),
+            path.display().to_string(),
+        ));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        JobError::with_path(
+            INVALID_STORE,
+            format!("Could not read the local store \"{}\": {e}", path.display()),
+            path.display().to_string(),
+        )
+    })?;
+    let ledger: JobsLedger = serde_json::from_str(&text).map_err(|e| {
+        JobError::with_path(
+            INVALID_STORE,
+            format!("The local store does not match the contract: {e}"),
+            path.display().to_string(),
+        )
+    })?;
+    if ledger.schema != LEDGER_SCHEMA {
+        return Err(JobError::with_path(
+            INVALID_STORE,
+            format!(
+                "The store schema is \"{}\", not \"{LEDGER_SCHEMA}\"",
+                ledger.schema
+            ),
+            path.display().to_string(),
+        ));
+    }
+    Ok(Some(ledger))
+}
+
 /// Interruption points of an execution, in order. The hook is
 /// the crash seam for tests and embedders: returning an error
 /// abandons the attempt exactly where a killed client would
@@ -2405,6 +2529,129 @@ mod tests {
         assert!(provider_bound_backend_name(FAKE_BACKEND, "not-hex", PROFILE).is_err());
         assert!(provider_bound_backend_name("other-backend", PAIR_A, PROFILE).is_err());
         assert!(backend_by_name("other-backend").is_err());
+    }
+
+    /// SAI-217: live leases are exactly the non-terminal
+    /// provider-bound jobs for the scanned pair; `unknown`
+    /// and expired intentions are stale (still protected),
+    /// terminal and other-pair/unbound jobs hold no lease.
+    /// The read-only ledger load creates nothing, returns
+    /// `None` for a never-opened store and fails closed on
+    /// a corrupt ledger.
+    #[test]
+    fn sai217_provider_leases_classify_live_stale_and_terminal() {
+        let bound_a = provider_bound_backend_name(FAKE_BACKEND, PAIR_A, PROFILE).unwrap();
+        let bound_b = provider_bound_backend_name(FAKE_BACKEND, PAIR_B, PROFILE).unwrap();
+        let record =
+            |job_id: &str, backend: String, state: JobState, expires_on: &str| -> JobRecord {
+                let mut bound_intention = intention(backend);
+                bound_intention.expires_on = expires_on.to_string();
+                JobRecord {
+                    job_id: job_id.to_string(),
+                    base_id: job_id.to_string(),
+                    intention: bound_intention,
+                    idempotency_keys: vec![format!("key-{job_id}")],
+                    state,
+                    generation: 3,
+                    worker: if state == JobState::Running {
+                        Some("alice".to_string())
+                    } else {
+                        None
+                    },
+                    draft: None,
+                    artifact: None,
+                    failure: None,
+                    history: Vec::new(),
+                }
+            };
+        let ledger = JobsLedger {
+            schema: LEDGER_SCHEMA.to_string(),
+            project_id: "project-puerto".to_string(),
+            cap: Amount {
+                amount_value: 100_000,
+                unit: "frames".to_string(),
+            },
+            records: vec![
+                record(
+                    "job-accepted",
+                    bound_a.clone(),
+                    JobState::Accepted,
+                    "2026-12-31",
+                ),
+                record(
+                    "job-running",
+                    bound_a.clone(),
+                    JobState::Running,
+                    "2026-12-31",
+                ),
+                record(
+                    "job-unknown",
+                    bound_a.clone(),
+                    JobState::Unknown,
+                    "2026-12-31",
+                ),
+                record(
+                    "job-expired",
+                    bound_a.clone(),
+                    JobState::Accepted,
+                    "2020-01-01",
+                ),
+                record(
+                    "job-complete",
+                    bound_a.clone(),
+                    JobState::Complete,
+                    "2026-12-31",
+                ),
+                record(
+                    "job-cancelled",
+                    bound_a.clone(),
+                    JobState::Cancelled,
+                    "2026-12-31",
+                ),
+                record("job-other-pair", bound_b, JobState::Running, "2026-12-31"),
+                record(
+                    "job-unbound",
+                    FAKE_BACKEND.to_string(),
+                    JobState::Running,
+                    "2026-12-31",
+                ),
+            ],
+        };
+        let leases = provider_leases(&ledger, &["a".repeat(16)], "2026-12-23");
+        let ids: Vec<&str> = leases.iter().map(|lease| lease.job_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["job-accepted", "job-running", "job-unknown", "job-expired"]
+        );
+        let stale: Vec<bool> = leases.iter().map(|lease| lease.stale).collect();
+        assert_eq!(stale, vec![false, false, true, true]);
+        assert_eq!(leases[1].worker.as_deref(), Some("alice"));
+        assert_eq!(leases[1].state, "running");
+        assert_eq!(leases[0].pair_prefix, "a".repeat(16));
+
+        // Read-only load: absent ledger is `None`, a written
+        // ledger round-trips, and corruption fails closed.
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("sai217-jobs-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load_ledger_readonly(&dir).unwrap().is_none());
+        let text = serde_json::to_string_pretty(&ledger).unwrap();
+        std::fs::write(dir.join(STATE_FILE), &text).unwrap();
+        let loaded = load_ledger_readonly(&dir).unwrap().expect("ledger loads");
+        assert_eq!(loaded.records.len(), 8);
+        // The read created nothing beside the ledger itself.
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![STATE_FILE.to_string()]);
+        std::fs::write(dir.join(STATE_FILE), "{corrupt").unwrap();
+        let err = load_ledger_readonly(&dir).unwrap_err();
+        assert_eq!(err.code, INVALID_STORE, "{err:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// SAI-214: changing the selected pair changes the job
