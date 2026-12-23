@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118; one executed plan and fast gate regressions in SAI-141; SDK/native-schema/recipe routing in SAI-175; feature-bound inventory routing in SAI-204)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118; one executed plan and fast gate regressions in SAI-141; SDK/native-schema/recipe routing in SAI-175; feature-bound inventory routing in SAI-204; grouped lane-mcp invocations measured in SAI-222)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -1347,3 +1347,157 @@ default builds, not by the routed rapier step. No time-based
 shortcut was added: narrow plans select fewer guarantees, never
 shorter timeouts, and the grouped stdio run removes three
 redundant cargo invocations without dropping any named case.
+
+### Grouped lane-mcp invocations (SAI-222, 2026-12-23)
+
+SAI-222 compared the current selector with the SAI-204 evidence
+above and removed the one remaining class of redundant cargo
+invocations with identical inventories: `lane mcp` ran eleven
+`--list` + test pairs. It now runs three grouped invocations
+(names and per-target minimums unchanged, `assert_targets_executed`
+still validates every target at the end):
+
+- Group A (`mcp`, debug): `mcp::` lib tests + `tests/mcp_stdio.rs`
+  + the `mcp` cases in `tests/sai064_surfaces.rs` /
+  `tests/sai144_discovery.rs`, one invocation (libtest ORs the
+  filters per binary, so each binary runs only its own cases).
+- `sai174_oracle` stays separate: release profile (its AC6 bake
+  parity exceeds its 600 s allowance in debug, SAI-204).
+- Group B (`mcp,opensandbox`, debug): `sai180_overlay_journey` +
+  `sai157_opensandbox` + `sai158_offline` + `sai158_codemode`,
+  offline and live-labelled inventories in one invocation under
+  their own `EVIDENCE-KIND` lines (`run_mandatory_group`).
+  `sai157`/`sai158` moved from `opensandbox`-only to
+  `mcp,opensandbox`: `sai158_*` gate on `opensandbox` alone and
+  `sai157_opensandbox` on no feature, and neither file holds a
+  `cfg(mcp)` case (verified by grep and by identical passed
+  counts below), so their selected inventories are unchanged.
+  The test profile already unifies `opensandbox` through the
+  dev-dependency, so group B reuses the group-A lib instead of
+  paying a third debug lib build.
+
+Method: base `c12b644`; before = unmodified selector, after =
+this change on `c12b644`. Same host throughout (Linux x86_64,
+64 cores, `rustc 1.99.0 (b940084d7)`, `cargo 1.99.0`), shared
+with a parallel worker: 1-minute `loadavg` ranged ~3 to ~27
+across the session, so cold compile walls are load-dominated
+(SAI-050 already warned ±40%; same-code cold list compiles
+below varied 79.18–156.83 s run to run). `scripts/gates.sh`
+forces `CARGO_TARGET_DIR=$PWD/target` (worktree-local; verified
+unset in the environment), so cold = `rm -rf target` in this
+worktree (`GATE-RESULT cold=true`); shared across worktrees are
+only the `~/.cargo` registry sources and the page cache, not
+compiled artifacts — cold means a fresh target on a warm
+machine. Warm = immediate rerun in the same target, with no
+tree touches between the after cold/warm pair. Build vs
+execution split: a step's compile part is its `duration_s`
+minus its `TEST-RESULT exec_s` values (they print after each
+`STEP-RESULT`); cold compiles land mostly in the preceding
+`SELECTED-RESULT` lists because `assert_selected` builds first
+(cargo's compile output for lists is captured, not shown).
+First failure: none on PASS runs; the negative control below
+gives the failing figure.
+
+| Run | Gate | Lists | Steps (exec Σ / overhead Σ) | Passed |
+|---|---|---|---|---|
+| before cold | 1112.75 s PASS | 11, Σ385.64 s | 11, 724.02 / 1.59 s | 67/0 |
+| before warm | 816.43 s PASS | 11, Σ104.26 s* | 11, 709.81 / 1.50 s | 67/0 |
+| after cold | 836.67 s PASS | 3, Σ129.31 s | 3, 706.41 / 0.43 s | 67/0 |
+| after warm | 710.26 s PASS | 3, Σ0.43 s | 3, 709.09 / 0.43 s | 67/0 |
+
+\* Before-warm lists include first-touch rebuilds (lib list
+66.16 s, sai174 list 35.39 s; the other nine lists sum 2.71 s)
+triggered by a `pipelinek validate` run during the before-cold
+run (the documented build.rs rerun-after-touch effect); the
+after pair had no intervening touch and shows none. Cold gate
+delta observed: −276.08 s; warm gate delta observed: −106.17 s.
+Neither total delta is claimed as the saving: cold walls are
+load variance (see the list-compile range above), and the warm
+delta is mostly those before-warm first-touch rebuilds.
+Executed time is unchanged within noise (warm exec Σ
+709.81 → 709.09 s; per-target PASS counts identical in all
+four runs: lib 27, mcp_stdio 4, sai174 4, sai180 7, sai157 6,
+sai158_offline 10, sai158_codemode 7, sai064 1, sai144 1).
+
+Attributable savings (load-independent):
+
+- Cargo invocations in `lane mcp`: 22 (11 lists + 11 runs) →
+  6 (3 + 3). Sixteen invocations eliminated, zero tests
+  removed: every named filter array and every per-target
+  minimum in `lane_mcp` is byte-identical before/after; only
+  the call grouping changed. Selected-vs-full inventory from
+  the runs' `SELECTED … count=` / `<total>` lines: group A
+  lists 914 tests (lib 902 incl. `mcp::` 27, mcp_stdio 6,
+  sai064 3, sai144 3), sai174 lists 5, group B lists 35;
+  selected counts per filter are 1 (27 for `mcp::`) before
+  and after.
+- Debug lib feature-variants compiled cold in this lane:
+  2 → 1. Before, the first `opensandbox`-only invocation
+  (sai157 offline list) paid the second variant's lib compile
+  (71.93 s list vs ≤11.68 s for every other non-first list;
+  that list also includes the sai157 harness, so the lib
+  portion is bounded above by 71.93 s, not split further).
+  After, no `opensandbox`-only invocation exists and the
+  group-B cold list is 1.61 s (lib hit). The exact rescued
+  seconds are load-dependent; the eliminated compile is
+  structural.
+- Warm steady-state invocation overhead (lists excluding
+  first-touch rebuilds + step overheads): 4.21 s → 0.86 s,
+  ≈3.35 s per warm lane run (≈0.5 % of the warm gate).
+
+Negative control (throwaway edit, reverted before commit): a
+`panic!` inserted as the first line of
+`sai064_surfaces::mcp_cinematic_tools_agree_with_cli_and_mutate_nothing`
+made group A fail exactly as required — `STEP-RESULT …
+result=FAIL` (133.05 s), target line `passed=0 failed=1`,
+cumulative first failure ≈207.85 s (74.80 s rebuild-paying
+list + 133.05 s step), gate `FAIL` rc=1 at 814.19 s, with the
+remaining groups still executed and reported. Cargo's
+fail-fast within one invocation meant `sai144_discovery`
+(later binary, same invocation) did not execute and is named
+`evidence=absent result=FAIL` — conservative, never a masked
+PASS; on PASS runs every binary executes (four runs above).
+`scripts/gates.sh regressions` PASS on the final code
+(15.76 s), including routing scenarios 1.8 (passing lib cannot
+mask ignored mcp_stdio), 1.9 (absent evidence), 1.10d (failing
+grouped stdio, rc=101) and 1.10f (partial execution) against
+the grouped mocks. Unknown-path probe: an untracked
+`sai222-probe-unknown.txt` classified `unknown` with
+`reason=unclassified-paths:…`, plan executed all 11 lanes,
+collapsed none (full set incl. `g2`); probe removed. Missing
+evidence remains fail-closed (`assert_targets_executed`
+unchanged) and both PipelineK pipelines are untouched
+(`pipelinek validate`: VALIDATION SUCCESSFUL ×2), so release
+certification is intact.
+
+Examined and rejected, with measurements: cross-profile
+duplicates (g0 debug pure subset ∩ g2 release; sai157/sai158/
+sai179 debug lanes ∩ their release executions inside g2 via
+the dev-dependency features) are profile coverage by design —
+SAI-141 never collapses different profiles, and dropping
+either side would reduce required coverage. The g2
+`cargo build --release` step after `cargo test` produces the
+release binary the Puerto regression runs (test-build
+fingerprint differs through `test-support`, SAI-044/050);
+required. The g0 cold clippy `--all-targets` duplication is
+kept from SAI-050 (dropping `--all-targets` weakens lint
+coverage; warm clippy is 0.20–0.24 s). Capability `cargo tree`
+probes measured 0.08 s warm each (incl. lane vector's double
+probe of `vello_cpu`): even summed across a routed full set
+they stay sub-second, so probe memoization was not worth the
+complexity — declared residual. Per-stage `plan-has`
+recomputation in PipelineK is git-only and sub-second class;
+caching a plan across stages risks stale-selection bugs —
+declared residual, unmeasured. The academy ∩ g2 overlap in
+the certification pipeline belongs to
+`verify-cinematic-academy.sh` (SAI-066 bundle guarantees),
+outside this change's scope; the pipelines are unchanged.
+
+Honest limits: if a future `cfg(mcp)` case lands in
+`sai157_opensandbox.rs`/`sai158_*.rs`, group B will execute it
+too (counts grow, never shrink; minimums are `≥`). Within a
+grouped invocation, cargo fail-fast truncates later binaries
+on failure (named `evidence=absent`, gate FAIL) — evidence is
+less complete on the failure path only. Cold wall deltas are
+reported as observed with load context; only the structural
+counts above are claimed.

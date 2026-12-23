@@ -55,7 +55,9 @@
 #      matrix: lane mcp selects sai174_oracle (mcp,opensandbox),
 #      sai180 offline+live-labelled, sai157/sai158 offline+live and
 #      the sai064/sai144 mcp cases beside ONE grouped mcp_stdio run
-#      (one list, four independently required names, executed>=4);
+#      (one list, four independently required names, executed>=4;
+#      SAI-222 groups all of lane mcp into three list+run pairs with
+#      the same names and minimums, sai174 release-separate);
 #      a missing sai174 name, a partial stdio execution (3 of 4) and
 #      an ignored live case fail closed. lane rapier selects the
 #      sai169 simulated-mode inventory and lane vector the sai179
@@ -136,9 +138,7 @@ run_g1() { # filters... ; uses $MOCK_LIST / $MOCK_RUN files, echoes output
         MOCK_RUN_STDIO="$workdir/target/mock-run-stdio.txt" \
         MOCK_RUN_SAI174="$workdir/target/mock-run-sai174.txt" \
         MOCK_RUN_SAI180="$workdir/target/mock-run-sai180.txt" \
-        MOCK_RUN_SAI180_LIVE="$workdir/target/mock-run-sai180-live.txt" \
         MOCK_RUN_SAI157="$workdir/target/mock-run-sai157.txt" \
-        MOCK_RUN_SAI157_LIVE="$workdir/target/mock-run-sai157-live.txt" \
         MOCK_RUN_SAI158_OFFLINE="$workdir/target/mock-run-sai158-offline.txt" \
         MOCK_RUN_SAI158_CODEMODE="$workdir/target/mock-run-sai158-codemode.txt" \
         MOCK_RUN_SAI064="$workdir/target/mock-run-sai064.txt" \
@@ -153,8 +153,8 @@ cargo() {
         *tree*) printf "%s\n" "serde_json v1" "parry3d v1" "rapier3d v1" "vello_cpu v1" "kurbo v1" "peniko v1" "skrifa v1" ;;
         --version) echo mock-cargo ;;
         *--list*) cat "$MOCK_LIST" ;;
-        *"--test sai180_overlay_journey -- sai180_ac2_live"*) cat "$MOCK_RUN_SAI180_LIVE" ;;
-        *"--test sai157_opensandbox -- sai157_real_pinned"*) cat "$MOCK_RUN_SAI157_LIVE" ;;
+        *"--lib --test mcp_stdio"*) cat "$MOCK_RUN"; cat "$MOCK_RUN_STDIO"; cat "$MOCK_RUN_SAI064"; cat "$MOCK_RUN_SAI144"; return "$MOCK_STDIO_RC" ;;
+        *"--test sai180_overlay_journey --test sai157_opensandbox"*) cat "$MOCK_RUN_SAI180"; cat "$MOCK_RUN_SAI157"; cat "$MOCK_RUN_SAI158_OFFLINE"; cat "$MOCK_RUN_SAI158_CODEMODE" ;;
         *"--test sai174_oracle"*) cat "$MOCK_RUN_SAI174" ;;
         *"--test sai180_overlay_journey"*) cat "$MOCK_RUN_SAI180" ;;
         *"--test sai157_opensandbox"*) cat "$MOCK_RUN_SAI157" ;;
@@ -245,7 +245,8 @@ expect_contains "1.7 aggregate evidence from lib" "$out" \
 
 # SAI-195 + SAI-204: the mock list must name every case gates.sh
 # lane_mcp selects explicitly — the four real tests in
-# tests/mcp_stdio.rs (one grouped run since SAI-204) plus the
+# tests/mcp_stdio.rs (grouped run since SAI-204, SAI-222 group A with
+# lib/sai064/sai144) plus the
 # sai174/sai180/sai157/sai158/sai064/sai144 inventories. Listing
 # only two stdio clients made assert_selected fail the other two
 # filters, so the passing case (1.10) could never pass and a
@@ -256,10 +257,12 @@ write_mock_run() { # file target passed
 }
 write_green_mcp_runs() {
     write_mock_run "$workdir/target/mock-run-sai174.txt" sai174_oracle 4
-    write_mock_run "$workdir/target/mock-run-sai180.txt" sai180_overlay_journey 6
-    write_mock_run "$workdir/target/mock-run-sai180-live.txt" sai180_overlay_journey 1
-    write_mock_run "$workdir/target/mock-run-sai157.txt" sai157_opensandbox 2
-    write_mock_run "$workdir/target/mock-run-sai157-live.txt" sai157_opensandbox 4
+    # SAI-222: sai180/sai157/sai158 now share ONE grouped invocation
+    # (offline+live filters together), so their mock summaries carry
+    # the grouped totals 7 (6+1) and 6 (2+4); the separate live mock
+    # runs are gone with the split invocations.
+    write_mock_run "$workdir/target/mock-run-sai180.txt" sai180_overlay_journey 7
+    write_mock_run "$workdir/target/mock-run-sai157.txt" sai157_opensandbox 6
     write_mock_run "$workdir/target/mock-run-sai158-offline.txt" sai158_offline 10
     write_mock_run "$workdir/target/mock-run-sai158-codemode.txt" sai158_codemode 7
     write_mock_run "$workdir/target/mock-run-sai064.txt" sai064_surfaces 1

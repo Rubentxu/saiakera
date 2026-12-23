@@ -42,7 +42,20 @@
 #                                      origin; always executes, never reuses —
 #                                      the test targets are not in the reuse
 #                                      key paths; live groups assert the
-#                                      NOT_RUN diagnosis without an endpoint)
+#                                      NOT_RUN diagnosis without an endpoint).
+#                                      SAI-222: the eleven former list+run
+#                                      pairs now execute as three grouped
+#                                      runs (mcp/debug: lib + stdio +
+#                                      sai064 + sai144; mcp,opensandbox/
+#                                      debug: sai180 + sai157 + sai158;
+#                                      sai174 stays release-separate) with
+#                                      identical named inventories and
+#                                      per-target minimums; sai157/sai158
+#                                      moved from opensandbox-only to
+#                                      mcp,opensandbox (their files gate on
+#                                      opensandbox or on no feature and hold
+#                                      no cfg(mcp) case), removing the third
+#                                      debug lib build of this lane
 #   ./scripts/gates.sh lane sdk        TypeScript SDK contracts (SAI-147):
 #                                      generated-types regeneration + contract
 #                                      check, compile fixtures, node:test suite
@@ -2241,9 +2254,58 @@ run_mandatory_target() {
     fi
 }
 
+# run_mandatory_group <gate> <features> <profile> <kind:target...> -- <filter...>
+# SAI-222: ONE selection list and ONE grouped cargo run for several
+# targets sharing gate/features/profile (libtest ORs the filters per
+# binary, so each binary runs only its own named cases). One
+# EVIDENCE-KIND line per kind:target spec prints before the run, so
+# offline and live-labelled cases keep their own evidence labels
+# while sharing the invocation. Guards are the same fail-closed pair
+# as run_mandatory_target (named-filter selection list first; the
+# caller validates per-target executed minimums afterwards).
+run_mandatory_group() {
+    local gate=$1 features=$2 perfil=$3
+    shift 3
+    local -a specs=() test_args=()
+    while [ "$1" != "--" ]; do
+        specs+=("$1")
+        shift
+    done
+    shift
+    local release_flag=""
+    if [ "$perfil" = release ]; then
+        release_flag=" --release"
+    fi
+    local spec kind target has_live=false targets_csv=""
+    for spec in "${specs[@]}"; do
+        kind=${spec%%:*}
+        target=${spec#*:}
+        # One --test per target even when several kinds name it
+        # (offline+live specs for the same target below).
+        case " ${test_args[*]} " in
+            *" --test $target "*) ;;
+            *)
+                test_args+=(--test "$target")
+                if [ -z "$targets_csv" ]; then targets_csv=$target; else targets_csv="$targets_csv,$target"; fi
+                ;;
+        esac
+        echo "EVIDENCE-KIND gate=$gate target=$target kind=$kind features=$features profile=$perfil"
+        if [ "$kind" = live ]; then
+            has_live=true
+        fi
+    done
+    if [ "$has_live" = true ]; then
+        echo "EVIDENCE-NOTE gate=$gate targets=$targets_csv note=live-cases-exercise-the-real-service-only-with-endpoint-env-set; without it they assert the NOT_RUN diagnosis (offline check, not live evidence)"
+    fi
+    if assert_selected "$gate" cargo test --locked$release_flag --features "$features" "${test_args[@]}" -- "$@"; then
+        run_test_step "$gate" "$perfil" cargo test --locked$release_flag --features "$features" "${test_args[@]}" -- "$@" || true
+    fi
+}
+
 # lane mcp (SAI-118; inventories completed in SAI-204): the direct
 # MCP contract — src/mcp.rs unit tests (mcp::), the stdio clients in
-# tests/mcp_stdio.rs (one grouped run, SAI-204), the feature-bound
+# tests/mcp_stdio.rs (one grouped run, SAI-204; grouped further with
+# lib/sai064/sai144 in SAI-222), the feature-bound
 # integration inventories that no lane enabled before (sai174 oracle
 # over mcp+opensandbox, the sai180 overlay journey incl. its MCP
 # stdio case, sai157/sai158 opensandbox offline + endpoint-gated
@@ -2267,19 +2329,37 @@ lane_mcp() {
         gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" NOT_RUN
         return 3
     fi
-    if assert_selected "$gate" cargo test --locked --features mcp --lib -- 'mcp::'; then
-        run_test_step "$gate" debug cargo test --locked --features mcp --lib -- 'mcp::' || true
+    # SAI-222: three grouped runs instead of the former eleven
+    # list+run pairs (measurements and rejected alternatives in
+    # docs/gates.md, SAI-222 section). Group A (mcp, debug): lib
+    # mcp:: + mcp_stdio + sai064 + sai144 in ONE invocation; libtest
+    # ORs the filters per binary, so each binary still runs only its
+    # own named cases and the per-target minimums below are unchanged.
+    # sai174 stays separate: release profile, unlike every other
+    # group here. Group B (mcp,opensandbox, debug): sai180 + sai157 +
+    # sai158_offline + sai158_codemode, offline and live-labelled
+    # inventories sharing one invocation under their own
+    # EVIDENCE-KIND lines. sai157/sai158 moved from opensandbox-only
+    # to mcp,opensandbox: sai158 gates on opensandbox alone and
+    # sai157 on no feature, neither file holds a cfg(mcp) case, so
+    # their selected inventories are unchanged — and the lane no
+    # longer pays a third debug lib build for the opensandbox-only
+    # feature set (the test profile already unifies opensandbox via
+    # the dev-dependency, so group B reuses the group-A lib).
+    echo "EVIDENCE-KIND gate=$gate target=mcp_stdio kind=stdio features=mcp profile=debug"
+    echo "EVIDENCE-KIND gate=$gate target=sai064_surfaces kind=stdio features=mcp profile=debug"
+    echo "EVIDENCE-KIND gate=$gate target=sai144_discovery kind=stdio features=mcp profile=debug"
+    if assert_selected "$gate" cargo test --locked --features mcp --lib --test mcp_stdio --test sai064_surfaces --test sai144_discovery -- 'mcp::' "${MCP_STDIO_FILTERS[@]}" 'mcp_cinematic_tools_agree_with_cli_and_mutate_nothing' 'stdio_topic_describe_signatures_and_revision_rules'; then
+        run_test_step "$gate" debug cargo test --locked --features mcp --lib --test mcp_stdio --test sai064_surfaces --test sai144_discovery -- 'mcp::' "${MCP_STDIO_FILTERS[@]}" 'mcp_cinematic_tools_agree_with_cli_and_mutate_nothing' 'stdio_topic_describe_signatures_and_revision_rules' || true
     fi
-    run_mandatory_target "$gate" mcp mcp_stdio stdio debug "${MCP_STDIO_FILTERS[@]}"
     run_mandatory_target "$gate" mcp,opensandbox sai174_oracle offline release "${SAI174_FILTERS[@]}"
-    run_mandatory_target "$gate" mcp,opensandbox sai180_overlay_journey offline debug "${SAI180_OFFLINE_FILTERS[@]}"
-    run_mandatory_target "$gate" mcp,opensandbox sai180_overlay_journey live debug "${SAI180_LIVE_FILTERS[@]}"
-    run_mandatory_target "$gate" opensandbox sai157_opensandbox offline debug "${SAI157_OFFLINE_FILTERS[@]}"
-    run_mandatory_target "$gate" opensandbox sai157_opensandbox live debug "${SAI157_LIVE_FILTERS[@]}"
-    run_mandatory_target "$gate" opensandbox sai158_offline offline debug "${SAI158_OFFLINE_FILTERS[@]}"
-    run_mandatory_target "$gate" opensandbox sai158_codemode live debug "${SAI158_LIVE_FILTERS[@]}"
-    run_mandatory_target "$gate" mcp sai064_surfaces stdio debug 'mcp_cinematic_tools_agree_with_cli_and_mutate_nothing'
-    run_mandatory_target "$gate" mcp sai144_discovery stdio debug 'stdio_topic_describe_signatures_and_revision_rules'
+    run_mandatory_group "$gate" mcp,opensandbox debug \
+        offline:sai180_overlay_journey live:sai180_overlay_journey \
+        offline:sai157_opensandbox live:sai157_opensandbox \
+        offline:sai158_offline live:sai158_codemode \
+        -- "${SAI180_OFFLINE_FILTERS[@]}" "${SAI180_LIVE_FILTERS[@]}" \
+        "${SAI157_OFFLINE_FILTERS[@]}" "${SAI157_LIVE_FILTERS[@]}" \
+        "${SAI158_OFFLINE_FILTERS[@]}" "${SAI158_LIVE_FILTERS[@]}"
     # SAI-127 + SAI-204: every target is mandatory and checked
     # independently with its required minimum, so passing mcp:: lib
     # tests can no longer mask a zero-execution, absent or partial
