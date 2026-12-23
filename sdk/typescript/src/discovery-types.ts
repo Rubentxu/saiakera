@@ -159,6 +159,14 @@ export interface TopicResult {
   next_actions: string[];
   unavailable_reason?: string;
   missing_capabilities?: string[];
+  /** `"recipe"` when this shortlist entry is a reviewed recipe door. */
+  kind?: string;
+  /** Canonical recipe id this entry names or binds (SAI-202). */
+  recipe_id?: string;
+  /** Operation a recipe entry invokes, when published. */
+  operation?: string;
+  /** Installed descriptor a recipe entry binds to, when published. */
+  descriptor?: string;
 }
 
 /** `capabilities --topic QUERY` (`saiakera.discovery.topic.v1`). */
@@ -238,6 +246,13 @@ export interface LensRouteReport {
   limitation?: string;
   native_route?: string;
   composition_limitation?: string;
+  /**
+   * Reviewed recipe door this brief names (SAI-202): set when the
+   * routed operation binds a recipe, and when the brief names a
+   * deliverable recipe directly (`operation`/`descriptor` then
+   * name the recipe's own operation and installed descriptor).
+   */
+  recipe_id?: string;
 }
 
 /** `version --json` (`saiakera.version.v1`). */

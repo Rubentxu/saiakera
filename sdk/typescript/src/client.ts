@@ -534,6 +534,17 @@ export class SaiakeraClient {
    * unavailable operation is never listed as executable and
    * carries the lens native route instead. The answer stays
    * inside the advertised topic byte budget.
+   *
+   * SAI-202: a brief naming a reviewed deliverable recipe
+   * (its id/alias, or its deliverable-plus-capability words,
+   * in English or Spanish) routes straight to that recipe
+   * door: `recipe_id` names it and `next_action` is its
+   * bounded example (or its describe step when this build
+   * lacks the mcp feature), before any broad lens category.
+   * Legitimate comparison and board requests keep the
+   * operation route. A road brief, with no registered road
+   * recipe, answers with the limitation and bounded choices.
+   * Routing never executes a render, install or host call.
    */
   async route(brief: string, options: CallOptions = {}): Promise<LensRouteReport> {
     const value = await this.#runOk(

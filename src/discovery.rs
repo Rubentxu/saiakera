@@ -2546,6 +2546,11 @@ pub const RECIPES: &[RecipeSpec] = &[
             "orbit",
             "bullet-time",
             "frozen",
+            // SAI-202: Spanish brief forms (accent-folded).
+            "esquiva",
+            "esquivar",
+            "caida",
+            "azotea",
         ],
         operation: "evade-and-fall",
         descriptor: "rooftop",
@@ -2931,6 +2936,10 @@ pub const RECIPES: &[RecipeSpec] = &[
             "ranges",
             "offline",
             "preview",
+            // SAI-202: Spanish brief forms (accent-folded).
+            "animatica",
+            "reproduccion",
+            "paneles",
         ],
         operation: "animatic",
         descriptor: "orrery",
@@ -3024,6 +3033,12 @@ pub const RECIPES: &[RecipeSpec] = &[
             "subject",
             "framing",
             "plate",
+            // SAI-202: Spanish brief forms (accent-folded).
+            "paisaje",
+            "capas",
+            "cielo",
+            "montanas",
+            "vegetacion",
         ],
         operation: "parallax-landscape",
         descriptor: "parallax",
@@ -3333,6 +3348,10 @@ pub const RECIPES: &[RecipeSpec] = &[
             "caption",
             "cue",
             "diagram",
+            // SAI-202: Spanish brief forms (accent-folded).
+            "leccion",
+            "peticion",
+            "narrada",
         ],
         operation: "k8s-service-lesson",
         descriptor: "k8s-service-lesson",
@@ -3552,6 +3571,73 @@ fn recipe_score(recipe: &RecipeSpec, terms: &[String]) -> usize {
     score
 }
 
+/// Whether one brief term names one recipe keyword (SAI-202):
+/// exact, or a prefix either way on a keyword of at least four
+/// chars, so `evades`/`falls`/`órbita` count for `evade`/
+/// `fall`/`orbit` without letting short words match everything.
+fn keyword_hit(keyword: &str, term: &str) -> bool {
+    keyword == term
+        || (keyword.len() >= 4 && term.starts_with(keyword))
+        || (term.len() >= 4 && keyword.starts_with(term))
+}
+
+/// Distinct keywords of one recipe named by the brief terms
+/// (SAI-202): the requested deliverable combined with its
+/// applicable capability is two or more hits (`evade` +
+/// `rooftop`, `kubernetes` + `pod`, `orrery` + `animatic`,
+/// `parallax` + `landscape`); a lone broad word never is.
+fn recipe_hit_count(recipe: &RecipeSpec, terms: &[String]) -> usize {
+    recipe
+        .keywords
+        .iter()
+        .filter(|keyword| terms.iter().any(|term| keyword_hit(keyword, term)))
+        .count()
+}
+
+/// Whether the brief names this recipe as its deliverable
+/// (SAI-202): its id or alias as a term, or at least two of
+/// its registered keywords. Derived only from the registered
+/// descriptor data -- no fixture matching, no extra model call.
+fn recipe_named(recipe: &RecipeSpec, terms: &[String]) -> bool {
+    terms
+        .iter()
+        .any(|term| term == recipe.id || recipe.aliases.contains(&term.as_str()))
+        || recipe_hit_count(recipe, terms) >= 2
+}
+
+/// A recipe whose operation is itself a published generic
+/// operation (`compare`, `review`, ...): its door is the
+/// operation, so the routed operation keeps naming it and a
+/// legitimate comparison/board request keeps its SAI-154 path.
+fn recipe_is_generic_door(recipe: &RecipeSpec) -> bool {
+    lookup_operation(recipe.operation).is_some()
+}
+
+/// The named recipe with the most keyword hits, then the
+/// highest topic score, then registry order; plus the
+/// runner-up when it ties on both (SAI-202 ambiguity).
+fn best_named_recipe(
+    terms: &[String],
+) -> Option<(&'static RecipeSpec, Option<&'static RecipeSpec>)> {
+    let mut ranked: Vec<(usize, usize, usize, &'static RecipeSpec)> = Vec::new();
+    for (index, recipe) in RECIPES.iter().enumerate() {
+        if recipe_named(recipe, terms) {
+            ranked.push((
+                recipe_hit_count(recipe, terms),
+                recipe_score(recipe, terms),
+                index,
+                recipe,
+            ));
+        }
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    let (hits, score, _, winner) = *ranked.first()?;
+    let tied = ranked
+        .get(1)
+        .filter(|(other_hits, other_score, _, _)| *other_hits == hits && *other_score == score);
+    Some((winner, tied.map(|(_, _, _, recipe)| *recipe)))
+}
+
 /// Machine-readable description of one recipe (SAI-156):
 /// the same card shape `describe` returns for operations,
 /// with the recipe id, its operation, the installed
@@ -3753,13 +3839,41 @@ pub fn discovery_is_stale(expected: &str, grant: &DiscoveryGrant) -> bool {
     expected != discovery_cache_key(grant)
 }
 
+/// Fold one lowercased char for topic matching (SAI-202):
+/// accented Latin letters read as their base letter, so a
+/// Spanish brief (`animática`, `lección`, `montañas`) tokenizes
+/// to the same terms its keywords publish instead of splitting
+/// at every accent.
+fn fold_term_char(c: char) -> Option<char> {
+    Some(match c {
+        'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' => 'a',
+        'é' | 'è' | 'ë' | 'ê' => 'e',
+        'í' | 'ì' | 'ï' | 'î' => 'i',
+        'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+        'ú' | 'ù' | 'ü' | 'û' => 'u',
+        'ñ' => 'n',
+        'ç' => 'c',
+        c if c.is_ascii_alphanumeric() || c == '-' || c == '_' => c,
+        _ => return None,
+    })
+}
+
 fn topic_terms(query: &str) -> Vec<String> {
-    query
-        .to_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-        .filter(|term| !term.is_empty())
-        .map(str::to_string)
-        .collect()
+    let mut terms: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for c in query.to_lowercase().chars() {
+        match fold_term_char(c) {
+            Some(folded) => current.push(folded),
+            None if !current.is_empty() => {
+                terms.push(std::mem::take(&mut current));
+            }
+            None => {}
+        }
+    }
+    if !current.is_empty() {
+        terms.push(current);
+    }
+    terms
 }
 
 fn operation_score(op: &OperationSpec, terms: &[String]) -> usize {
@@ -3833,9 +3947,18 @@ pub fn topic_value(query: &str, grant: &DiscoveryGrant) -> Value {
     }
     let recipe_available = grant.mcp_feature || grant.features.iter().any(|active| active == "mcp");
     for (index, recipe) in RECIPES.iter().enumerate() {
-        let score = recipe_score(recipe, &terms);
+        let mut score = recipe_score(recipe, &terms);
         if score == 0 {
             continue;
+        }
+        // SAI-202: a brief that names a deliverable recipe (its
+        // id/alias, or its deliverable-plus-capability keywords)
+        // ranks that recipe ahead of broad operations, so the
+        // byte budget trimming tail results can never drop the
+        // requested door. Generic operation doors (compare,
+        // review) keep their plain score and SAI-154 order.
+        if recipe_named(recipe, &terms) && !recipe_is_generic_door(recipe) {
+            score += 12;
         }
         let entry = json!({
             "name": recipe.id,
@@ -4193,6 +4316,36 @@ const REVIEW_LINK_WORDS: &[&str] = &["board", "review", "stills", "still", "rend
 /// to the evade-and-fall recipe (SAI-191): an evade/dodge fall
 /// brief is that recipe's facts, not a generic walk rehearsal.
 const EVADE_LINK_WORDS: &[&str] = &["evade", "evades", "dodge", "dodges", "fall", "falls"];
+/// Road words (SAI-202): no road descriptor or reviewed road
+/// recipe is registered, so a road/driving brief gets the
+/// bounded honest alternative instead of a borrowed lens.
+const ROAD_WORDS: &[&str] = &[
+    "road",
+    "roads",
+    "roadway",
+    "highway",
+    "carretera",
+    "carreteras",
+];
+/// Vehicle words that make a road brief a driving scene
+/// (SAI-202, exact terms only so `cartoon` never counts).
+const ROAD_VEHICLE_WORDS: &[&str] = &[
+    "car",
+    "cars",
+    "coche",
+    "coches",
+    "vehicle",
+    "vehicles",
+    "vehiculo",
+    "drive",
+    "drives",
+    "driving",
+    "conduciendo",
+    "conducir",
+    "headlights",
+    "headlight",
+    "faros",
+];
 
 fn has_word(terms: &[String], words: &[&str]) -> bool {
     terms.iter().any(|term| {
@@ -4214,7 +4367,11 @@ fn has_word(terms: &[String], words: &[&str]) -> bool {
 /// the actor and the action. An unavailable operation or
 /// missing capability is reported with `available: false`,
 /// never listed as executable, and carries the lens native
-/// fallback. The answer stays within
+/// fallback. SAI-202: a brief naming a reviewed deliverable
+/// recipe routes to that recipe door before the broad lens;
+/// an equal tie asks one bounded question, and a road brief
+/// (no registered road recipe) answers with its limitation
+/// and bounded alternatives. The answer stays within
 /// [`TOPIC_MAX_BYTES`] bytes for any brief (the echoed
 /// brief is truncated) and advertises the unchanged topic
 /// budgets, so a pilot can route without fetching the full
@@ -4258,6 +4415,74 @@ pub fn route_value(brief: &str, grant: &DiscoveryGrant) -> Value {
             "isolated composition needs a host-fixed cinematic catalog and composition under this grant; the direct route stays permitted"
         );
     }
+    // SAI-202: a brief naming a reviewed deliverable recipe
+    // (its id/alias, or its deliverable-plus-capability
+    // keywords) routes to that recipe door on the first useful
+    // action, before any broad lens category. A recipe whose
+    // operation is a published generic operation keeps the
+    // lens path below, so legitimate comparison and board
+    // requests keep their SAI-154 route.
+    let named = best_named_recipe(&terms);
+    if let Some((winner, tied)) = named.filter(|(winner, _)| !recipe_is_generic_door(winner)) {
+        if let Some(other) = tied {
+            out["lens"] = best
+                .map(|(_, lens)| json!(lens.name))
+                .unwrap_or(Value::Null);
+            out["operation"] = Value::Null;
+            out["descriptor"] = Value::Null;
+            out["available"] = json!(false);
+            out["callable"] = json!(false);
+            out["decision_required"] = json!(true);
+            out["decision_question"] = json!(format!(
+                "This brief names two reviewed recipes equally ({} and {}): which deliverable should run?",
+                winner.id, other.id
+            ));
+            out["next_action"] = json!(
+                "ask-decision: answer with one recipe id and route the answered brief again; discovery executes no render, install or host"
+            );
+            return out;
+        }
+        let recipe_available =
+            grant.mcp_feature || grant.features.iter().any(|active| active == "mcp");
+        let lens_label: Option<&str> = match winner.descriptor {
+            "k8s-service-lesson" => None,
+            "rooftop" | "character2d" => Some("biped"),
+            "parallax" => Some("environment"),
+            "orrery" => Some("camera"),
+            "cartoon-ink" => Some("finish"),
+            _ => best.map(|(_, lens)| lens.name),
+        };
+        out["lens"] = lens_label.map_or(Value::Null, |label| json!(label));
+        out["operation"] = json!(winner.operation);
+        out["descriptor"] = json!(winner.descriptor);
+        out["recipe_id"] = json!(winner.id);
+        out["available"] = json!(recipe_available);
+        out["callable"] = json!(recipe_available);
+        out["decision_required"] = json!(false);
+        if recipe_available {
+            out["next_action"] = json!(winner.example);
+        } else {
+            out["unavailable_reason"] =
+                json!("requires the mcp feature, not compiled in this build");
+            out["next_action"] = json!(format!(
+                "saiakera capabilities --describe {} (describe the named reviewed recipe first; its door runs over saiakera_run_recipe and needs the mcp feature in this build)",
+                winner.id
+            ));
+        }
+        return out;
+    }
+    // SAI-202 Road: a road/driving brief with no named recipe
+    // has no registered provider in this build; it answers with
+    // the limitation and bounded choices, never a borrowed lens
+    // route presented as a road scene.
+    let road_unanswered = named.is_none()
+        && terms.iter().any(|term| ROAD_WORDS.contains(&term.as_str()))
+        && terms
+            .iter()
+            .any(|term| ROAD_VEHICLE_WORDS.contains(&term.as_str()));
+    let road_question = "No road recipe is registered; which bounded alternative fits instead: the parallax-landscape recipe, the station-concept-sheet recipe, or an environment compose with a named finish look?";
+    let road_limitation = "No road descriptor or reviewed road recipe is registered in this build: a road or driving scene cannot be planned as a reviewed recipe here";
+    let road_next = "ask-decision: choose one bounded alternative (parallax-landscape | station-concept-sheet | environment compose with a named look) and route that brief; discovery executes no render, install or host";
     let Some((_, lens)) = best else {
         out["lens"] = Value::Null;
         out["operation"] = Value::Null;
@@ -4265,11 +4490,22 @@ pub fn route_value(brief: &str, grant: &DiscoveryGrant) -> Value {
         out["available"] = json!(false);
         out["callable"] = json!(false);
         out["decision_required"] = json!(true);
-        out["decision_question"] =
-            json!("Which lens does this brief change: camera, biped, environment or finish?");
-        out["next_action"] = json!(
-            "ask-decision, then route the answered brief again (one lens needs one descriptor, never the full catalog)"
-        );
+        if road_unanswered {
+            out["limitation"] = json!(road_limitation);
+            out["decision_question"] = json!(road_question);
+            out["next_action"] = json!(road_next);
+            if let Some(fallback) =
+                lookup_lens("environment").and_then(|environment| environment.native_fallback)
+            {
+                out["native_route"] = json!(fallback);
+            }
+        } else {
+            out["decision_question"] =
+                json!("Which lens does this brief change: camera, biped, environment or finish?");
+            out["next_action"] = json!(
+                "ask-decision, then route the answered brief again (one lens needs one descriptor, never the full catalog)"
+            );
+        }
         return out;
     };
     // Capability link: a board or selected-render request
@@ -4285,6 +4521,27 @@ pub fn route_value(brief: &str, grant: &DiscoveryGrant) -> Value {
     out["lens"] = json!(lens.name);
     out["operation"] = json!(op.name);
     out["descriptor"] = json!(op.name);
+    if road_unanswered {
+        out["available"] = json!(available);
+        out["callable"] = json!(available);
+        if let Some(reason) = reason {
+            out["unavailable_reason"] = json!(reason);
+        }
+        if !missing.is_empty() {
+            out["missing_capabilities"] = json!(missing);
+            out["missing_capability_code"] = json!(MISSING_CAPABILITY);
+        }
+        out["limitation"] = json!(road_limitation);
+        out["decision_required"] = json!(true);
+        out["decision_question"] = json!(road_question);
+        out["next_action"] = json!(road_next);
+        if let Some(fallback) =
+            lookup_lens("environment").and_then(|environment| environment.native_fallback)
+        {
+            out["native_route"] = json!(fallback);
+        }
+        return out;
+    }
     // SAI-156: the routed operation names its reviewed
     // recipe door when one exists, binding the lens search
     // to the fixed invocation the descriptor describes.
@@ -5227,6 +5484,185 @@ mod tests {
                     .unwrap_or_default()
                     .contains("mcp"),
                 "explicit absence named: {described:?}"
+            );
+        }
+    }
+
+    /// SAI-202 AC1: the four campaign deliverables reach their
+    /// named recipe on the first useful route action, in
+    /// English and in equivalent Spanish paraphrases, derived
+    /// from the registered descriptors -- never from a fixture
+    /// string. Topic keeps the named door first.
+    #[test]
+    fn campaign_briefs_route_to_named_recipe_first() {
+        let grant = DiscoveryGrant::cli();
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "Lur evades and falls on the rooftop with a frozen hold orbit",
+                "evade-and-fall",
+                "rooftop",
+            ),
+            (
+                "Lur dodges, freezes mid-air and falls on a rooftop at night",
+                "evade-and-fall",
+                "rooftop",
+            ),
+            (
+                "Explain how a Kubernetes Service routes a request to a pod in a narrated lesson",
+                "k8s-service-lesson",
+                "k8s-service-lesson",
+            ),
+            (
+                "Make a narrated lesson tracing one request through a Kubernetes Service to the chosen pod",
+                "k8s-service-lesson",
+                "k8s-service-lesson",
+            ),
+            (
+                "Make an orrery animatic storyboard with held-panel playback ranges",
+                "orrery-animatic",
+                "orrery",
+            ),
+            (
+                "Build the orrery animatic: held panels covering the film exactly once for playback",
+                "orrery-animatic",
+                "orrery",
+            ),
+            (
+                "Parallax landscape with layered mountains vegetation and foreground under a slow pan",
+                "parallax-landscape",
+                "parallax",
+            ),
+            (
+                "Four-layer parallax landscape: sky, mountains, vegetation, foreground, anchored subject",
+                "parallax-landscape",
+                "parallax",
+            ),
+            (
+                "Esquiva y caída de Lur en la azotea con órbita en tiempo bala",
+                "evade-and-fall",
+                "rooftop",
+            ),
+            (
+                "Lección narrada de Kubernetes Service: cómo llega una petición a un pod",
+                "k8s-service-lesson",
+                "k8s-service-lesson",
+            ),
+            (
+                "Animática del orrery con paneles mantenidos para reproducción",
+                "orrery-animatic",
+                "orrery",
+            ),
+            (
+                "Paisaje con parallax de capas: cielo, montañas, vegetación y primer plano",
+                "parallax-landscape",
+                "parallax",
+            ),
+        ];
+        for (brief, recipe_id, descriptor) in cases {
+            let routed = route_value(brief, &grant);
+            assert_eq!(
+                routed["recipe_id"], *recipe_id,
+                "first action names the deliverable for {brief:?}: {routed:?}"
+            );
+            assert_eq!(
+                routed["descriptor"], *descriptor,
+                "descriptor for {brief:?}"
+            );
+            assert_eq!(
+                routed["decision_required"], false,
+                "no question for {brief:?}"
+            );
+            let text = serde_json::to_string(&routed).expect("route serializes");
+            assert!(
+                text.len() <= TOPIC_MAX_BYTES,
+                "route for {brief:?} is {} bytes, over the topic budget",
+                text.len()
+            );
+            let topic = topic_value(brief, &grant);
+            let results = topic["results"].as_array().expect("topic results");
+            assert_eq!(
+                results
+                    .first()
+                    .and_then(|entry| entry["recipe_id"].as_str()),
+                Some(*recipe_id),
+                "topic keeps the named door first for {brief:?}: {results:?}"
+            );
+        }
+
+        // Under an mcp grant the first action is the recipe
+        // door itself; without it, the describe step is named.
+        let mut mcp_grant = DiscoveryGrant::cli();
+        mcp_grant.mcp_feature = true;
+        mcp_grant.features = vec!["mcp".to_string()];
+        let live = route_value(
+            "Parallax landscape with layered mountains vegetation and foreground",
+            &mcp_grant,
+        );
+        assert_eq!(live["callable"], true);
+        assert!(
+            live["next_action"]
+                .as_str()
+                .is_some_and(|next| next.contains("parallax-landscape")),
+            "mcp route names the recipe call: {}",
+            live["next_action"]
+        );
+
+        // Preserved SAI-154 doors: a legitimate comparison
+        // keeps the compare operation route, and a generic
+        // walk names no evade recipe.
+        let compare = route_value("orbit around the orrery and show the transit", &grant);
+        assert_eq!(compare["operation"], "compare");
+        assert_eq!(compare["recipe_id"], "orrery-compare");
+        let walking = route_value("the actor walks across the yard", &grant);
+        assert_eq!(walking["operation"], "rehearsal");
+        assert!(walking.get("recipe_id").is_none(), "walk: {walking:?}");
+    }
+
+    /// SAI-202 AC2: Road has no registered recipe, so both
+    /// languages answer with the limitation, one bounded
+    /// question and the next usable native action -- never a
+    /// borrowed lens route, and discovery executes nothing.
+    #[test]
+    fn road_brief_gets_bounded_honest_alternative() {
+        let grant = DiscoveryGrant::cli();
+        for brief in [
+            "Make a road scene at dusk with a car driving past",
+            "A road at night in the rain with headlights",
+            "Una carretera al anochecer con un coche conduciendo",
+        ] {
+            let routed = route_value(brief, &grant);
+            assert_eq!(
+                routed["decision_required"], true,
+                "road {brief:?}: {routed:?}"
+            );
+            assert!(
+                routed["limitation"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("No road descriptor")),
+                "limitation named for {brief:?}: {routed:?}"
+            );
+            assert!(
+                routed["decision_question"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("parallax-landscape")),
+                "bounded choices for {brief:?}: {routed:?}"
+            );
+            assert!(
+                routed["native_route"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("saiakera cinematic")),
+                "next usable action for {brief:?}: {routed:?}"
+            );
+            assert!(
+                routed
+                    .get("recipe_id")
+                    .is_none_or(|recipe| recipe.is_null()),
+                "no road recipe claimed for {brief:?}: {routed:?}"
+            );
+            let text = serde_json::to_string(&routed).expect("route serializes");
+            assert!(
+                text.len() <= TOPIC_MAX_BYTES,
+                "road route over budget: {brief:?}"
             );
         }
     }

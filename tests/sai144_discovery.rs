@@ -110,6 +110,139 @@ fn cli_topic_is_compact_and_describe_resolves_legacy_alias() {
     assert!(names.contains(&"capabilities"));
 }
 
+/// SAI-202 AC1/AC2/AC3 (CLI lane): the four campaign briefs
+/// plus Spanish paraphrases reach their named recipe on the
+/// first route action and first topic result, inside the
+/// topic budgets; Road answers with the bounded honest
+/// alternative; a generic walk still names no recipe.
+#[test]
+fn campaign_briefs_reach_named_recipe_on_first_action() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "Lur evades and falls on the rooftop with a frozen hold orbit",
+            "evade-and-fall",
+        ),
+        (
+            "Explain how a Kubernetes Service routes a request to a pod in a narrated lesson",
+            "k8s-service-lesson",
+        ),
+        (
+            "Make an orrery animatic storyboard with held-panel playback ranges",
+            "orrery-animatic",
+        ),
+        (
+            "Parallax landscape with layered mountains vegetation and foreground under a slow pan",
+            "parallax-landscape",
+        ),
+        (
+            "Esquiva y caída de Lur en la azotea con órbita en tiempo bala",
+            "evade-and-fall",
+        ),
+        (
+            "Lección narrada de Kubernetes Service: cómo llega una petición a un pod",
+            "k8s-service-lesson",
+        ),
+        (
+            "Animática del orrery con paneles mantenidos para reproducción",
+            "orrery-animatic",
+        ),
+        (
+            "Paisaje con parallax de capas: cielo, montañas, vegetación y primer plano",
+            "parallax-landscape",
+        ),
+    ];
+    for (brief, recipe_id) in cases {
+        let route_out = run_cli(&["capabilities", "--route", brief]);
+        assert!(route_out.status.success(), "route {brief:?} exit");
+        let wire = String::from_utf8_lossy(&route_out.stdout);
+        assert!(
+            wire.trim().len() <= saiakera::discovery::TOPIC_MAX_BYTES,
+            "route wire for {brief:?} is {} bytes, over budget",
+            wire.trim().len()
+        );
+        let route = stdout_json(&route_out);
+        assert_eq!(route["schema"], "saiakera.discovery.route.v1");
+        assert_eq!(
+            route["recipe_id"], *recipe_id,
+            "first action reaches the named recipe for {brief:?}: {route}"
+        );
+        assert_eq!(
+            route["decision_required"], false,
+            "no question for {brief:?}"
+        );
+        assert!(
+            route["next_action"]
+                .as_str()
+                .is_some_and(|next| next.contains(recipe_id)),
+            "bounded next action names the door for {brief:?}: {}",
+            route["next_action"]
+        );
+
+        let topic_out = run_cli(&["capabilities", "--topic", brief]);
+        assert!(topic_out.status.success(), "topic {brief:?} exit");
+        let wire = String::from_utf8_lossy(&topic_out.stdout);
+        assert!(wire.trim().len() <= saiakera::discovery::TOPIC_MAX_BYTES);
+        let topic = stdout_json(&topic_out);
+        let results = topic["results"].as_array().expect("topic results");
+        assert_eq!(
+            results
+                .first()
+                .and_then(|entry| entry["recipe_id"].as_str()),
+            Some(*recipe_id),
+            "topic keeps the named door first for {brief:?}: {results:?}"
+        );
+        assert_eq!(results[0]["kind"], "recipe");
+    }
+
+    // Road (AC2): no registered road recipe; the bounded
+    // honest alternative names the limitation, offers bounded
+    // choices and the next usable native compose action.
+    for brief in [
+        "Make a road scene at dusk with a car driving past",
+        "Una carretera al anochecer con un coche conduciendo",
+    ] {
+        let out = run_cli(&["capabilities", "--route", brief]);
+        assert!(out.status.success(), "road route {brief:?} exit");
+        let route = stdout_json(&out);
+        assert_eq!(route["decision_required"], true, "road asks: {route}");
+        assert!(
+            route["limitation"]
+                .as_str()
+                .is_some_and(|text| text.contains("No road descriptor")),
+            "road limitation: {route}"
+        );
+        assert!(
+            route["native_route"]
+                .as_str()
+                .is_some_and(|text| text.contains("saiakera cinematic")),
+            "road next usable action: {route}"
+        );
+        assert!(route.get("recipe_id").is_none(), "no road recipe: {route}");
+    }
+
+    // Preserved doors (AC3): a generic walk stays rehearsal
+    // with no recipe, and the SAI-154 comparison brief keeps
+    // its compare operation route.
+    let walk = run_cli(&["capabilities", "--route", "the actor walks across the yard"]);
+    assert!(walk.status.success());
+    let walk = stdout_json(&walk);
+    assert_eq!(walk["operation"], "rehearsal");
+    assert!(
+        walk.get("recipe_id").is_none(),
+        "walk names no recipe: {walk}"
+    );
+
+    let compare = run_cli(&[
+        "capabilities",
+        "--route",
+        "orbit around the orrery and show the transit",
+    ]);
+    assert!(compare.status.success());
+    let compare = stdout_json(&compare);
+    assert_eq!(compare["operation"], "compare");
+    assert_eq!(compare["recipe_id"], "orrery-compare");
+}
+
 #[cfg(feature = "mcp")]
 mod mcp_stdio {
     use super::*;
