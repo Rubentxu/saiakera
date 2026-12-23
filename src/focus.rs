@@ -200,6 +200,33 @@ pub const BUFFER_BLOOM_MIPS: &str = "bloom-mips";
 pub const BUFFER_MOTION_VECTORS: &str = "motion-vectors";
 /// Buffer name of the view depth texture (depth of field).
 pub const BUFFER_DEPTH_TEXTURE: &str = "view-depth-texture";
+/// Pass id of the spike-owned custom gather DOF (SAI-194):
+/// the depth-ordered gather evaluated by the spike shader.
+/// It is its own capability, never the builtin route.
+pub const DOF_PASS_CUSTOM_GATHER: &str = "sai194_gather_v2";
+/// Pass id of Bevy's builtin Gaussian DOF: the native
+/// depth-mapping route (SAI-194 probe evidence: blocked).
+pub const DOF_PASS_BUILTIN_GAUSSIAN: &str = "bevy_gaussian";
+/// Capability of the spike-owned custom gather pass.
+pub const CAPABILITY_CUSTOM_DOF_GATHER: &str = "custom_gather_dof";
+/// Capability of Bevy's builtin native depth-mapping DOF.
+pub const CAPABILITY_BUILTIN_DOF_DEPTH_MAPPING: &str = "bevy_builtin_dof_depth_mapping";
+/// Capability verdict: sampled evidence reverses focal sharpness.
+pub const CAPABILITY_VERDICT_PASS: &str = "pass";
+/// Capability verdict: sampled evidence does not reverse.
+pub const CAPABILITY_VERDICT_BLOCKED: &str = "blocked";
+/// Capability verdict: the mode was not sampled in this run.
+pub const CAPABILITY_VERDICT_NOT_RUN: &str = "not_run";
+/// Current motion-gate relative threshold (SAI-194
+/// recalibration; see [`focus_motion_gate_decisions`]).
+pub const MOTION_GATE_THRESHOLD_CURRENT: f32 = 0.99;
+/// Earlier motion-gate threshold, retained so both
+/// decisions stay traceable on the same measurement.
+pub const MOTION_GATE_THRESHOLD_PREVIOUS: f32 = 0.98;
+/// Version id of the current motion gate.
+pub const MOTION_GATE_VERSION: &str = "sai194_motion_gate_v2";
+/// Maximum static-control drift both motion gates admit.
+pub const MOTION_GATE_MAX_STATIC_DRIFT: f32 = 0.10;
 
 /// Explicit focus rejection with a stable [`Self::code`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1643,6 +1670,195 @@ pub fn compare_focus_evidence(
     })
 }
 
+/// One DOF capability verdict in a run's evidence
+/// projection (SAI-208): the spike-owned custom gather
+/// and Bevy's builtin native depth mapping are distinct
+/// capabilities with distinct mechanisms, so a passing
+/// custom reversal never reads as a builtin pass (nor a
+/// blocked builtin as a custom failure). `verdict` is
+/// scoped to the sampled run named by the scope fields:
+/// it is never generalized to other devices, targets or
+/// sample scopes, and a mode that was not sampled this
+/// run stays [`CAPABILITY_VERDICT_NOT_RUN`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FocusDofCapabilityVerdict {
+    /// Capability id (`custom_gather_dof` or
+    /// `bevy_builtin_dof_depth_mapping`).
+    pub capability: String,
+    /// Mechanism that was sampled: the pass id
+    /// ([`DOF_PASS_CUSTOM_GATHER`] or
+    /// [`DOF_PASS_BUILTIN_GAUSSIAN`]).
+    pub pass_id: String,
+    /// Whether this pass is the run's effective (sampled)
+    /// mechanism. Retained outcomes for the other pass
+    /// carry no effective claim.
+    pub effective: bool,
+    /// `pass`, `blocked` or `not_run` for this run.
+    pub verdict: String,
+    /// Whether this mode was sampled in this run.
+    pub sampled_this_run: bool,
+    /// Presentation scope of the sampled verdict
+    /// (`headless` or `windowed`).
+    pub presentation: String,
+    /// Render target scope of the sampled verdict
+    /// (`image_target` in the spike protocol).
+    pub render_target: String,
+    /// MSAA scope of the sampled verdict (`off` in the
+    /// spike protocol; the ID measure camera is always off).
+    pub msaa: String,
+    /// Samples behind the verdict; 0 when `not_run`.
+    pub sample_count: u32,
+}
+
+/// Sample scope shared by the verdicts of one run.
+struct VerdictScope<'a> {
+    sample_count: u32,
+    presentation: &'a str,
+    render_target: &'a str,
+    msaa: &'a str,
+}
+
+fn dof_verdict(
+    capability: &str,
+    pass_id: &str,
+    effective_pass: &str,
+    outcome: Option<bool>,
+    scope: &VerdictScope<'_>,
+) -> FocusDofCapabilityVerdict {
+    let (verdict, sampled_this_run, samples) = match outcome {
+        Some(true) => (CAPABILITY_VERDICT_PASS, true, scope.sample_count),
+        Some(false) => (CAPABILITY_VERDICT_BLOCKED, true, scope.sample_count),
+        None => (CAPABILITY_VERDICT_NOT_RUN, false, 0),
+    };
+    FocusDofCapabilityVerdict {
+        capability: capability.to_string(),
+        pass_id: pass_id.to_string(),
+        effective: pass_id == effective_pass,
+        verdict: verdict.to_string(),
+        sampled_this_run,
+        presentation: scope.presentation.to_string(),
+        render_target: scope.render_target.to_string(),
+        msaa: scope.msaa.to_string(),
+        sample_count: samples,
+    }
+}
+
+/// Projects independent custom-gather and builtin-native
+/// outcomes into the run's two capability verdicts
+/// (SAI-208), custom first, builtin second. Each outcome
+/// is `Some(reversed)` measured evidence for that
+/// mechanism or `None` when this run did not sample it:
+/// a sampled reversal passes, a sampled non-reversal
+/// blocks, and an unsampled mode stays `not_run` — one
+/// mechanism's outcome never fills in the other's
+/// verdict. `effective_pass` only attributes which
+/// mechanism this run sampled; feeding the retained
+/// SAI-194 pair (`Some(true)`, `Some(false))` projects
+/// the custom pass beside the blocked builtin without
+/// merging them. The scope fields (presentation, target,
+/// MSAA, sample count) bind each verdict to the run that
+/// sampled it.
+pub fn project_dof_capability_verdicts(
+    effective_pass: &str,
+    custom_reversed: Option<bool>,
+    builtin_reversed: Option<bool>,
+    sample_count: u32,
+    presentation: &str,
+    render_target: &str,
+    msaa: &str,
+) -> Vec<FocusDofCapabilityVerdict> {
+    let scope = VerdictScope {
+        sample_count,
+        presentation,
+        render_target,
+        msaa,
+    };
+    vec![
+        dof_verdict(
+            CAPABILITY_CUSTOM_DOF_GATHER,
+            DOF_PASS_CUSTOM_GATHER,
+            effective_pass,
+            custom_reversed,
+            &scope,
+        ),
+        dof_verdict(
+            CAPABILITY_BUILTIN_DOF_DEPTH_MAPPING,
+            DOF_PASS_BUILTIN_GAUSSIAN,
+            effective_pass,
+            builtin_reversed,
+            &scope,
+        ),
+    ]
+}
+
+/// Both motion-gate decisions on one measurement
+/// (SAI-208 traceability): the current relative
+/// threshold and the earlier one it replaced, evaluated
+/// on the same sharpness triple so an acceptance change
+/// is explainable — the SAI-194 gather preserves the
+/// in-focus edge, so the same motion smear shows a
+/// smaller relative drop ([`MOTION_GATE_THRESHOLD_PREVIOUS`]
+/// fails) with a larger absolute one (current gate).
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FocusMotionGateDecisions {
+    /// Earlier relative threshold the gate replaced.
+    pub threshold_previous: f32,
+    /// Current relative threshold ([`MOTION_GATE_VERSION`]).
+    pub threshold_current: f32,
+    /// Version id of the current gate.
+    pub threshold_version: &'static str,
+    /// Motion contribution retained under the earlier gate.
+    pub passes_previous_gate: bool,
+    /// Motion contribution retained under the current gate.
+    pub passes_current_gate: bool,
+    /// Absolute sharpness drop, off minus on.
+    pub absolute_drop: Option<f32>,
+    /// Relative sharpness drop, `(off - on) / off`.
+    pub relative_drop: Option<f32>,
+    /// Static-control drift relative to the off measure.
+    pub static_drift: Option<f32>,
+}
+
+/// Evaluates both motion gates on one sharpness triple
+/// (motion off, motion on at a moving pose, motion on at
+/// a static pose), each `None` when unmeasurable. A gate
+/// passes when the moving measure drops below its
+/// relative threshold and the static drift stays within
+/// [`MOTION_GATE_MAX_STATIC_DRIFT`]; unmeasurable input
+/// fails both gates and reports no drops.
+pub fn focus_motion_gate_decisions(
+    motion_off: Option<f32>,
+    motion_on: Option<f32>,
+    static_control: Option<f32>,
+) -> FocusMotionGateDecisions {
+    let (absolute_drop, relative_drop, static_drift) = match (motion_off, motion_on) {
+        (Some(off), Some(on)) => (
+            Some(off - on),
+            Some((off - on) / off.abs().max(1.0e-6)),
+            static_control.map(|stat| rel_diff(stat, off)),
+        ),
+        _ => (None, None, None),
+    };
+    let passes = |threshold: f32| match (motion_off, motion_on, static_drift) {
+        (Some(off), Some(on), Some(drift)) => {
+            on < off * threshold && drift <= MOTION_GATE_MAX_STATIC_DRIFT
+        }
+        _ => false,
+    };
+    FocusMotionGateDecisions {
+        threshold_previous: MOTION_GATE_THRESHOLD_PREVIOUS,
+        threshold_current: MOTION_GATE_THRESHOLD_CURRENT,
+        threshold_version: MOTION_GATE_VERSION,
+        passes_previous_gate: passes(MOTION_GATE_THRESHOLD_PREVIOUS),
+        passes_current_gate: passes(MOTION_GATE_THRESHOLD_CURRENT),
+        absolute_drop,
+        relative_drop,
+        static_drift,
+    }
+}
+
 /// Device-run account of an evaluation. The portable pass
 /// never claims a device run: `status` stays `not_run`
 /// until the optional GPU adapter reports its own run with
@@ -2007,5 +2223,116 @@ mod tests {
         let on = pass_plan(&face_focus_settings());
         assert!(on.passes.contains(&PASS_BLOOM.to_string()));
         assert!(on.buffers.contains(&BUFFER_MOTION_VECTORS.to_string()));
+    }
+
+    #[test]
+    fn dof_capability_projection_separates_custom_and_builtin_outcomes() {
+        // Retained SAI-194 pair: custom reverses, builtin
+        // does not. The projection keeps both verdicts
+        // side by side, each bound to its mechanism+scope.
+        let verdicts = project_dof_capability_verdicts(
+            DOF_PASS_CUSTOM_GATHER,
+            Some(true),
+            Some(false),
+            24,
+            "headless",
+            "image_target",
+            "off",
+        );
+        assert_eq!(verdicts.len(), 2);
+        let (custom, builtin) = (&verdicts[0], &verdicts[1]);
+        assert_eq!(custom.capability, CAPABILITY_CUSTOM_DOF_GATHER);
+        assert_eq!(custom.pass_id, DOF_PASS_CUSTOM_GATHER);
+        assert_eq!(custom.verdict, CAPABILITY_VERDICT_PASS);
+        assert!(custom.effective && custom.sampled_this_run);
+        assert_eq!(custom.sample_count, 24);
+        assert_eq!(builtin.capability, CAPABILITY_BUILTIN_DOF_DEPTH_MAPPING);
+        assert_eq!(builtin.pass_id, DOF_PASS_BUILTIN_GAUSSIAN);
+        assert_eq!(builtin.verdict, CAPABILITY_VERDICT_BLOCKED);
+        assert!(!builtin.effective && builtin.sampled_this_run);
+        for v in &verdicts {
+            assert_eq!(v.presentation, "headless");
+            assert_eq!(v.render_target, "image_target");
+            assert_eq!(v.msaa, "off");
+        }
+        // One mechanism's outcome never fills the other's:
+        // builtin blocked alone leaves custom not_run, and
+        // custom passing alone leaves builtin not_run.
+        let builtin_only = project_dof_capability_verdicts(
+            DOF_PASS_BUILTIN_GAUSSIAN,
+            None,
+            Some(false),
+            24,
+            "headless",
+            "image_target",
+            "off",
+        );
+        assert_eq!(builtin_only[0].verdict, CAPABILITY_VERDICT_NOT_RUN);
+        assert!(!builtin_only[0].sampled_this_run && builtin_only[0].sample_count == 0);
+        assert_eq!(builtin_only[1].verdict, CAPABILITY_VERDICT_BLOCKED);
+        assert!(builtin_only[1].effective);
+        let custom_only = project_dof_capability_verdicts(
+            DOF_PASS_CUSTOM_GATHER,
+            Some(true),
+            None,
+            24,
+            "headless",
+            "image_target",
+            "off",
+        );
+        assert_eq!(custom_only[0].verdict, CAPABILITY_VERDICT_PASS);
+        assert_eq!(custom_only[1].verdict, CAPABILITY_VERDICT_NOT_RUN);
+        // No device sampled either mode: both stay not_run.
+        let unsampled = project_dof_capability_verdicts(
+            DOF_PASS_CUSTOM_GATHER,
+            None,
+            None,
+            24,
+            "headless",
+            "image_target",
+            "off",
+        );
+        assert!(
+            unsampled
+                .iter()
+                .all(|v| v.verdict == CAPABILITY_VERDICT_NOT_RUN && !v.sampled_this_run)
+        );
+    }
+
+    #[test]
+    fn motion_gate_decisions_keep_both_thresholds_traceable() {
+        // Measured SAI-194 gather triple: the earlier
+        // 0.98 gate fails this measurement while the
+        // current 0.99 gate passes it, on the same numbers.
+        let d = focus_motion_gate_decisions(Some(0.105932), Some(0.104373), Some(0.105932));
+        assert_eq!(d.threshold_previous, MOTION_GATE_THRESHOLD_PREVIOUS);
+        assert_eq!(d.threshold_current, MOTION_GATE_THRESHOLD_CURRENT);
+        assert_eq!(d.threshold_version, MOTION_GATE_VERSION);
+        assert!(
+            !d.passes_previous_gate,
+            "0.98 gate rejects the gather triple"
+        );
+        assert!(d.passes_current_gate, "0.99 gate retains the contribution");
+        let abs_drop = d.absolute_drop.expect("drop reported");
+        assert!(
+            abs_drop > 0.0015 && abs_drop < 0.0017,
+            "absolute drop {abs_drop}"
+        );
+        let rel_drop = d.relative_drop.expect("relative drop reported");
+        assert!(
+            rel_drop > 0.01 && rel_drop < 0.02,
+            "relative drop {rel_drop}"
+        );
+        assert_eq!(d.static_drift, Some(0.0));
+        // A strong smear passes both gates; no smear fails both.
+        let strong = focus_motion_gate_decisions(Some(0.105932), Some(0.05), Some(0.105932));
+        assert!(strong.passes_previous_gate && strong.passes_current_gate);
+        let none_smear =
+            focus_motion_gate_decisions(Some(0.105932), Some(0.105932), Some(0.105932));
+        assert!(!none_smear.passes_previous_gate && !none_smear.passes_current_gate);
+        // Unmeasurable input fails both gates, reports no drops.
+        let missing = focus_motion_gate_decisions(None, Some(0.05), Some(0.05));
+        assert!(!missing.passes_previous_gate && !missing.passes_current_gate);
+        assert!(missing.absolute_drop.is_none() && missing.relative_drop.is_none());
     }
 }

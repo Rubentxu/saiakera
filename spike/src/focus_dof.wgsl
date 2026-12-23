@@ -11,6 +11,12 @@
 // the builtin kernel), while an out-of-focus foreground
 // pixel still gathers the farther background and blurs.
 // CoC math mirrors bevy_post_process 0.19 dof.wgsl.
+//
+// SAI-208: this shader is the spike-owned custom gather
+// capability (`sai194_gather_v2`) only. It is a distinct
+// capability from Bevy's builtin Gaussian depth mapping
+// (`bevy_gaussian`); evidence reports the two verdicts
+// separately and neither pass's outcome implies the other.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 #import bevy_pbr::mesh_view_bindings::view

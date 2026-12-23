@@ -126,6 +126,26 @@
 //! motion smear reads as a smaller relative drop with
 //! a larger absolute one. `SAI194_CUSTOM_DOF=0` falls
 //! back to the builtin Gaussian (still blocked).
+//!
+//! SAI-208 (evidence separation): the custom gather
+//! verified headless and the builtin native depth
+//! mapping unsupported are distinct capabilities and
+//! are reported as distinct, permanent verdicts — never
+//! one merged pass/fail. The `startup` row names the
+//! effective pass, render target, MSAA, motion-threshold
+//! version and sample scope; `focus_evidence` attributes
+//! its reversal to the effective capability; the
+//! `summary` row carries both verdicts projected by
+//! `project_dof_capability_verdicts` (sampled mechanism
+//! `pass`/`blocked`, unsampled mode `not_run` with its
+//! SAI-194 A/B outcome retained, not re-measured), and
+//! the builtin depth-mapping limitation stays listed
+//! unless the builtin itself reversed this run. The
+//! `focus_motion` row reports both motion-gate
+//! decisions (0.98 previous, 0.99 current) on the same
+//! measurement. No rendering behaviour changes: custom
+//! remains the default pass, builtin stays behind
+//! `SAI194_CUSTOM_DOF=0` and blocked (exit 2).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -163,9 +183,12 @@ use bevy_post_process::motion_blur::MotionBlur;
 use bevy_post_process::PostProcessPlugin;
 
 use saiakera::focus::{
-    FocusMeasureFrame, FocusSettings, FocusTargetIds, ResolvedFocusJob, SampleMeasure,
-    bevy_spike_capabilities, compare_focus_evidence, face_focus_settings, far_focus_settings,
-    measure_sample, resolve_focus_job,
+    CAPABILITY_BUILTIN_DOF_DEPTH_MAPPING, CAPABILITY_CUSTOM_DOF_GATHER,
+    DOF_PASS_BUILTIN_GAUSSIAN, DOF_PASS_CUSTOM_GATHER, FocusMeasureFrame, FocusSettings,
+    FocusTargetIds, MOTION_GATE_THRESHOLD_CURRENT, MOTION_GATE_THRESHOLD_PREVIOUS,
+    MOTION_GATE_VERSION, ResolvedFocusJob, SampleMeasure, bevy_spike_capabilities,
+    compare_focus_evidence, face_focus_settings, far_focus_settings, focus_motion_gate_decisions,
+    measure_sample, project_dof_capability_verdicts, resolve_focus_job,
 };
 use saiakera::geometry::{Budget, ShapeDescriptor, meshgen};
 use saiakera::scene::Meter;
@@ -379,6 +402,10 @@ struct FocusSpike {
     /// SAI-194: use the spike-owned gather DOF pass
     /// instead of the builtin Gaussian pass.
     custom_dof: bool,
+    /// Effective MSAA of the RGB/window cameras: "off"
+    /// (protocol) or "sample4" (`SAI194_MSAA=4` probe).
+    /// Reported in the startup/summary evidence (SAI-208).
+    msaa: &'static str,
     renders: Vec<ItemRender>,
     depth_material: bevy::asset::Handle<ProbeMaterial>,
     buffer: Option<bevy::render::render_resource::Buffer>,
@@ -832,6 +859,7 @@ impl FocusSpike {
                 windowed,
                 sensor_height: sensor_h,
                 custom_dof,
+                msaa: if probe_msaa { "sample4" } else { "off" },
                 renders,
                 depth_material,
                 buffer: None,
@@ -2151,20 +2179,40 @@ fn run_protocol(
     // sync with spike/Cargo.toml (`bevy`/`bevy_winit`
     // =0.19.0, `winit` =0.30.13).
     let first_ms = spike.init_device();
+    // SAI-208: the effective mechanism and its scope are
+    // named once here and attributed in every evidence
+    // row below, so no row's verdict floats free of the
+    // pass that produced it.
+    let effective_pass = if spike.custom_dof {
+        DOF_PASS_CUSTOM_GATHER
+    } else {
+        DOF_PASS_BUILTIN_GAUSSIAN
+    };
+    let effective_capability = if spike.custom_dof {
+        CAPABILITY_CUSTOM_DOF_GATHER
+    } else {
+        CAPABILITY_BUILTIN_DOF_DEPTH_MAPPING
+    };
+    let presentation = if spike.windowed {
+        "windowed"
+    } else {
+        "headless"
+    };
     println!(
-        "{{\"row\":\"startup\",\"mode\":\"focus\",\"construct_ms\":{:.3},\"first_update_ms\":{:.3},\"width\":{},\"height\":{},\"adapter\":{},\"presentation\":\"{}\",\"window_title\":\"{}\",\"bevy_version\":\"0.19.0\",\"bevy_winit_version\":\"0.19.0\",\"winit_version\":\"0.30.13\",\"dof_pass\":\"{}\",\"sensor_height_m\":{}}}",
+        "{{\"row\":\"startup\",\"mode\":\"focus\",\"construct_ms\":{:.3},\"first_update_ms\":{:.3},\"width\":{},\"height\":{},\"adapter\":{},\"presentation\":\"{}\",\"window_title\":\"{}\",\"bevy_version\":\"0.19.0\",\"bevy_winit_version\":\"0.19.0\",\"winit_version\":\"0.30.13\",\"dof_pass\":\"{}\",\"target\":\"image_target\",\"msaa\":\"{}\",\"sample_count\":{},\"motion_threshold\":{},\"motion_threshold_previous\":{},\"motion_threshold_version\":\"{}\",\"sensor_height_m\":{}}}",
         construct_ms,
         first_ms,
         W,
         H,
         spike.adapter_json(),
-        if spike.windowed { "windowed" } else { "headless" },
+        presentation,
         if spike.windowed { WINDOW_TITLE } else { "" },
-        if spike.custom_dof {
-            "sai194_gather_v2"
-        } else {
-            "bevy_gaussian"
-        },
+        effective_pass,
+        spike.msaa,
+        SAMPLE_COUNT,
+        MOTION_GATE_THRESHOLD_CURRENT,
+        MOTION_GATE_THRESHOLD_PREVIOUS,
+        MOTION_GATE_VERSION,
         spike.sensor_height
     );
     let settings = &ctx.settings;
@@ -2922,7 +2970,7 @@ fn run_protocol(
         }
     };
     println!(
-        "{{\"row\":\"focus_evidence\",\"mode\":\"focus\",\"sample_count\":{},\"reversal\":{},\"declared_min_ratio\":{},\"near_preset_near_sharpness\":{},\"near_preset_far_sharpness\":{},\"far_preset_near_sharpness\":{},\"far_preset_far_sharpness\":{},\"bloom_changes_bright_region\":{},\"bloom_disabled_preserves_baseline\":{},\"bloom_on_halo_mean\":{},\"bloom_off_halo_mean\":{},\"baseline_halo_mean\":{},\"first_affected_frame\":\"{}\",\"face_pre_px_mean\":{:.1},\"face_final_px_mean\":{},\"face_unmeasurable_samples\":{},\"requires_review\":{},\"certification\":\"{}\",\"decline_reason\":\"{}\",\"neutral_verdict_copied\":false}}",
+        "{{\"row\":\"focus_evidence\",\"mode\":\"focus\",\"sample_count\":{},\"reversal\":{},\"declared_min_ratio\":{},\"near_preset_near_sharpness\":{},\"near_preset_far_sharpness\":{},\"far_preset_near_sharpness\":{},\"far_preset_far_sharpness\":{},\"bloom_changes_bright_region\":{},\"bloom_disabled_preserves_baseline\":{},\"bloom_on_halo_mean\":{},\"bloom_off_halo_mean\":{},\"baseline_halo_mean\":{},\"first_affected_frame\":\"{}\",\"face_pre_px_mean\":{:.1},\"face_final_px_mean\":{},\"face_unmeasurable_samples\":{},\"requires_review\":{},\"certification\":\"{}\",\"decline_reason\":\"{}\",\"neutral_verdict_copied\":false,\"dof_pass\":\"{}\",\"capability\":\"{}\"}}",
         comparison.sample_count,
         comparison.reversal,
         comparison.declared_min_ratio,
@@ -2943,7 +2991,9 @@ fn run_protocol(
         comparison.face_unmeasurable_samples,
         comparison.requires_review,
         comparison.certification,
-        comparison.decline_reason
+        comparison.decline_reason,
+        effective_pass,
+        effective_capability
     );
 
     // AC3 motion segment: static face, moving camera.
@@ -2994,18 +3044,27 @@ fn run_protocol(
     // -1.75%) with a larger absolute drop (0.0019 vs
     // 0.0012) and exact static control. Gate now: any
     // relative drop beyond 1% with static drift <= 10%.
-    let motion_ok = match (sharp_off9, sharp_on9, sharp_static9) {
-        (Some(off), Some(on), Some(stat)) => {
-            on < off * 0.99 && rel_drift(stat, off) <= 0.10
-        }
-        _ => false,
-    };
+    // SAI-208: both gate decisions on this same triple
+    // (current threshold governs acceptance, unchanged
+    // 0.99 semantics; the previous 0.98 decision is
+    // reported alongside so the recalibration above stays
+    // auditable per run, not only in comments).
+    let motion_decisions = focus_motion_gate_decisions(sharp_off9, sharp_on9, sharp_static9);
+    let motion_ok = motion_decisions.passes_current_gate;
     println!(
-        "{{\"row\":\"focus_motion\",\"mode\":\"focus\",\"subject\":\"static_face\",\"camera\":\"moving_8_to_9_then_static\",\"face_sharpness_motion_off\":{},\"face_sharpness_motion_on_moving\":{},\"face_sharpness_motion_on_static\":{},\"documented_contribution_retained\":{},\"shutter_angle\":{},\"samples\":{}}}",
+        "{{\"row\":\"focus_motion\",\"mode\":\"focus\",\"subject\":\"static_face\",\"camera\":\"moving_8_to_9_then_static\",\"face_sharpness_motion_off\":{},\"face_sharpness_motion_on_moving\":{},\"face_sharpness_motion_on_static\":{},\"documented_contribution_retained\":{},\"motion_threshold\":{},\"motion_threshold_previous\":{},\"motion_threshold_version\":\"{}\",\"passes_previous_gate\":{},\"passes_current_gate\":{},\"absolute_drop\":{},\"relative_drop\":{},\"static_drift\":{},\"shutter_angle\":{},\"samples\":{}}}",
         fmt_opt(sharp_off9),
         fmt_opt(sharp_on9),
         fmt_opt(sharp_static9),
         motion_ok,
+        motion_decisions.threshold_current,
+        motion_decisions.threshold_previous,
+        motion_decisions.threshold_version,
+        motion_decisions.passes_previous_gate,
+        motion_decisions.passes_current_gate,
+        fmt_opt(motion_decisions.absolute_drop),
+        fmt_opt(motion_decisions.relative_drop),
+        fmt_opt(motion_decisions.static_drift),
         settings.motion_blur_shutter_angle,
         settings.motion_blur_samples
     );
@@ -3076,16 +3135,54 @@ fn run_protocol(
         && seek_ok
         && !comparison.requires_review
         && geometry_preserved;
-    // SAI-194: the headless-HDR depth-mapping limitation
-    // is listed only while it actually blocks (headless,
-    // or a windowed run that still fails to reverse).
-    let unsupported = if ctx.windowed && comparison.reversal {
+    // SAI-208: project both DOF capabilities separately.
+    // This run samples only the effective mechanism; the
+    // other mode is not_run here with its SAI-194 A/B
+    // outcome retained (custom pass / builtin blocked),
+    // never re-measured or merged into one verdict.
+    let capability_verdicts = project_dof_capability_verdicts(
+        effective_pass,
+        spike.custom_dof.then_some(comparison.reversal),
+        (!spike.custom_dof).then_some(comparison.reversal),
+        SAMPLE_COUNT,
+        presentation,
+        "image_target",
+        spike.msaa,
+    );
+    let capabilities_json = capability_verdicts
+        .iter()
+        .map(|v| {
+            format!(
+                "{{\"capability\":\"{}\",\"pass\":\"{}\",\"effective\":{},\"verdict\":\"{}\",\"sampled_this_run\":{},\"presentation\":\"{}\",\"target\":\"{}\",\"msaa\":\"{}\",\"sample_count\":{},\"evidence\":\"{}\"}}",
+                v.capability,
+                v.pass_id,
+                v.effective,
+                v.verdict,
+                v.sampled_this_run,
+                v.presentation,
+                v.render_target,
+                v.msaa,
+                v.sample_count,
+                if v.sampled_this_run {
+                    "this_run_focus_evidence"
+                } else {
+                    "sai194_ab_retained_not_sampled_this_run"
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    // SAI-208: the builtin depth-mapping limitation is
+    // listed unless the builtin itself reversed this
+    // run — a custom (headless or windowed) success never
+    // removes it, so it cannot read as builtin support.
+    let unsupported = if !spike.custom_dof && comparison.reversal {
         "[\"transparent_actors\",\"textures\",\"custom_shaders_user_text\",\"msaa\",\"particle_emission_sai172\",\"transport_not_exposed\"]"
     } else {
         "[\"transparent_actors\",\"textures\",\"custom_shaders_user_text\",\"msaa\",\"particle_emission_sai172\",\"transport_not_exposed\",\"bevy_dof_depth_mapping_headless_hdr\"]"
     };
     println!(
-        "{{\"row\":\"summary\",\"mode\":\"focus\",\"status\":\"{}\",\"preset_id\":\"{}\",\"sample_count\":{},\"first_affected_frame\":\"{}\",\"requires_review\":{},\"geometry_preserved\":{},\"motion_contribution_retained\":{},\"seek_no_stale_history\":{},\"focal_reversal_blocked\":{},\"passes\":[\"focus_plan_pre_job\",\"two_presets_24_samples_reversal\",\"bloom_on_off\",\"motion_static_subject\",\"cut_seek_no_stale\",\"pre_final_coverage_separate\"],\"unsupported\":{},\"user_shader_text\":false,\"total_ms\":{:.3}}}",
+        "{{\"row\":\"summary\",\"mode\":\"focus\",\"status\":\"{}\",\"preset_id\":\"{}\",\"sample_count\":{},\"first_affected_frame\":\"{}\",\"requires_review\":{},\"geometry_preserved\":{},\"motion_contribution_retained\":{},\"seek_no_stale_history\":{},\"focal_reversal_blocked\":{},\"dof_pass\":\"{}\",\"capabilities\":[{}],\"passes\":[\"focus_plan_pre_job\",\"two_presets_24_samples_reversal\",\"bloom_on_off\",\"motion_static_subject\",\"cut_seek_no_stale\",\"pre_final_coverage_separate\"],\"unsupported\":{},\"user_shader_text\":false,\"total_ms\":{:.3}}}",
         if pass { "pass" } else { "fail" },
         settings.preset_id,
         SAMPLE_COUNT,
@@ -3095,6 +3192,8 @@ fn run_protocol(
         motion_ok,
         seek_ok,
         !comparison.reversal,
+        effective_pass,
+        capabilities_json,
         unsupported,
         ms(total_start.elapsed())
     );
