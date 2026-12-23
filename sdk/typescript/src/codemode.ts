@@ -15,6 +15,9 @@ export const CODEMODE_COMPARE_SCHEMA = "saiakera.codemode-compare.v1";
 /** Schema identifier of one compact broker overlay result (SAI-180). */
 export const CODEMODE_OVERLAY_SCHEMA = "saiakera.codemode-overlay.v1";
 
+/** Schema identifier of one compact broker inspect result. */
+export const CODEMODE_INSPECT_SCHEMA = "saiakera.codemode-inspect.v1";
+
 /** Opaque evidence-reference prefix minted for overlay facts. */
 export const OVERLAY_DETAIL_PREFIX = "sai-overlay-detail/v1:";
 
@@ -104,6 +107,21 @@ export interface CodeModeCompareView {
   readonly budget: CodeModeBudgetView;
 }
 
+/**
+ * Granted timed-overlay profile published by `discover`
+ * (SAI-205): the board panel and sample the label sits on,
+ * and the predeclared position ids in declaration order.
+ * The first two ids are the primaries; the third, when
+ * declared, is the reserve (SAI-200). A consumer names
+ * positions from this list instead of hard-coding them.
+ * Absent (`null`) when the grant carries no overlay binding.
+ */
+export interface CodeModeOverlayProfileView {
+  readonly panel_ref: string;
+  readonly sample: number;
+  readonly positions: readonly string[];
+}
+
 /** `discover` result: grant profile + projected signatures. */
 export interface CodeModeDiscoverView {
   readonly project_id: string;
@@ -115,6 +133,8 @@ export interface CodeModeDiscoverView {
   readonly yaws_deg: readonly number[];
   readonly goals: readonly string[];
   readonly variants_limit: number;
+  /** Granted overlay profile, or `null` when none is bound. */
+  readonly overlay_profile?: CodeModeOverlayProfileView | null;
   readonly budget: CodeModeBudgetView;
 }
 
@@ -163,6 +183,20 @@ export interface CodeModeOverlayView {
   readonly picks: readonly CodeModeOverlayPickView[];
   readonly variants_requested: number;
   readonly images: 0;
+  readonly budget: CodeModeBudgetView;
+}
+
+/**
+ * Compact result of one broker `inspect` dispatch. The
+ * candidate is a compare fact or an overlay fact depending
+ * on the reference inspected; narrow with
+ * `"covered_subject_px" in candidate` (SAI-205) instead of
+ * casting — overlay facts carry that field, compare facts
+ * do not.
+ */
+export interface CodeModeInspectView {
+  readonly schema: typeof CODEMODE_INSPECT_SCHEMA;
+  readonly candidate: CodeModeCandidateView | CodeModeOverlayFactView;
   readonly budget: CodeModeBudgetView;
 }
 

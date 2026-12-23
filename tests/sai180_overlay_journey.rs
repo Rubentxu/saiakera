@@ -26,11 +26,14 @@
 //!    envelope, read-only job grant, replayed/conflicting job
 //!    idempotency keys, expired artifact handle (AC3).
 //! 5. The trusted client explicitly chooses the measured clear
-//!    position under a separate production job grant; only the
-//!    affected sample is recomposited (finish caption composite
-//!    over the reused base ids) and published as one job
-//!    artifact; world digest unchanged, zero new physics, zero
-//!    unrelated full-shot renders (AC4).
+//!    position under a separate production job grant; the one
+//!    regenerated subject frame feeds the measurement, the
+//!    finish caption composite and the delivered movie, which
+//!    the same single store job publishes and the test decodes
+//!    back (plate present only in the affected interval,
+//!    marker visible, boundary frames clean); world digest
+//!    unchanged, zero new physics, zero unrelated full-shot
+//!    renders (AC4, SAI-205).
 //!
 //! Counters are captured apart (AC5): MCP exchanges and bytes,
 //! broker calls/variants, samples, pixel reads, encodes, cache
@@ -56,9 +59,13 @@ use saiakera::finish::{
     certify_composite, fixture_scene, measure_fixture_frame,
 };
 use saiakera::geometry::{Budget, MeshData, ShapeDescriptor, meshgen};
+use saiakera::headless_encode::{
+    EncodeProfile, FfmpegEncoder, decode_all_frames, discover_encoder, encode_intention,
+};
 use saiakera::jobs::{
-    ExecPoint, FAKE_BACKEND, FakeRenderer, HANDLE_EXPIRED, IDEMPOTENCY_CONFLICT, JobError,
-    JobGrant, JobIntention, PERMISSION_DENIED, RenderBackend, RenderInput, input_digest,
+    DIGEST_MISMATCH, ExecPoint, FAKE_BACKEND, FakeRenderer, HANDLE_EXPIRED, IDEMPOTENCY_CONFLICT,
+    JobError, JobGrant, JobIntention, PERMISSION_DENIED, RenderBackend, RenderInput,
+    input_digest,
 };
 use saiakera::modules::ResolvedCamera;
 use saiakera::modules::meshview::{
@@ -66,7 +73,7 @@ use saiakera::modules::meshview::{
 };
 use saiakera::modules::rehearsal::{Rehearsal, ShotCamera};
 use saiakera::modules::{Assembly, Camera, CameraMode, Form, Instance, Road, resolve};
-use saiakera::operation::OperationContext;
+use saiakera::operation::{OperationContext, WorkUnits};
 use saiakera::procedural::{OrreryParams, ParameterValues};
 use saiakera::scene::Meter;
 use saiakera::storyboard::{
@@ -151,9 +158,12 @@ fn typed_board() -> (
     (session, manifest, document)
 }
 
-/// Real control ids of the finish fixture subject alone (the
-/// SAI-171 AC5 pattern): the reused base frame, drawn once.
-fn subject_control_ids() -> (Vec<u32>, u32) {
+/// The one regenerated subject frame (SAI-205): a single
+/// native mesh-view render whose ids *and* rgb feed both the
+/// broker measurement and the final composite, so no
+/// separately drawn laboratory mask can drift from the
+/// delivered pixels.
+fn subject_frame() -> (saiakera::modules::meshview::MeshViewFrame, u32) {
     let scene = fixture_scene(DecorationPlacement::Absent);
     let resolved = resolve(&scene);
     let camera = ResolvedCamera::new(&scene.camera).unwrap();
@@ -171,7 +181,14 @@ fn subject_control_ids() -> (Vec<u32>, u32) {
         .subject(saiakera::finish::FIXTURE_SUBJECT_INSTANCE)
         .unwrap()
         .render_id;
-    (control.ids, render_id)
+    (control, render_id)
+}
+
+/// Real control ids of the finish fixture subject alone (the
+/// SAI-171 AC5 pattern): the reused base frame, drawn once.
+fn subject_control_ids() -> (Vec<u32>, u32) {
+    let (frame, render_id) = subject_frame();
+    (frame.ids, render_id)
 }
 
 fn rect(x: u32, y: u32, width: u32, height: u32) -> CaptionRect {
@@ -631,8 +648,19 @@ fn sai180_ac2_core_strategy_reserve_gates_and_expiry() {
         "granted overlay projects: {}",
         result["typescript"]
     );
+    // SAI-205: the strategy names positions from the
+    // discovered profile (primaries first, reserve third),
+    // never from literals baked into the consumer.
+    let declared: Vec<String> = result["overlay_profile"]["positions"]
+        .as_array()
+        .expect("declared positions")
+        .iter()
+        .map(|p| p.as_str().expect("position id").to_string())
+        .collect();
+    let primaries: Vec<&str> = declared[..2].iter().map(String::as_str).collect();
+    let reserve_id: &str = &declared[2];
 
-    let first = client.overlay(&["pos-a", "pos-b"]);
+    let first = client.overlay(&primaries);
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["result"]["schema"], CODEMODE_OVERLAY_SCHEMA);
     assert_eq!(first["result"]["status"], "miss");
@@ -664,7 +692,7 @@ fn sai180_ac2_core_strategy_reserve_gates_and_expiry() {
     assert_eq!(inspected["result"]["candidate"]["id"], "pos-b");
     assert_eq!(inspected["result"]["candidate"]["status"], "crosses");
 
-    let second = client.overlay(&["pos-c"]);
+    let second = client.overlay(&[reserve_id]);
     assert_eq!(second["ok"], true, "{second}");
     assert_eq!(second["result"]["status"], "clear");
     assert_eq!(second["result"]["picks"][0]["id"], "pos-c");
@@ -750,8 +778,15 @@ fn sai180_ac2_core_strategy_reserve_gates_and_expiry() {
         "op-sai180-clear",
     );
     let mut client2 = Client::new(core2.clone());
-    client2.discover();
-    let first2 = client2.overlay(&["pos-a", "pos-b"]);
+    let found2 = client2.discover();
+    let declared2: Vec<String> = found2["result"]["overlay_profile"]["positions"]
+        .as_array()
+        .expect("declared positions")
+        .iter()
+        .map(|p| p.as_str().expect("position id").to_string())
+        .collect();
+    let primaries2: Vec<&str> = declared2[..2].iter().map(String::as_str).collect();
+    let first2 = client2.overlay(&primaries2);
     assert_eq!(first2["result"]["status"], "clear", "{first2}");
     assert_eq!(first2["result"]["picks"][0]["id"], "pos-b");
     let reserve2 = client2.overlay(&["pos-c"]);
@@ -1219,6 +1254,118 @@ fn sai180_ac3_job_grant_replay_and_expiry_stops() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Label plate rendered into the delivered movie (SAI-205):
+/// a near-white plate with a dark border — the pixels the
+/// opaque caption composite stands for. The subject colour
+/// and the background stay untouched outside the plate.
+const LABEL_PLATE_RGB: [u8; 3] = [248, 248, 244];
+const LABEL_BORDER_RGB: [u8; 3] = [24, 24, 24];
+
+/// Production publication backend for the AC4 acceptance
+/// job (SAI-205): named by its encode-profile digest like
+/// the SAI-178 jobs, it rasterizes the *same* regenerated
+/// subject frame the broker measured, paints the trusted
+/// label plate into the affected movie interval only, and
+/// encodes the delivered movie through the production
+/// ffmpeg encoder. The job store, not this glue, owns
+/// claim, publication and artifact identity.
+struct OverlayCompositeBackend {
+    backend_name: String,
+    profile: EncodeProfile,
+    base_rgb: Arc<Vec<u8>>,
+    rect: CaptionRect,
+    calls: Arc<AtomicUsize>,
+}
+
+impl OverlayCompositeBackend {
+    fn paint_plate(rgba: &mut [u8], width: usize, rect: CaptionRect) {
+        for row in rect.y..rect.y + rect.height {
+            for col in rect.x..rect.x + rect.width {
+                let border = col < rect.x + 3
+                    || col + 3 >= rect.x + rect.width
+                    || row < rect.y + 3
+                    || row + 3 >= rect.y + rect.height;
+                let colour = if border {
+                    LABEL_BORDER_RGB
+                } else {
+                    LABEL_PLATE_RGB
+                };
+                let at = (row as usize * width + col as usize) * 4;
+                rgba[at] = colour[0];
+                rgba[at + 1] = colour[1];
+                rgba[at + 2] = colour[2];
+                rgba[at + 3] = 255;
+            }
+        }
+    }
+}
+
+impl RenderBackend for OverlayCompositeBackend {
+    fn name(&self) -> &str {
+        &self.backend_name
+    }
+    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let total = input.count as usize;
+        assert_eq!(
+            total, self.profile.frames as usize,
+            "movie frame count must match the encode profile"
+        );
+        assert_eq!(input.fps, self.profile.fps);
+        ctx.charge_work(WorkUnits {
+            pixels: (self.profile.width as u64) * (self.profile.height as u64) * total as u64,
+            ..WorkUnits::default()
+        })?;
+        let width = self.profile.width as usize;
+        let mut encoder = FfmpegEncoder::start(&self.profile).map_err(|e| JobError {
+            code: e.code,
+            message: e.message,
+            path: e.path,
+        })?;
+        for index in 0..total {
+            let mut rgba = vec![0u8; self.profile.frame_bytes()];
+            for (src, dst) in self.base_rgb.chunks_exact(3).zip(rgba.chunks_exact_mut(4)) {
+                px_copy(dst, src);
+            }
+            // Boundary frames (first and last) carry no plate;
+            // the affected interval between them does.
+            if index >= 1 && index + 1 < total {
+                Self::paint_plate(&mut rgba, width, self.rect);
+            }
+            encoder.write_frame(&rgba).map_err(|e| JobError {
+                code: e.code,
+                message: e.message,
+                path: e.path,
+            })?;
+        }
+        encoder.finish().map_err(|e| JobError {
+            code: e.code,
+            message: e.message,
+            path: e.path,
+        })
+    }
+}
+
+fn px_copy(dst: &mut [u8], src: &[u8]) {
+    dst[0] = src[0];
+    dst[1] = src[1];
+    dst[2] = src[2];
+    dst[3] = 255;
+}
+
+fn decoded_px(frame: &[u8], width: usize, x: usize, y: usize) -> [i32; 3] {
+    let at = (y * width + x) * 4;
+    [
+        i32::from(frame[at]),
+        i32::from(frame[at + 1]),
+        i32::from(frame[at + 2]),
+    ]
+}
+
+fn colour_close(a: [i32; 3], b: [i32; 3], tolerance: i32) -> bool {
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= tolerance)
+}
+
 /// AC4: the trusted client explicitly chooses the measured
 /// clear position under its separate production grant. Only
 /// the affected sample is recomposited over the reused base
@@ -1236,24 +1383,64 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
         .to_string();
     let source_before = manifest.source_revision.clone();
 
-    // Host measurements over the reused base frame.
-    let (ids, subject_render_id) = subject_control_ids();
+    // One regenerated subject frame feeds everything
+    // (SAI-205): its ids are the measured mask, its ids are
+    // the composite source, and its rgb is the delivered
+    // movie's base. No second laboratory render stands in.
+    let (frame, subject_render_id) = subject_frame();
     let profile = OverlayProfile {
         panel_ref: panel.event_id.clone(),
         sample,
         width: saiakera::scene::W as u32,
         height: saiakera::scene::H as u32,
         subject_render_id,
-        base_ids: Arc::from(ids.clone().into_boxed_slice()),
+        base_ids: Arc::from(frame.ids.clone().into_boxed_slice()),
         positions: vec![pos_a(), pos_b_cross(), pos_c()],
     };
+    assert_eq!(
+        profile.base_ids.as_ref(),
+        frame.ids.as_slice(),
+        "measured mask is the delivered frame's ids"
+    );
     let fact_a = measure_overlay_position(&profile, &pos_a());
     let fact_c = measure_overlay_position(&profile, &pos_c());
     assert_eq!(fact_a.status, "crosses");
     assert_eq!(fact_c.status, "clear");
+    let subject_px = frame
+        .ids
+        .iter()
+        .filter(|&&id| id == subject_render_id)
+        .count() as u32;
+    assert_eq!(fact_c.subject_px, subject_px);
 
-    // Explicit trusted choice: the measured clear position.
-    let chosen = &pos_c();
+    // Changed-marker negative (AC2): if the protected marker
+    // moves under the chosen rectangle, the same position no
+    // longer measures clear and mints a different reference.
+    let mut changed_ids = frame.ids.clone();
+    for row in pos_c().rect.y..pos_c().rect.y + pos_c().rect.height {
+        let start = row as usize * profile.width as usize + pos_c().rect.x as usize;
+        changed_ids[start..start + pos_c().rect.width as usize].fill(subject_render_id);
+    }
+    let changed_profile = OverlayProfile {
+        base_ids: Arc::from(changed_ids.into_boxed_slice()),
+        ..profile.clone()
+    };
+    let changed_fact = measure_overlay_position(&changed_profile, &pos_c());
+    assert_eq!(changed_fact.status, "crosses", "changed marker must fail");
+    assert_eq!(
+        changed_fact.covered_subject_px,
+        pos_c().rect.width * pos_c().rect.height
+    );
+    assert_ne!(changed_fact.reference, fact_c.reference);
+
+    // Explicit trusted choice: the position the measurement
+    // actually cleared, looked up by its measured fact.
+    let chosen = profile
+        .positions
+        .iter()
+        .find(|p| p.id == fact_c.position_id)
+        .expect("chosen position declared")
+        .clone();
     let view_before = session.view().expect("board stands");
     let board_view = session
         .edit_caption(PANEL_INDEX, CORRECTED_CAPTION, &view_before.board_revision)
@@ -1271,9 +1458,18 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
         "geometry",
     )
     .expect("baseline frame");
-    let composite =
-        caption_composite_frame(&ids, &baseline, subject_render_id, &chosen.rect, "caption")
-            .expect("clear composite");
+    // The baseline measurement binds to the same frame: its
+    // subject counts are this frame's subject pixels.
+    assert_eq!(baseline.observation.visible_px, subject_px);
+    assert_eq!(baseline.observation.isolated_px, subject_px);
+    let composite = caption_composite_frame(
+        &frame.ids,
+        &baseline,
+        subject_render_id,
+        &chosen.rect,
+        "caption",
+    )
+    .expect("clear composite");
     assert_eq!(composite.key.sample, sample);
     assert_eq!(composite.key.representation, "finish");
     assert_eq!(composite.key.pass, "overlay-composite");
@@ -1294,9 +1490,14 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
 
     // The crossing position, composited for contrast, covers
     // exactly the measured pixels and no more.
-    let crossing =
-        caption_composite_frame(&ids, &baseline, subject_render_id, &pos_a().rect, "caption")
-            .expect("crossing composite");
+    let crossing = caption_composite_frame(
+        &frame.ids,
+        &baseline,
+        subject_render_id,
+        &pos_a().rect,
+        "caption",
+    )
+    .expect("crossing composite");
     let caption_px = crossing
         .observation
         .occluders
@@ -1326,15 +1527,56 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
     );
     assert_eq!(interval.reason, COMPOSITE_COVERAGE_UNAVAILABLE);
 
-    // One final artifact under the separate production grant:
-    // a single affected-sample job, executed once.
+    // One production job (SAI-205): the delivered movie for
+    // the panel's shot interval plus one boundary frame on
+    // each side. The reservation clock (`DATE`) and the
+    // 24 fps film clock are the ones the measurement used;
+    // the fake backend stays a component test in AC3 only.
     let dir = tmpdir("ac4");
+    let affected_len = (panel.shot_range[1] - panel.shot_range[0]) as usize;
+    let total_frames = affected_len + 2;
+    let mut profile = EncodeProfile::h264_broadcast_24();
+    profile.frames = total_frames as u32;
+    if discover_encoder(&profile.encoder).is_none() {
+        evidence(
+            "ac4_delivered_movie",
+            json!({
+                "verdict": "NOT_RUN",
+                "code": saiakera::headless_encode::ENCODER_UNAVAILABLE,
+                "encoder": profile.encoder,
+                "model_tokens": "NOT_RUN",
+            }),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
     let store = saiakera::jobs::JobStore::open(dir.join("jobs"), "sai180-journey", frames(1000))
         .expect("open store");
     let producer = JobGrant::owner(PRODUCER);
-    let intention = job_intention("sai180-ac4-key", &source_before, sample);
+    let intention = encode_intention(
+        "sai180-journey",
+        PRODUCER,
+        "sai180-ac4-key",
+        &source_before,
+        &profile,
+        RenderInput {
+            frame: panel.shot_range[0],
+            count: total_frames as u32,
+            fps: 24,
+            end_cm: 550,
+        },
+        frames(120),
+        EXPIRES,
+    );
     let submitted = store.submit(&intention, &producer, DATE).expect("submit");
-    let mut backend = CountingBackend::default();
+    let render_calls = Arc::new(AtomicUsize::new(0));
+    let mut backend = OverlayCompositeBackend {
+        backend_name: profile.backend_name(),
+        profile: profile.clone(),
+        base_rgb: Arc::new(frame.rgb.clone()),
+        rect: chosen.rect,
+        calls: Arc::clone(&render_calls),
+    };
     let outcome = store
         .execute(
             &submitted.view.job_id,
@@ -1346,8 +1588,7 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
         )
         .expect("execute");
     assert!(outcome.rendered);
-    assert_eq!(backend.calls(), 1, "exactly one affected render");
-    assert_eq!(backend.inputs.lock().unwrap()[0].frame, sample);
+    assert_eq!(render_calls.load(Ordering::SeqCst), 1, "one movie render");
     let replayed = store
         .execute(
             &submitted.view.job_id,
@@ -1362,7 +1603,7 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
         !replayed.rendered,
         "completed job replays without rendering"
     );
-    assert_eq!(backend.calls(), 1);
+    assert_eq!(render_calls.load(Ordering::SeqCst), 1);
     let path = store
         .open_artifact(&outcome.handle, &producer, DATE)
         .expect("verify artifact");
@@ -1372,6 +1613,113 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
         outcome.handle.blake3_hex
     );
     assert_eq!(artifact.len() as u64, outcome.handle.size_bytes);
+
+    // Decoded delivered pixels (AC3): the plate is present
+    // and uniform inside the affected interval, absent on
+    // both boundary frames, the marker stays visible at
+    // every measured subject pixel, and nothing outside the
+    // plate band changes.
+    let decoded = decode_all_frames(&artifact, profile.width, profile.height)
+        .expect("decode delivered movie");
+    assert_eq!(decoded.len(), total_frames, "every movie frame decodes");
+    let width = frame.width;
+    let plate = [
+        i32::from(LABEL_PLATE_RGB[0]),
+        i32::from(LABEL_PLATE_RGB[1]),
+        i32::from(LABEL_PLATE_RGB[2]),
+    ];
+    let mut plate_checked = 0usize;
+    for index in [1usize, total_frames / 2, total_frames - 2] {
+        for y in (chosen.rect.y + 8)..(chosen.rect.y + chosen.rect.height - 8) {
+            for x in (chosen.rect.x + 8)..(chosen.rect.x + chosen.rect.width - 8) {
+                let px = decoded_px(&decoded[index], width, x as usize, y as usize);
+                assert!(
+                    colour_close(px, plate, 24),
+                    "plate interior frame {index} at ({x},{y}): {px:?}"
+                );
+                plate_checked += 1;
+            }
+        }
+    }
+    assert!(
+        plate_checked > 100,
+        "plate interior sampled: {plate_checked}"
+    );
+    for index in [0usize, total_frames - 1] {
+        for y in (chosen.rect.y + 8)..(chosen.rect.y + chosen.rect.height - 8) {
+            for x in (chosen.rect.x + 8)..(chosen.rect.x + chosen.rect.width - 8) {
+                let px = decoded_px(&decoded[index], width, x as usize, y as usize);
+                assert!(
+                    !colour_close(px, plate, 24),
+                    "boundary frame {index} must carry no plate at ({x},{y}): {px:?}"
+                );
+            }
+        }
+    }
+    let mid = total_frames / 2;
+    let (mut outside_total, mut outside_changed) = (0usize, 0usize);
+    for y in 0..frame.height {
+        for x in 0..width {
+            let inside_band = x + 4 >= chosen.rect.x as usize
+                && x < (chosen.rect.x + chosen.rect.width + 4) as usize
+                && y + 4 >= chosen.rect.y as usize
+                && y < (chosen.rect.y + chosen.rect.height + 4) as usize;
+            if inside_band {
+                continue;
+            }
+            outside_total += 1;
+            let here = decoded_px(&decoded[mid], width, x, y);
+            let there = decoded_px(&decoded[0], width, x, y);
+            let drift = here
+                .iter()
+                .zip(&there)
+                .map(|(a, b)| (a - b).abs())
+                .max()
+                .unwrap_or(0);
+            if drift > 32 {
+                outside_changed += 1;
+            }
+        }
+    }
+    assert!(
+        outside_changed * 200 <= outside_total,
+        "outside plate band changed: {outside_changed}/{outside_total}"
+    );
+    let (mut marker_visible, mut marker_vs_base) = (0usize, 0usize);
+    for (index, &id) in frame.ids.iter().enumerate() {
+        if id != subject_render_id {
+            continue;
+        }
+        let (x, y) = (index % width, index / width);
+        let here = decoded_px(&decoded[mid], width, x, y);
+        let boundary = decoded_px(&decoded[0], width, x, y);
+        if colour_close(here, boundary, 32) {
+            marker_visible += 1;
+        }
+        let base = frame.rgb_at(x, y).expect("subject rgb");
+        let base = [i32::from(base[0]), i32::from(base[1]), i32::from(base[2])];
+        if colour_close(here, base, 40) {
+            marker_vs_base += 1;
+        }
+    }
+    assert_eq!(
+        marker_visible as u32, subject_px,
+        "protected marker stays visible in the delivered affected frame"
+    );
+    assert!(
+        (marker_vs_base as u32) * 100 >= subject_px * 99,
+        "marker pixels match the measured frame: {marker_vs_base}/{subject_px}"
+    );
+
+    // Tampered delivered bytes fail the store's own digest
+    // check on open; nothing is silently accepted.
+    let mut tampered = artifact.clone();
+    tampered[100] ^= 0xFF;
+    std::fs::write(&path, &tampered).expect("tamper artifact");
+    let tamper_err = store
+        .open_artifact(&outcome.handle, &producer, DATE)
+        .unwrap_err();
+    assert_eq!(tamper_err.code, DIGEST_MISMATCH, "{tamper_err:?}");
 
     // World unchanged: same source revision, same document
     // digest, and the recomposition touched no other panel.
@@ -1393,18 +1741,38 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
             "chosen_position": fact_c.position_id,
             "covered_subject_px_chosen": fact_c.covered_subject_px,
             "covered_subject_px_crossing": fact_a.covered_subject_px,
+            "covered_subject_px_changed_marker": changed_fact.covered_subject_px,
             "subject_px": fact_c.subject_px,
             "sample": sample,
+            "shot_range": panel.shot_range,
+            "movie_frames": total_frames,
+            "affected_movie_frames": [1, total_frames - 2],
+            "boundary_movie_frames": [0, total_frames - 1],
+            "label_dwell_s_at_24fps": (total_frames - 2) as f64 / 24.0,
+            "label_plate_rgb": LABEL_PLATE_RGB,
+            "label_plate_interior_checked_px": plate_checked,
+            "marker_visible_px_delivered": marker_visible,
+            "marker_vs_measured_frame_px": marker_vs_base,
+            "outside_plate_changed_px": outside_changed,
+            "outside_plate_total_px": outside_total,
             "job_id": submitted.view.job_id,
+            "backend": backend.backend_name,
+            "encode_profile_digest": profile.digest(),
             "artifact_digest": outcome.handle.blake3_hex,
             "artifact_bytes": artifact.len(),
-            "renders": backend.calls(),
-            "measured": ["caption_px", "artifact_digest", "world_digest"],
+            "renders": render_calls.load(Ordering::SeqCst),
+            "tampered_artifact_code": DIGEST_MISMATCH,
+            "measured": ["caption_px", "decoded_plate_px", "marker_visible_px", "artifact_digest", "world_digest"],
             "skipped": ["new_physics", "unrelated_renders", "other_panels"],
-            "unsupported": {"model_tokens": "NOT_RUN", "graphics_device": "NOT_RUN"},
+            "unsupported": {
+                "model_tokens": "NOT_RUN",
+                "graphics_device": "NOT_RUN",
+                "label_glyph_text": "NOT_RUN plate is the caption composite representation on this path",
+            },
             "counters": {
                 "pixel_reads": pixel_reads,
-                "encodes_on_overlay_path": 0,
+                "encodes_on_measurement_path": 0,
+                "movie_encodes": 1,
                 "physics_new": 0,
                 "unrelated_full_shot_renders": 0,
             },
@@ -1597,38 +1965,53 @@ const STRATEGY_SNIPPET: &str = r#"
 import { sai } from "./sdk.ts";
 const disc = await sai.discover();
 const ops: string = disc.operations.map((o) => o.name).join(",");
-const first = await sai.overlay({ positions: ["pos-a", "pos-b"], images: 0 });
+// SAI-205: positions come from the discovered grant profile
+// (primaries first, reserve third), never from literals.
+const declared: readonly string[] = disc.overlay_profile?.positions ?? [];
+const primaries: readonly string[] = declared.slice(0, 2);
+const reserve: string | undefined = declared[2];
+let firstStatus = "not_tried";
+let panelRef = "";
+let sample = -1;
 let secondStatus = "not_tried";
 let pick = "";
 let ref = "";
 let covered = -1;
-if (first.status === "miss") {
-  const second = await sai.overlay({ positions: ["pos-c"], images: 0 });
-  secondStatus = second.status;
-  pick = second.picks[0]?.id ?? "";
-  ref = second.picks[0]?.ref ?? "";
-  covered = second.positions[0]?.covered_subject_px ?? -1;
+if (primaries.length > 0) {
+  const first = await sai.overlay({ positions: [...primaries], images: 0 });
+  firstStatus = first.status;
+  panelRef = first.panel_ref;
+  sample = first.sample;
+  if (first.status === "miss" && reserve) {
+    const second = await sai.overlay({ positions: [reserve], images: 0 });
+    secondStatus = second.status;
+    pick = second.picks[0]?.id ?? "";
+    ref = second.picks[0]?.ref ?? "";
+    covered = second.positions[0]?.covered_subject_px ?? -1;
+  }
 }
 let inspectStatus = "not_tried";
 let inspectCovered = -1;
 if (ref) {
   const insp = await sai.inspect(ref);
-  inspectStatus = insp.candidate.status ?? "";
-  inspectCovered = (insp.candidate as any).covered_subject_px ?? -1;
+  const cand = insp.candidate;
+  inspectStatus = cand.status ?? "";
+  inspectCovered = "covered_subject_px" in cand ? cand.covered_subject_px : -1;
 }
 let accepted = false;
 if (pick) {
   const receipt = await sai.submit({
-    summary: "overlay first=" + first.status + " second=" + secondStatus + " pick=" + pick,
+    summary: "overlay first=" + firstStatus + " second=" + secondStatus + " pick=" + pick,
     evidence_refs: [ref],
     chosen: pick,
   });
   accepted = receipt.accepted;
 }
 console.log("SAI158_RESULT:" + JSON.stringify({
-  first: first.status, second: secondStatus, pick, covered,
+  first: firstStatus, second: secondStatus, pick, covered,
   inspectStatus, inspectCovered, accepted, ops,
-  panel_ref: first.panel_ref, sample: first.sample,
+  panel_ref: panelRef, sample,
+  declared: declared.join(","),
 }));
 "#;
 
@@ -1704,9 +2087,23 @@ fn sai180_ac2_live_guest_strategy_real_sandbox() {
         "stderr: {}",
         outcome.guest_stderr
     );
+    // SAI-205: the guest strategy carries no hard-coded
+    // position ids and no unsafe casts; it reads the
+    // declared positions from `discover` at runtime.
+    for literal in ["\"pos-a\"", "\"pos-b\"", "\"pos-c\""] {
+        assert!(
+            !STRATEGY_SNIPPET.contains(literal),
+            "guest snippet hard-codes {literal}"
+        );
+    }
+    assert!(
+        !STRATEGY_SNIPPET.contains("as any"),
+        "guest snippet casts unsafely"
+    );
     let result = outcome.guest_result.clone().expect("guest result line");
     assert_eq!(result["first"], "miss", "{result}");
     assert_eq!(result["second"], "clear", "{result}");
+    assert_eq!(result["declared"], "pos-a,pos-b,pos-c", "{result}");
     assert_eq!(result["pick"], "pos-c", "{result}");
     assert_eq!(result["covered"], 0, "{result}");
     assert_eq!(result["inspectStatus"], "clear", "{result}");

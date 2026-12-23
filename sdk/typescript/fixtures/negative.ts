@@ -4,6 +4,8 @@
 // still rejected — if a brand ever stops distinguishing, the
 // corresponding directive becomes unused and the check fails.
 import {
+  CodeModeInspectView,
+  CodeModeOverlayArgs,
   Degree,
   DescribeCard,
   EffectiveRevision,
@@ -109,3 +111,26 @@ void wrongAngularUnit;
 void wrongRevisionHandle;
 void wrongIdHandle;
 void wrongSeed;
+
+// Code Mode overlay surface (SAI-205): images stay literal
+// 0, positions stay string ids, and overlay coverage is
+// only readable after narrowing the inspect candidate.
+declare const codemodeInspectView: CodeModeInspectView;
+
+function wrongOverlaySurface(): void {
+  // @ts-expect-error overlay args admit only literal images: 0
+  const wrongImages: CodeModeOverlayArgs = { positions: ["p"], images: 1 };
+  // @ts-expect-error overlay positions are string ids, not numbers
+  const wrongPositions: CodeModeOverlayArgs = { positions: [42], images: 0 };
+  void wrongImages;
+  void wrongPositions;
+}
+
+function wrongInspectCoverage(): number {
+  const cand = codemodeInspectView.candidate;
+  // @ts-expect-error compare facts have no covered_subject_px; narrow with `in` first
+  return cand.covered_subject_px;
+}
+
+void wrongOverlaySurface;
+void wrongInspectCoverage;

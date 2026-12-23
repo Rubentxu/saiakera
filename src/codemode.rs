@@ -1842,7 +1842,7 @@ pub fn project_typescript_signatures(grant: &CodeModeGrant) -> String {
         out.push_str(&format!("declare function {};\n", projected_signature(func)));
     }
     out.push_str(
-        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\n",
+        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\ninterface OverlayProfileView { panel_ref: string; sample: number; positions: string[] }\ninterface DiscoverView { project_id: string; revision: string; subject: string; operations: { name: string; signature: string }[]; typescript: string; heights_m: number[]; yaws_deg: number[]; goals: string[]; variants_limit: number; overlay_profile?: OverlayProfileView | null; budget: BudgetView }\ninterface InspectView { schema: string; candidate: CandidateView | OverlayFactView; budget: BudgetView }\n",
     );
     out
 }
@@ -1866,20 +1866,22 @@ export interface CandidateView {
 }
 export interface PickView { id: string; yaw_deg: number; height_m: number; goals: string[]; ref: string; worst_fraction: number; worst_frame: number | null }
 export interface AttemptView { height_m: number; status: string; revision: string; candidates: CandidateView[]; gaps: number }
-export interface BudgetView { variants_used: number; variants_limit: number; calls_used: number; calls_limit: number }
+export interface BudgetView { variants_used: number; variants_limit: number; calls_used: number; calls_limit: number; samples_used?: number; parent_operation_id: string }
 export interface CompareView {
   schema: string; status: string; revision: string;
   attempts: AttemptView[]; picks: PickView[];
   variants_requested: number; variants_evaluated: number;
   images: 0; claim: string; budget: BudgetView;
 }
+export interface OverlayProfileView { panel_ref: string; sample: number; positions: string[] }
 export interface DiscoverView {
   project_id: string; revision: string; subject: string;
   operations: { name: string; signature: string }[];
   typescript: string; heights_m: number[]; yaws_deg: number[];
-  goals: string[]; variants_limit: number; budget: BudgetView;
+  goals: string[]; variants_limit: number;
+  overlay_profile?: OverlayProfileView | null; budget: BudgetView;
 }
-export interface InspectView { candidate: CandidateView; budget: BudgetView }
+export interface InspectView { schema: string; candidate: CandidateView | OverlayFactView; budget: BudgetView }
 export interface OverlayArgs { positions: string[]; images: 0 }
 export interface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }
 export interface OverlayPickView { id: string; ref: string; covered_subject_px: number }
@@ -1905,6 +1907,14 @@ export function nextBrokerSeq(): number {
   return seq;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isSuccess<T>(value: unknown): value is { ok: true; result: T } {
+  return isRecord(value) && value.ok === true && "result" in value;
+}
+
 async function call<T>(func: string, args: unknown): Promise<T> {
   seq = nextBrokerSeq();
   const body = { v: 1, seq, nonce: crypto.randomUUID(), fn: func, revision, args };
@@ -1913,9 +1923,13 @@ async function call<T>(func: string, args: unknown): Promise<T> {
     headers: { "content-type": "application/json", "x-sai158-token": token },
     body: JSON.stringify(body),
   });
-  const j: any = await res.json();
-  if (!j.ok) throw new BrokerError(String(j.code), String(j.message));
-  return j.result as T;
+  const j: unknown = await res.json();
+  if (!isSuccess<T>(j)) {
+    const code = isRecord(j) && typeof j.code === "string" ? j.code : "broker_error";
+    const message = isRecord(j) && typeof j.message === "string" ? j.message : "broker call failed";
+    throw new BrokerError(code, message);
+  }
+  return j.result;
 }
 
 export const sai = {

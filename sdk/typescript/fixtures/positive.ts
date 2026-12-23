@@ -5,6 +5,10 @@ import {
   AuthoringPlan,
   BaseRevision,
   ClockRangeResult,
+  CodeModeDiscoverView,
+  CodeModeInspectView,
+  CodeModeOverlayArgs,
+  CodeModeOverlayView,
   DescribeCard,
   Degree,
   EffectiveRevision,
@@ -129,3 +133,36 @@ void readRange;
 void cameraAngles;
 void revisions;
 void handles;
+
+// Code Mode overlay correction (SAI-205): a consumer of the
+// published SDK types only — no casts, no repository
+// internals. Positions come from the discovered grant
+// profile; overlay coverage is read by narrowing the
+// inspect candidate with `in`, never by casting it.
+declare const codemodeDiscover: () => Promise<CodeModeDiscoverView>;
+declare const codemodeOverlay: (args: CodeModeOverlayArgs) => Promise<CodeModeOverlayView>;
+declare const codemodeInspect: (ref: string) => Promise<CodeModeInspectView>;
+
+async function overlayCorrectionConsumer(): Promise<number> {
+  const disc = await codemodeDiscover();
+  const declared = disc.overlay_profile?.positions ?? [];
+  if (declared.length < 3) {
+    return -1;
+  }
+  const primaries = declared.slice(0, 2);
+  const reserve = declared[2] ?? "";
+  const first = await codemodeOverlay({ positions: [...primaries], images: 0 });
+  if (first.status !== "miss") {
+    return -1;
+  }
+  const second = await codemodeOverlay({ positions: [reserve], images: 0 });
+  const pick = second.picks[0];
+  if (!pick) {
+    return -1;
+  }
+  const insp = await codemodeInspect(pick.ref);
+  const cand = insp.candidate;
+  return "covered_subject_px" in cand ? cand.covered_subject_px : -1;
+}
+
+void overlayCorrectionConsumer;
