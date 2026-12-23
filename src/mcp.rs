@@ -37,8 +37,15 @@
 //! measuring tools at every frame boundary; cancellation arriving
 //! before dispatch is honored as before, while a cancellation that
 //! arrives mid-computation cannot interrupt this single-threaded
-//! ordered loop (declared limit, unchanged). `saiakera_discover`
-//! publishes these limits under `limits`.
+//! ordered loop (declared limit, unchanged for the synchronous
+//! tools: their per-call token has no clone outside the loop, so
+//! only the parent deadline and budget checkpoints bound them).
+//! SAI-221 validated that limit against this loop and resolves
+//! the obsolete-computation case through the authorized jobs
+//! route below, whose worker runs under the same shared budget
+//! but observes a recorded cancellation at its next checkpoint
+//! (see [`crate::jobs`]). `saiakera_discover` publishes these
+//! limits under `limits`.
 //!
 //! **Parent allowance (SAI-146).** A `tools/call` may carry an
 //! optional `operation_id` string in its JSON-RPC `params` (never
@@ -61,7 +68,18 @@
 //! principal `mcp-host` as owner and the granted actions as its
 //! grant. A status-only grant reads status and can never submit
 //! or cancel. No remote or paid call occurs on any path; the
-//! render backends are the local ones of `crate::jobs`.
+//! render backends are the local ones of `crate::jobs`. A job
+//! running in any client (this server's synchronous submit, the
+//! CLI or an embedder) that becomes obsolete is stopped through
+//! this same grant-checked `saiakera_job_cancel` (or its CLI
+//! mirror) from another client: the worker observes the
+//! recorded cancellation at its next operation checkpoint,
+//! within the jobs worker poll interval plus one checkpoint
+//! (SAI-221), publishes no partial success and charges no
+//! refund against the parent allowance. Within this single
+//! session a submit already running cannot be cancelled by a
+//! pipelined notification — the declared synchronous limit
+//! above — only by another client over the same store.
 //!
 //! **Reviewed recipes (SAI-156).** One additional read-only
 //! tool, `saiakera_run_recipe`, runs the reviewed recipes
@@ -5128,8 +5146,11 @@ fn read_line_bounded<R: Read>(
 
 /// Drains without blocking the complete lines already in the stdin buffer: cancellations register immediately (also valid for requests still
 /// queued) and the rest passes to the queue in order. This makes cancellation cooperative between messages: a request cancelled before
-/// dispatch is neither computed nor answered. Cancellation mid-computation does not interrupt the compute in this increment (declared);
-/// the service stays usable afterwards. Since SAI-048 the drained
+/// dispatch is neither computed nor answered. Cancellation mid-computation does not interrupt a synchronous tool in this
+/// loop (declared limit; SAI-221 routes obsolete *job* computations
+/// through the grant-checked jobs cancellation instead, whose
+/// worker polls its ledger checkpoint while rendering); the
+/// service stays usable afterwards. Since SAI-048 the drained
 /// lines obey the same message cap: an oversized buffered line is
 /// queued as [`PendingLine::TooLarge`], never for dispatch.
 fn drain_buffered<R: Read>(

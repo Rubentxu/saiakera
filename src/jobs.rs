@@ -94,6 +94,27 @@
 //! the same guard exposed for embedders whose worker runs in
 //! another process).
 //!
+//! **Stopping a running worker (SAI-221).** An explicit,
+//! grant-checked [`JobStore::cancel`] from any other client or
+//! process (the `job cancel` CLI, the MCP `saiakera_job_cancel`
+//! tool or a second store handle) is observed by the worker
+//! still rendering: [`JobStore::execute`] polls the ledger at
+//! most every [`WORKER_CANCEL_POLL_INTERVAL`] and, when the
+//! claim's generation is superseded or the job leaves
+//! `running`, cancels the attempt's operation token. A backend
+//! that consults its [`crate::operation::OperationContext`] at
+//! its charge boundaries — as every shipped backend does —
+//! therefore aborts at its next checkpoint, within one poll
+//! interval plus one backend checkpoint interval, and
+//! `execute` additionally checks the context after the render
+//! and before publication, so a cancellation landing in the
+//! final chunk publishes nothing either. An unauthorized
+//! cancel attempt changes no generation, so it never stops
+//! the worker. Stopping charges nothing and refunds nothing:
+//! work already executed stays charged to the shared parent
+//! allowance, exactly as an embedder-initiated cancellation
+//! through the same token behaves.
+//!
 //! **Publication.** Rendering produces bytes in memory; the
 //! draft is published next to the store by `publish`'s
 //! temp-plus-hard-link pattern and only then recorded in the
@@ -127,7 +148,8 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Identifier of the persisted jobs-ledger schema.
@@ -142,6 +164,14 @@ pub const LOCK_FILE: &str = "jobs.json.lock";
 pub const FAKE_BACKEND: &str = "fake-render-v1";
 /// Name of the real local CPU backend (one `render::rgb` view).
 pub const CPU_BACKEND: &str = "cpu-render-v1";
+/// How often a running [`JobStore::execute`] worker re-reads
+/// its ledger record while rendering (SAI-221): at most this
+/// interval passes between an authorized cancellation (or
+/// reconciliation) of the claimed job and the worker
+/// cancelling its operation token. The effective stop bound
+/// is this interval plus the backend's own interval between
+/// operation-context checkpoints.
+pub const WORKER_CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The job arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
@@ -1892,6 +1922,91 @@ fn is_cancellation(code: &str) -> bool {
         || code == crate::operation::OPERATION_DEADLINE_EXCEEDED
 }
 
+/// RAII watcher of one claimed execution (SAI-221): while the
+/// worker renders, a side thread re-reads the ledger at most
+/// every [`WORKER_CANCEL_POLL_INTERVAL`] (single non-blocking
+/// lock attempts, so a contended poll is simply skipped) and
+/// cancels the attempt's operation token when the claim's
+/// generation is superseded or the job is no longer
+/// `running` — exactly what an authorized
+/// [`JobStore::cancel`] (or a reconciliation) records. The
+/// backend then aborts at its next operation-context
+/// checkpoint; stages after the render re-check the context
+/// before publishing. Dropping the guard — on success and on
+/// every early return alike — stops and joins the thread, so
+/// no poll outlives its execution.
+struct CancelWatcher {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CancelWatcher {
+    fn spawn(
+        store: &JobStore,
+        job_id: &str,
+        generation: u64,
+        token: crate::operation::CancellationToken,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let store = store.clone();
+        let job_id = job_id.to_string();
+        let handle = std::thread::spawn(move || {
+            while !thread_stop.load(Ordering::SeqCst) {
+                std::thread::sleep(WORKER_CANCEL_POLL_INTERVAL);
+                if thread_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Some(ledger) = store.try_load_current() else {
+                    continue;
+                };
+                let superseded = ledger.find(&job_id).is_none_or(|record| {
+                    record.generation != generation || record.state != JobState::Running
+                });
+                if superseded {
+                    token.cancel();
+                    break;
+                }
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for CancelWatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl JobStore {
+    /// The ledger as it is right now, or `None` when the store
+    /// lock is contended or the read fails: one non-blocking
+    /// attempt, for the cancellation watcher (SAI-221), which
+    /// polls again on the next tick instead of queueing behind
+    /// another client's mutation.
+    fn try_load_current(&self) -> Option<JobsLedger> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.lock_path())
+            .ok()?;
+        match try_lock_file(&file) {
+            LockAttempt::Acquired => {
+                let _lock = StoreLock { file };
+                self.load_locked().ok()
+            }
+            _ => None,
+        }
+    }
+}
+
 impl JobStore {
     /// Marks the claim `generation` abandoned as `unknown`
     /// (uncertain outcome, quota kept). Best-effort: a newer
@@ -2020,7 +2135,14 @@ impl JobStore {
     /// `complete` without the single verified publication. A
     /// second execute over a live `running` claim is refused
     /// (`job_running`); reconcile first. Executing a `complete`
-    /// job replays its receipt without rendering.
+    /// job replays its receipt without rendering. While the
+    /// claim is held, an authorized [`Self::cancel`] (or
+    /// reconciliation) from another client cancels this
+    /// attempt's context within [`WORKER_CANCEL_POLL_INTERVAL`]
+    /// plus the backend's next checkpoint (SAI-221); the job
+    /// then reads as the cancelling client recorded it
+    /// (`cancelled`), never `complete`, and this call returns
+    /// the cancellation error without publishing.
     #[allow(clippy::too_many_arguments)]
     pub fn execute(
         &self,
@@ -2101,6 +2223,12 @@ impl JobStore {
             (intention, generation, prior_draft)
         };
         let principal = grant.principal.clone();
+        // SAI-221: an authorized cancellation recorded by
+        // another client while this worker renders cancels
+        // the attempt's token within one poll interval; the
+        // backend aborts at its next checkpoint. The guard
+        // joins the watcher on every return path below.
+        let _watcher = CancelWatcher::spawn(self, job_id, generation, ctx.token().clone());
         if let Err(e) = hook(ExecPoint::AfterClaim) {
             self.mark_unknown(job_id, generation, date, &principal);
             return Err(e);
@@ -2144,6 +2272,13 @@ impl JobStore {
                 }
             }
             rendered = true;
+            // SAI-221: a cancellation that landed during the
+            // render's final chunk (after the backend's last
+            // checkpoint) still publishes nothing.
+            if let Err(e) = ctx.check().map_err(JobError::from) {
+                self.mark_unknown(job_id, generation, date, &principal);
+                return Err(e);
+            }
             if let Err(e) = hook(ExecPoint::BeforeCompletion) {
                 self.mark_unknown(job_id, generation, date, &principal);
                 return Err(e);
@@ -2175,7 +2310,14 @@ impl JobStore {
         let found = bytes.expect("bytes to publish");
         let digest = blake3::hash(&found).to_hex().to_string();
 
-        // Publication (unlocked link, fenced mark).
+        // Publication (unlocked link, fenced mark). SAI-221:
+        // re-check the context first, so a cancellation that
+        // landed while the draft was recorded links nothing;
+        // the fence below remains the publication guard.
+        if let Err(e) = ctx.check().map_err(JobError::from) {
+            self.mark_unknown(job_id, generation, date, &principal);
+            return Err(e);
+        }
         if let Err(e) = self.link_artifact(&artifact_path, &found, &digest) {
             self.mark_unknown(job_id, generation, date, &principal);
             return Err(e);

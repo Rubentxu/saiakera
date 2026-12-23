@@ -817,3 +817,288 @@ fn cli_job_submit_status_and_cancel_match_the_library() {
     assert_eq!(report["job"]["state"], "complete");
     cleanup(&dir);
 }
+
+/// SAI-221: a real long local computation (the shipped fake
+/// renderer driven chunk by chunk under one claimed job, every
+/// chunk charging the shared parent budget) is stopped through
+/// the authorized `cancel` route from a second client, within
+/// the measured checkpoint bound. Unauthorized cancel attempts
+/// (status-only grant, stranger owner) are rejected and the
+/// computation runs on; the authorized cancel stops it at the
+/// next checkpoint, publishes no partial success, charges no
+/// refund or renewal against the parent allowance, and leaves
+/// an unrelated completed job, its approved artifact and a
+/// later short synchronous execution untouched.
+#[test]
+fn authorized_cancel_stops_long_running_job_within_measured_bound() {
+    use saiakera::operation::{
+        CancellationToken, OPERATION_CANCELLED, OperationRegistry, ResourceAllowance,
+    };
+    use std::time::{Duration, Instant};
+
+    /// Long local computation: repeated real renders of the
+    /// shipped fake backend, one operation-charged chunk at a
+    /// time, so cancellation lands at a genuine checkpoint.
+    struct LongFakeBackend {
+        chunks: Arc<AtomicUsize>,
+        total: usize,
+    }
+    impl RenderBackend for LongFakeBackend {
+        fn name(&self) -> &str {
+            FAKE_BACKEND
+        }
+        fn render(
+            &mut self,
+            input: &RenderInput,
+            ctx: &OperationContext,
+        ) -> Result<Vec<u8>, JobError> {
+            let mut last = Vec::new();
+            for _ in 0..self.total {
+                last = FakeRenderer.render(input, ctx)?;
+                self.chunks.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(last)
+        }
+    }
+
+    let dir = tmpdir("sai221-stop");
+    let store = open(&dir);
+
+    // The unrelated approved artifact: a short synchronous job
+    // that completes before the long computation starts.
+    let short_id = store
+        .submit(&intention("k-short", FAKE_BACKEND, input()), &owner(), DATE)
+        .expect("submit short job")
+        .view
+        .job_id;
+    let mut short_backend = CountingBackend::default();
+    let short_done = store
+        .execute(
+            &short_id,
+            &owner(),
+            &mut short_backend,
+            &OperationContext::with_default_budget(),
+            DATE,
+            &mut no_hook(),
+        )
+        .expect("short synchronous job completes");
+    assert_eq!(short_done.view.state, JobState::Complete);
+    let short_digest = short_done.handle.blake3_hex.clone();
+
+    // The long job (a distinct input, hence a distinct job),
+    // executed on a worker thread under the shared parent
+    // allowance of its operation registry entry.
+    let long_id = store
+        .submit(
+            &intention(
+                "k-long",
+                FAKE_BACKEND,
+                RenderInput {
+                    frame: 400,
+                    ..input()
+                },
+            ),
+            &owner(),
+            DATE,
+        )
+        .expect("submit long job")
+        .view
+        .job_id;
+    let planned_chunks = 300_000usize;
+    let chunks = Arc::new(AtomicUsize::new(0));
+    let registry = Arc::new(OperationRegistry::new());
+    let allowance = ResourceAllowance {
+        samples: 10_000_000,
+        ..ResourceAllowance::unlimited()
+    };
+    let token = CancellationToken::new();
+    let live_token = token.clone();
+    let worker = {
+        let chunks = chunks.clone();
+        let registry = registry.clone();
+        let worker_store = store.clone();
+        let worker_id = long_id.clone();
+        std::thread::spawn(move || {
+            let mut backend = LongFakeBackend {
+                chunks,
+                total: planned_chunks,
+            };
+            let mut hook = |_: ExecPoint| Ok(());
+            worker_store.execute_registered(
+                &worker_id,
+                &owner(),
+                &mut backend,
+                &registry,
+                allowance,
+                token,
+                DATE,
+                &mut hook,
+            )
+        })
+    };
+
+    // Wait until the worker is genuinely mid-computation.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while chunks.load(Ordering::SeqCst) < 300 {
+        assert!(Instant::now() < deadline, "worker never started rendering");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        open(&dir).status(&long_id, &owner()).expect("status").state,
+        JobState::Running
+    );
+
+    // Negative controls: a status-only grant and a stranger
+    // cannot cancel, and the computation visibly runs on.
+    let canceller = open(&dir);
+    let denied = canceller
+        .cancel(
+            &long_id,
+            &JobGrant::status_only("alice"),
+            DATE,
+            "obsolete_superseded",
+        )
+        .expect_err("status alone cannot cancel a running job");
+    assert_eq!(denied.code, saiakera::jobs::PERMISSION_DENIED);
+    let denied = canceller
+        .cancel(
+            &long_id,
+            &JobGrant::owner("mallory"),
+            DATE,
+            "obsolete_superseded",
+        )
+        .expect_err("a stranger cannot cancel the owner's job");
+    assert_eq!(denied.code, saiakera::jobs::PERMISSION_DENIED);
+    let before = chunks.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(120));
+    let after_denied = chunks.load(Ordering::SeqCst);
+    assert!(
+        after_denied > before,
+        "unauthorized cancels changed nothing: worker still rendering ({before} -> {after_denied} chunks)"
+    );
+    assert_eq!(
+        canceller.status(&long_id, &owner()).expect("status").state,
+        JobState::Running,
+        "the denied attempts left the claim running"
+    );
+
+    // Authorized cancel from the second client: measure until
+    // the worker's execution actually returns.
+    let stop_clock = Instant::now();
+    let cancelled = canceller
+        .cancel(&long_id, &owner(), DATE, "obsolete_superseded")
+        .expect("owner cancels the obsolete computation");
+    assert!(cancelled.applied);
+    assert_eq!(cancelled.view.state, JobState::Cancelled);
+    let outcome = worker.join().expect("worker thread joins");
+    let stop_bound = stop_clock.elapsed();
+    let stopped_chunks = chunks.load(Ordering::SeqCst);
+    eprintln!(
+        "SAI-221 measured cancel-to-stop bound: {stop_bound:?} \
+         (chunks completed: {stopped_chunks}, planned: {planned_chunks}, poll: {:?})",
+        saiakera::jobs::WORKER_CANCEL_POLL_INTERVAL
+    );
+    let err = outcome.expect_err("the stopped worker publishes no success");
+    assert_eq!(err.code, OPERATION_CANCELLED);
+    assert!(
+        stop_bound < Duration::from_millis(1500),
+        "stopped within the measured checkpoint bound, not the full render: {stop_bound:?}"
+    );
+    assert!(
+        live_token.is_cancelled(),
+        "the ledger cancellation reached the attempt token"
+    );
+    assert!(
+        stopped_chunks < planned_chunks / 10,
+        "stopped early: {stopped_chunks} of {planned_chunks} planned chunks ran"
+    );
+
+    // No partial success: cancelled, no handle, no draft.
+    let view = canceller.status(&long_id, &owner()).expect("status");
+    assert_eq!(view.state, JobState::Cancelled);
+    assert_eq!(view.artifact, None, "no partial artifact is published");
+    assert_eq!(view.draft, None, "the aborted render left no draft");
+
+    // Parent budget preserved: executed chunks stay charged
+    // (within the aborting chunk), the allowance is unchanged,
+    // and re-executing the cancelled job charges nothing more.
+    let budget = registry
+        .budget_for(&long_id, allowance)
+        .expect("parent budget survives the cancel");
+    let usage = budget.usage();
+    assert_eq!(usage.samples.limit, 10_000_000, "allowance not renewed");
+    assert!(
+        (usage.samples.used as usize) >= stopped_chunks
+            && (usage.samples.used as usize) <= stopped_chunks + 1,
+        "charged work stands, nothing refunded: used {} after {stopped_chunks} chunks",
+        usage.samples.used
+    );
+    let mut backend = CountingBackend::default();
+    let refused = canceller
+        .execute(
+            &long_id,
+            &owner(),
+            &mut backend,
+            &OperationContext::with_shared_budget(CancellationToken::new(), budget.clone()),
+            DATE,
+            &mut no_hook(),
+        )
+        .expect_err("a cancelled job never runs again");
+    assert_eq!(refused.code, saiakera::jobs::INVALID_STATE);
+    assert_eq!(backend.calls(), 0);
+    assert_eq!(
+        budget.usage().samples.used,
+        usage.samples.used,
+        "the refused re-execution charged nothing"
+    );
+
+    // The unrelated job and its approved artifact are intact.
+    let short_view = canceller.status(&short_id, &owner()).expect("short status");
+    assert_eq!(short_view.state, JobState::Complete);
+    assert_eq!(
+        short_view.artifact.expect("handle survives").blake3_hex,
+        short_digest
+    );
+    let short_path = canceller
+        .open_artifact(&short_done.handle, &owner(), DATE)
+        .expect("approved artifact still opens");
+    let short_bytes = std::fs::read(&short_path).expect("read approved artifact");
+    assert_eq!(
+        blake3::hash(&short_bytes).to_hex().to_string(),
+        short_digest,
+        "the approved artifact bytes are unchanged"
+    );
+
+    // A short synchronous execution after the stop retains its
+    // behaviour: it runs and completes normally.
+    let after_id = store
+        .submit(
+            &intention(
+                "k-after",
+                FAKE_BACKEND,
+                RenderInput {
+                    frame: 300,
+                    ..input()
+                },
+            ),
+            &owner(),
+            DATE,
+        )
+        .expect("submit after the stop")
+        .view
+        .job_id;
+    let mut after_backend = CountingBackend::default();
+    let after_done = store
+        .execute(
+            &after_id,
+            &owner(),
+            &mut after_backend,
+            &OperationContext::with_default_budget(),
+            DATE,
+            &mut no_hook(),
+        )
+        .expect("short job after the stop completes");
+    assert_eq!(after_done.view.state, JobState::Complete);
+    assert!(after_done.rendered);
+    cleanup(&dir);
+}

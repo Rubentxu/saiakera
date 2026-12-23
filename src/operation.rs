@@ -393,7 +393,12 @@ impl Serialize for OperationError {
 /// the seam embedders and tests drive; no signal handler is wired in
 /// the CLI (that would need a new crate or unsafe FFI — see the CLI
 /// help), so a killed process publishes nothing simply because
-/// publication only follows a completed computation.
+/// publication only follows a completed computation. The jobs
+/// worker (SAI-221) is one such owner: while a claimed render
+/// runs, its watcher cancels this token when an authorized
+/// ledger cancellation supersedes the claim, so the backend
+/// aborts at its next charged boundary without the shared
+/// budget being refunded or renewed.
 #[derive(Clone, Debug, Default)]
 pub struct CancellationToken(Arc<AtomicBool>);
 
