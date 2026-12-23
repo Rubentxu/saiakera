@@ -310,6 +310,13 @@
 //!   cost, reuse diffs) with no graphical dependency; the
 //!   optional `vector-render` feature adds one headless CPU
 //!   rasterizer ([`vector::render`]) behind the same boundary.
+//! - [`provider_lifecycle`] (SAI-226): the shared provider
+//!   lifecycle contract (discover, read-only plan, verify,
+//!   activate, rollback) naming the concrete SAI-214/215/216
+//!   seams, with desired profiles kept separate from
+//!   observed instances; the FFmpeg provider delegates to
+//!   the existing scans unchanged and a future optional
+//!   Media provider implements the same adapter seam.
 pub mod academy;
 pub mod animatic;
 pub mod authorization;
@@ -353,6 +360,7 @@ pub mod planner;
 pub mod procedural;
 pub mod processing;
 pub mod project;
+pub mod provider_lifecycle;
 pub mod publish;
 pub mod quality_profile;
 pub mod received;
