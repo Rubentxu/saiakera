@@ -1,0 +1,328 @@
+{
+ "schema": "saiakera.sai244-gpu-journey-evidence.v1",
+ "task": "SAI-244 (A01) - Certify a real installed GPU creative journey",
+ "date": "2026-12-24",
+ "base_revision": "1a27a807a0822363651319e74c568c613b6c7c0f (origin/main); branch feat/sai-244, single commit, no push",
+ "binary": {
+  "build_command": "CARGO_TARGET_DIR=<real>/cargo-target cargo build --release --bin saiakera --locked (run once)",
+  "features": "default (none)",
+  "version": "saiakera 0.1.0 (1a27a807a0822363651319e74c568c613b6c7c0f)",
+  "sha256": "305a688c502b0c54476e64cd9cb964f0322940a102e29e00d826b0b8b6a365af",
+  "note": "copied to <real>/saiakera-bin before the run; shared target dir untouched"
+ },
+ "provisioning_real": {
+  "route": "SAI-232 pinned mechanism only: media install plan/apply --maintenance-grant; comfy-cli 1.33.0 in a private uv venv (CPython 3.12.14), host uv 0.13.5; no global Python mutation",
+  "plan_digest": "8df102a10702dd49d45b6d594bd5f1f9798762e1db92c4fefaa5174d20bdcf7a",
+  "instance_id": "bed21e5e66dcddab1de2acee8023c994c11263ba1abf21100ac5ee579c28598d",
+  "comfyui_version": "0.49.3",
+  "comfyui_commit": "a75193d3fb7218b5bc53d8be6f2542a6cbcc5def",
+  "python_version": "3.12.14",
+  "torch_version": "2.14.1+cu126",
+  "comfy_cli_version": "1.33.0",
+  "uv_version": "0.13.5",
+  "checkpoint": {
+   "filename": "v1-5-pruned-emaonly.safetensors",
+   "size_bytes": 4265146304,
+   "blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae"
+  },
+  "checkpoint_source": "https://huggingface.co/runwayml/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.safetensors (pinned in src/media_install.rs minimal_install_request; blake3 matches SAI-232 evidence 2da04f4a...)",
+  "catalog_revision": "830d82d818c83eb7d2e14545a246f6035148cd70f41afeb40aa5ca113e69bfa4",
+  "node_count": 1157,
+  "devices": [
+   "cuda:0 NVIDIA GeForce RTX 4060 Ti : cudaMallocAsync"
+  ],
+  "download_bytes_observed": 20811408957,
+  "provision_duration_ms": 154384,
+  "probe_duration_ms": 24796,
+  "apply_wall_s": 183.5,
+  "install_root": "<real>/cache (outside the repo; nothing committed)"
+ },
+ "device": {
+  "gpu": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, driver 620.85.02 (exclusive to this task)",
+  "doctor": {
+   "schema": "saiakera.comfy-doctor.v1",
+   "endpoint": "http://127.0.0.1:8199",
+   "available": true,
+   "status": "available",
+   "server_version": "0.49.3",
+   "server_os": "linux",
+   "devices": [
+    "cuda:0 NVIDIA GeForce RTX 4060 Ti : cudaMallocAsync"
+   ],
+   "checkpoints": [
+    "v1-5-pruned-emaonly.safetensors"
+   ],
+   "duration_ms": 759
+  },
+  "vram_before": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 2186 MiB, 620.85.02",
+  "vram_after": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 2131 MiB, 620.85.02",
+  "vram_peak_mib_sampled": 4812,
+  "vram_samples": 49,
+  "sampling": "nvidia-smi memory.used every 0.5s across server start..generation window; peak is the max sample (baseline desktop usage ~2.1-2.5 GiB included)",
+  "server": "provisioned workspace .venv/bin/python main.py --listen 127.0.0.1 --port 8199 --disable-auto-launch; stopped after capture (port verified free, GPU released)"
+ },
+ "legs": {
+  "package_validate": {
+   "kind": "REAL (offline, copied consumer)",
+   "result": "PASS",
+   "command": "saiakera media package validate <real>/consumer",
+   "detail": "copied examples/creative-package/ (SAI-240) to a fresh dir outside the repo; status valid, runtime not_observed"
+  },
+  "package_preview": {
+   "kind": "REAL (offline)",
+   "result": "PASS",
+   "command": "saiakera media package preview <real>/consumer --catalog=none",
+   "detail": "execution not_run by design (preview never executes)"
+  },
+  "runtime_and_model_identity": {
+   "kind": "REAL",
+   "result": "PASS",
+   "detail": "doctor available=true server 0.49.3 devices=[cuda:0 RTX 4060 Ti]; catalog search lists v1-5-pruned-emaonly.safetensors; torch 2.14.1+cu126 importable in provisioned venv"
+  },
+  "negative_missing_model_recipe": {
+   "kind": "REAL",
+   "result": "PASS",
+   "detail": "media recipe plan --model=absent-model.safetensors refused exit=1 code comfy_model_missing with empty stdout, before any submission"
+  },
+  "negative_missing_model_image": {
+   "kind": "REAL",
+   "result": "PASS",
+   "detail": "media image --model=absent-model.safetensors refused exit=1; server /history count unchanged 0->0 (no prompt created)"
+  },
+  "generation_cold": {
+   "kind": "REAL",
+   "result": "PASS",
+   "definition": "first generation after server start (model load included)",
+   "params": {
+    "prompt": "portrait of a lighthouse keeper at dawn",
+    "negative_prompt": "blurry",
+    "model": "v1-5-pruned-emaonly.safetensors",
+    "seed": 7,
+    "steps": 20,
+    "cfg": 7.0,
+    "width": 512,
+    "height": 512
+   },
+   "wall_ms": 18281,
+   "comfy_duration_ms": 17730,
+   "server_log_executed_s": 16.5,
+   "poll_count": 67,
+   "pending_polls": 66,
+   "prompt_id": "d3437940-ab03-4fa9-975c-35cb1a3591d2",
+   "client_id": "902bd5e21b70afaf4035c084d4d9ca40145358fb4ca00a48015992b9edf11f07",
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "job_id": "job-c79e0bd866416fd5e573064cb8682d38",
+   "handle": {
+    "base_id": "job-c79e0bd866416fd5e573064cb8682d38",
+    "blake3_hex": "f3fd07012cfd4cf5ba1dda9f075aa53f1a8aca6512c5467c3487240ce5892d16",
+    "expires_on": "2027-12-31",
+    "generation": 1,
+    "job_id": "job-c79e0bd866416fd5e573064cb8682d38",
+    "path": "artifacts/job-c79e0bd866416fd5e573064cb8682d38.bin",
+    "project_id": "project-e931b07058b4e22100cc7ce8bbc7c58a",
+    "size_bytes": 358693
+   }
+  },
+  "generation_warm_identical": {
+   "kind": "REAL (server execution-cache hit, labelled)",
+   "result": "PASS",
+   "definition": "second identical submission on the warm server (fresh job store + cleared server history so neither the job contract nor client adoption can fake it)",
+   "wall_ms": 1147,
+   "comfy_duration_ms": 633,
+   "server_log_executed_s": 0.0,
+   "server_reported_cached_nodes": [
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9"
+   ],
+   "prompt_id": "775d7241-2ae8-4b5e-a622-e066f851bcbf",
+   "adopted_existing": false,
+   "poll_count": 2,
+   "job_id": "job-b82001b7ffe6f6de594d3d2ae76a7555",
+   "note": "ComfyUI served every node from its execution cache; this leg measures the warm identical-resubmission round trip, NOT warm sampling (see warm_sampling)"
+  },
+  "generation_warm_sampling": {
+   "kind": "REAL",
+   "result": "PASS",
+   "definition": "genuine warm sampling: same prompt/model/steps/cfg/size, seed 8 (seed+1) via media image, fresh store, model already loaded",
+   "wall_ms": 3304,
+   "comfy_duration_ms": 3274,
+   "server_log_executed_s": 2.65,
+   "poll_count": 11,
+   "pending_polls": 10,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "6",
+    "7"
+   ],
+   "prompt_id": "bb70de07-724f-4e66-b434-34647b4a38fc",
+   "client_id": "d0ff645659e8618fd4047b760927c273fcfc668bcc06628ebf34892ae0340ba7",
+   "job_id": "job-aa4c4cf01527fb9c84e63921681ebd9c",
+   "handle": {
+    "base_id": "job-aa4c4cf01527fb9c84e63921681ebd9c",
+    "blake3_hex": "07be054c6b877a32243b8c9cfd146920d2068595b9ad76bcbb430eaf0e6b8642",
+    "expires_on": "2027-12-31",
+    "generation": 1,
+    "job_id": "job-aa4c4cf01527fb9c84e63921681ebd9c",
+    "path": "artifacts/job-aa4c4cf01527fb9c84e63921681ebd9c.bin",
+    "project_id": "project-ca0dbeda15121f0eb6049dbfe80ca840",
+    "size_bytes": 318108
+   }
+  },
+  "artifact_decode_cold": {
+   "kind": "REAL",
+   "result": "PASS",
+   "sha256": "34e098dde118a5df914e5533964282da76b11737800310a83cb2188660bbf91a",
+   "blake3": "f3fd07012cfd4cf5ba1dda9f075aa53f1a8aca6512c5467c3487240ce5892d16",
+   "size_bytes": 358693,
+   "file": "/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/sai244-real/runs/journey/cold.png: PNG image data, 512 x 512, 8-bit/color RGB, non-interlaced",
+   "ffprobe": {
+    "programs": [],
+    "stream_groups": [],
+    "streams": [
+     {
+      "codec_name": "png",
+      "width": 512,
+      "height": 512
+     }
+    ]
+   }
+  },
+  "job_receipt": {
+   "kind": "REAL",
+   "result": "PASS",
+   "detail": "job status complete for the cold job in its store"
+  },
+  "provenance_same_artifact": {
+   "kind": "REAL",
+   "result": "PASS",
+   "command": "saiakera provenance <cold.png copy> --receipt=run-cold.json --provision-receipt=install-apply.json --model-digest=2da04f4a...",
+   "detail": "SAI-239 provenance over the SAME cold bytes (no regeneration): artifact_digest measured == receipt blake3, artifact_digest_matches_inspected and size match recorded below, model_digest measured from provision receipt checkpoints, origin_refs job:+provision_instance:, cinematic_approval=false, visual not_evaluated",
+   "artifact_digest": {
+    "status": "measured",
+    "value": "f3fd07012cfd4cf5ba1dda9f075aa53f1a8aca6512c5467c3487240ce5892d16",
+    "source": "inspected_artifact_bytes"
+   },
+   "cinematic_approval": false,
+   "generation_linkage": {
+    "artifact_digest_matches_inspected": {
+     "status": "measured",
+     "value": true,
+     "source": "inspected_artifact_bytes:generation_receipt"
+    },
+    "size_matches_inspected": {
+     "status": "measured",
+     "value": true,
+     "source": "inspected_artifact_bytes:generation_receipt"
+    },
+    "model_digest": {
+     "status": "measured",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "model_name": {
+     "status": "declared",
+     "value": "v1-5-pruned-emaonly.safetensors",
+     "source": "embedded_png:prompt"
+    },
+    "origin_refs": [
+     "job:job-c79e0bd866416fd5e573064cb8682d38",
+     "provision_instance:bed21e5e66dcddab1de2acee8023c994c11263ba1abf21100ac5ee579c28598d"
+    ],
+    "job_id": {
+     "status": "declared",
+     "value": "job-c79e0bd866416fd5e573064cb8682d38",
+     "source": "generation_receipt"
+    },
+    "prompt_id": {
+     "status": "unknown",
+     "value": null,
+     "source": "generation_receipt:not_provided"
+    },
+    "seed": {
+     "status": "declared",
+     "value": 7,
+     "source": "embedded_png:prompt"
+    },
+    "steps": {
+     "status": "declared",
+     "value": 20,
+     "source": "embedded_png:prompt"
+    }
+   }
+  },
+  "approved_source_intact": {
+   "kind": "REAL",
+   "result": "PASS",
+   "detail": "sha256 of examples/el-paso-ensayo.json and every copied package file identical before/after the journey (diff clean in journey/source-before.txt vs source-after.txt)",
+   "el_paso_ensayo_sha256_before": "cf8e78d043ae768147f1261b21cd245d95536ddb17e6859b0b8ea1e2a5c683f2"
+  }
+ },
+ "http_calls": {
+  "server_got_prompt_total": 3,
+  "history_counts": {
+   "before_negatives": "0",
+   "after_negatives": "0",
+   "after_history_clear": "0",
+   "after_warm_identical": "1",
+   "after_warm_sampling": "2"
+  },
+  "polls": {
+   "cold": 67,
+   "warm_identical": 2,
+   "warm_sampling": 11
+  },
+  "note": "history was cleared once between cold and warm via documented POST /history {\"clear\":true} (cold artifact already safe in the job store); counts above are the observed sequence"
+ },
+ "acceptance": {
+  "AC1": "PASS - clean consumer copy validated; runtime+model identity checked against the live server; REAL generation through the recipe door (comfyui backend, prompt_ids + server log + history); artifact decoded by ffprobe/file and SAI-239 parser; job receipt complete; provenance linked. No MOCK leg in AC1: a fake/absent backend cannot produce prompt_ids, server-side execution times or a decoded PNG, and the script exits BLOCKED rather than PASS without a live endpoint.",
+  "AC2": "PASS - device RTX 4060 Ti 16380 MiB; VRAM peak sampled 4812 MiB; cold 17730 ms comfy (18281 ms wall, server executed 16.50 s) vs warm-sampling 3274 ms comfy (3304 ms wall, server 2.65 s) and warm-identical cache round trip 633 ms comfy (1147 ms wall, server 0.00 s, all nodes cached); HTTP calls via poll counts + 3 server got-prompt executions + history sequence; cold artifact blake3/sha256 recorded (PNG itself NOT committed, lives only under <real>/runs/journey/cold.png)",
+  "AC3": "PASS - the same cold candidate bytes were reused for decode+receipt+provenance (no regeneration); missing model refused before any POST (recipe plan comfy_model_missing, media image exit 1, history 0->0); approved source examples/el-paso-ensayo.json sha256 identical before/after"
+ },
+ "rejected_warm_attempts_recorded_honestly": [
+  "attempt 1 (same store): warm returned comfy=null in 455 ms - job-contract idempotent replay, discarded as evidence",
+  "attempt 2 (fresh store, same server history): warm adopted the cold prompt by deterministic client_id (356 ms, same prompt_id, history=1) - discarded",
+  "attempt 3 (fresh store + POST /history clear): genuine second submission, distinct prompt_id, but ComfyUI execution cache served all nodes (0.00 s) - kept, labelled cache-hit; seed+1 leg added to measure real warm sampling (2.65 s)"
+ ],
+ "script": "scripts/certify-gpu-journey.sh (reproducible; exit 0 on the recorded run)",
+ "results": [
+  "RESULT package_validate PASS copied creative-package valid offline",
+  "RESULT package_preview PASS offline preview compiled, execution not_run",
+  "RESULT provisioning PASS existing SAI-232 active instance reused",
+  "RESULT server_start PASS ComfyUI answering loopback http://127.0.0.1:8199",
+  "RESULT runtime_identity PASS doctor available on real endpoint",
+  "RESULT model_identity PASS catalog lists pinned checkpoint",
+  "RESULT negative_missing_model_recipe PASS refused comfy_model_missing, empty stdout",
+  "RESULT negative_missing_model_image PASS refused before submission; history unchanged (0->0)",
+  "RESULT recipe_plan PASS plan compiled against live catalog",
+  "RESULT generation_cold PASS first real generation after server start",
+  "RESULT generation_warm PASS second identical real generation in fresh store, warm server",
+  "RESULT generation_warm_sampling PASS warm sampling executed (seed+1, model loaded)",
+  "RESULT warm_is_real_generation PASS distinct prompt_id, adopted_existing=false, server executed >=2 prompts",
+  "RESULT artifact_decode PASS ffprobe decodes cold PNG 512x512",
+  "RESULT job_receipt PASS job status complete for cold job",
+  "RESULT provenance_same_artifact PASS provenance over same cold bytes; digest linked; approval stays false",
+  "RESULT approved_source_intact PASS el-paso-ensayo + consumer package hashes unchanged",
+  "RESULT server_stop PASS server stopped, loopback port released"
+ ],
+ "honest_limits": [
+  "Runtime+model+artifacts live only under the sibling sai244-real tree (outside the repo); deleting it returns the machine to BLOCKED/NOT_RUN for the generation legs - by design, no weights committed.",
+  "Warm-identical duration is a ComfyUI execution-cache round trip (all 7 nodes cached, server 0.00 s); warm SAMPLING is measured by the seed+1 leg. Neither number is a cross-stack bit-reproducibility claim; cold/warm PNGs here are byte-identical (same sha256) because the warm leg returned the cached cold result.",
+  "VRAM peak is a 0.5 s nvidia-smi sample maximum including pre-existing desktop usage (~2.1 GiB baseline); transient intra-sample peaks are not captured.",
+  "Timings are this host/GPU/driver only (RTX 4060 Ti, driver 620.85.02, torch 2.14.1+cu126).",
+  "No src/ changes were needed; the pinned SAI-232/SAI-225 routes worked as committed. Zero MOCK legs in AC1-AC3."
+ ],
+ "reproduce": [
+  "uv venv --python 3.12 <real>/comfy-venv && VIRTUAL_ENV=<real>/comfy-venv uv pip install comfy-cli==1.33.0",
+  "cargo build --release --bin saiakera --locked && cp target/release/saiakera <real>/saiakera-bin",
+  "cp -r examples/creative-package/. <real>/consumer/",
+  "<real>/saiakera-bin media install plan --cache=<real>/cache --comfy-cli=<real>/comfy-venv/bin/comfy --uv=$(which uv)",
+  "<real>/saiakera-bin media install apply --plan-digest=<digest> --maintenance-grant --cache=<real>/cache --comfy-cli=<real>/comfy-venv/bin/comfy --uv=$(which uv)  # ~3 min, ~21 GB observed downloads",
+  "scripts/certify-gpu-journey.sh --real <real> --binary <real>/saiakera-bin --port 8199"
+ ]
+}
