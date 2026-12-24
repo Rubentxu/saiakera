@@ -1,0 +1,91 @@
+{
+ "schema": "saiakera.sai265-provenance-split-evidence.v1",
+ "task": "SAI-265 (DT-06) — Separate provenance resolution, pure inspection and presentation",
+ "date": "2026-12-24",
+ "base_revision": "cb3ac15 (origin/main at task start)",
+ "branch": "feat/sai-265 (worktree .worktrees/sai-265, CPU only, no push)",
+ "design": {
+  "summary": "src/media_provenance.rs (4999 lines) becomes a thin facade re-exporting three private submodules under src/media_provenance/: inspection (pure bytes->sealed report), presentation (bounded ProvenanceSurfaceSummary projection), resolution (authorized granted references -> bytes/receipt/pinned digest -> inspection -> presentation). pub mod media_provenance and all 58 public names at media_provenance::* are unchanged; submodules are private (mod, not pub mod), so no new public path exists.",
+  "seam": "inspect_pinned_digest (resolution) now reads the artifact bytes once, hands them to the pure inspect_artifact_bytes (inspection), checks the measured digest against the pinned digest (authorization gate), and returns report.surface_summary() (presentation). Behavior-preserving: unreadable -> PROV_UNAVAILABLE, oversized counts as unreadable, others passthrough, exactly as the former inspect_artifact call mapped them. File loaders (load_generation_receipt/load_runtime_lock/load_provision_receipt) and inspect_artifact moved to resolution as the layer that produces (bytes, receipt) for inspection; parse_generation_receipt stays pure in inspection.",
+  "before": {
+   "files": ["src/media_provenance.rs"],
+   "lines": 4999,
+   "public_items": 58,
+   "layers_mixed": ["PNG text recovery + bounded inflate", "receipt parsing", "attribution (declared/observed_historical/measured/unknown)", "sealed report + validation", "bounded surface summary (SAI-247)", "granted resolution vs fixed digest/job:/candidate: stores (SAI-247/255)"]
+  },
+  "after": {
+   "facade": {"path": "src/media_provenance.rs", "role": "module docs + private mod declarations + pub use re-exports + cfg(test) test_support fixtures"},
+   "inspection.rs": {
+    "lines": 3071,
+    "public_items": 33,
+    "symbols": ["PROVENANCE_SCHEMA", "STATUS_DECLARED", "STATUS_MEASURED", "STATUS_OBSERVED_HISTORICAL", "STATUS_UNKNOWN", "MAX_ARTIFACT_BYTES", "MAX_TEXT_VALUE_BYTES", "PROVENANCE_SCOPE", "PROV_ARTIFACT_UNREADABLE", "PROV_RECEIPT_INVALID", "PROV_LOCK_INVALID", "PROV_PROVISION_INVALID", "PROV_VISUAL_INVALID", "PROV_REPORT_INVALID", "ProvenanceError", "ProvenanceResult", "Attributed", "VisualEvaluationInput", "VisualEvaluation", "GenerationReceipt", "parse_generation_receipt", "InspectionInputs", "PngTextEntry", "PngRecovery", "recover_png_text", "EmbeddedPromptFacts", "embedded_prompt_facts", "EmbeddedProvenance", "GenerationProvenance", "ProvisionLinkage", "RuntimeProvenance", "ProvenanceReport", "inspect_artifact_bytes"],
+    "unit_tests": 17
+   },
+   "presentation.rs": {
+    "lines": 454,
+    "public_items": 5,
+    "symbols": ["PROVENANCE_SURFACE_SCHEMA", "PROVENANCE_SURFACE_MAX_BYTES", "PROVENANCE_SURFACE_TEXT_CHARS", "PROVENANCE_SURFACE_LIST_MAX", "ProvenanceSurfaceSummary"],
+    "unit_tests": 1
+   },
+   "resolution.rs": {
+    "lines": 1328,
+    "public_items": 20,
+    "symbols": ["PROV_FOREIGN_REFERENCE", "PROV_STALE_REFERENCE", "PROV_UNAVAILABLE", "MAX_GRANTED_CANDIDATES", "load_generation_receipt", "load_runtime_lock", "load_provision_receipt", "inspect_artifact", "is_digest_reference", "fixed_artifact_digest", "inspect_granted_artifact", "GrantedProvenanceCandidate", "granted_candidate", "inspect_granted_candidate", "GrantedReference", "parse_granted_reference", "inspect_job_reference", "inspect_candidate_reference", "GrantedProvenanceStores", "inspect_granted_reference"],
+    "unit_tests": 3
+   },
+   "internal_visibility_only": ["ProvenanceError::new -> pub(crate)", "receipt_err -> pub(crate) (resolution loaders)", "crc32_ieee -> pub(crate) (cfg(test) fixtures)", "test_support module is #[cfg(test)] pub(crate), never shipped"]
+  },
+  "api_parity": {
+   "old_public_items": 58,
+   "new_public_items": 58,
+   "missing": [],
+   "added": [],
+   "method": "python set compare of ^pub (const|fn|struct|enum|type) names in git show cb3ac15:src/media_provenance.rs vs names in the facade pub use blocks"
+  }
+ },
+ "characterization": {
+  "note": "Identical battery before (cb3ac15) and after; zero expectation changes. Only delta is +1 new unit test sai265_pure_bytes_attribution_matrix_without_stores.",
+  "before": {
+   "cargo test --lib media_provenance": "21 passed (20 media_provenance::tests + 1 discovery::tests::media_provenance_announces_only_when_artifact_fixed), 945 filtered",
+   "cargo test --test sai243_media_journey": "1 passed",
+   "cargo test --test sai247_provenance_surfaces": "3 passed",
+   "cargo test --test sai255_multi_candidate": "3 passed"
+  },
+  "after": {
+   "cargo test --lib media_provenance": "22 passed (17 inspection + 1 presentation + 3 resolution + 1 discovery), 945 filtered",
+   "cargo test --lib provenance (broader filter)": "26 passed",
+   "cargo test --test sai243_media_journey": "1 passed",
+   "cargo test --test sai247_provenance_surfaces": "3 passed",
+   "cargo test --test sai255_multi_candidate": "3 passed",
+   "cargo test --lib (full)": "933 passed, 1 failed, 33 ignored (967 total); the 1 failure cinematic_catalog::tests::folder_rejects_symlink_escape reproduces identically on untouched cb3ac15 in this sandbox (verified via git stash -u run on base, then popped clean) and cinematic_catalog.rs has no media_provenance reference: pre-existing environmental failure, out of scope"
+  },
+  "ac2_pure_attribution": "17 inspection unit tests exercise attribution (declared/observed_historical/measured/unknown, SAI-246/254 matrix) over in-memory PNG bytes + in-memory receipt/lock fixtures via inspect_artifact_bytes; the new sai265 test uses no filesystem write at all. JobStore appears only in the resolution-layer sai255_review test, which legitimately tests store resolution. No MCP server or OpenSandbox fixture in any unit test (integration legs remain in sai247/sai255 files, unchanged).",
+  "seal_validation_intact": "ProvenanceReport::validate/compute_digest bodies moved verbatim; sai246_resealed_tampered_model_attribution_is_refused still green."
+ },
+ "probe_change_measurement": {
+  "probe": "Presentation cap change applied then reverted: (1) PROVENANCE_SURFACE_TEXT_CHARS 256->192, (2) bound_refs per-ref cap bounded_text(entry, 128, ...) -> 96. Applied for real to the new presentation.rs (git diff reviewed, then reverse-applied byte-identical) and to git show cb3ac15:src/media_provenance.rs extracted copy with the same two textual replacements.",
+  "before_monolith": {"files_touched": 1, "lines_changed": 2, "file_context_lines": 4999, "edit_lines": [264, 2768], "edit_span_lines": 2505},
+  "after_split": {"files_touched": 1, "lines_changed": 2, "file_context_lines": 454, "edit_lines": [27, 305], "edit_span_lines": 279, "file": "src/media_provenance/presentation.rs"},
+  "reading": "Files/lines touched by an intra-layer change are unchanged (honest bound); the context that must be loaded to make it drops 4999->454 lines (-91%) and the span between touch points 2505->279 (-89%). Secondary datapoint, resolution truncation site: reference_echo chars().take(64) sits at monolith line 2898/4999 vs resolution.rs line 189/1328.",
+  "reproducible_from": "git show cb3ac15:src/media_provenance.rs | wc -l (4999); wc -l src/media_provenance/presentation.rs src/media_provenance/resolution.rs; grep -n PROVENANCE_SURFACE_TEXT_CHARS / bounded_text(entry in both revisions"
+ },
+ "hygiene": {
+  "clippy": "baseline (cb3ac15, --lib): 3 warnings in media_provenance.rs (field_reassign_with_default in inspect_pinned_digest, useless_format x2). After: 0 warnings referencing media_provenance in cargo clippy --lib --tests (the 3 baseline sites fixed in touched lines; 3 pre-existing bool_assert_comparison in moved tests also fixed, semantics identical).",
+  "rustfmt": "rustfmt --edition 2024 applied to the 4 touched files only.",
+  "generated_ts": "untouched (no schema change; git status shows only media_provenance files + this evidence)",
+  "push": "none"
+ },
+ "limits": [
+  "inspection.rs remains 3071 lines: PNG bounded-inflate recovery, report schema types, the validate field list and attribution helpers stay together; splitting them further was judged speculative for this task (DoD2).",
+  "inspect_artifact_bytes still hashes a caller-supplied installed_model_path when InspectionInputs carries one (SAI-246 fresh measurement); that is an explicit input of the pure function, not store resolution.",
+  "Full --lib suite has 1 pre-existing environmental failure on base (folder_rejects_symlink_escape); all provenance-surface tests are green.",
+  "No new public API: submodules private, facade re-exports exactly the former 58 names; only pub(crate)/cfg(test) visibility widened internally."
+ ],
+ "files_changed": [
+  "src/media_provenance.rs (facade)",
+  "src/media_provenance/inspection.rs (new)",
+  "src/media_provenance/presentation.rs (new)",
+  "src/media_provenance/resolution.rs (new)",
+  "evidence/sai265-provenance-split.json (this file)"
+ ]
+}
