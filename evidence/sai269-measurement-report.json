@@ -1,0 +1,523 @@
+{
+  "schema": "saiakera.sai269-measurement-report.v1",
+  "task": "SAI-269 (DT-10) — Baseline-vs-current measurement report for the DT-01..DT-09 technical-debt wave (SAI-260..SAI-268). Measurement and reporting only: no new feature, no new refactor, no reduction applied (see reductions_applied).",
+  "date": "2026-12-24",
+  "revisions": {
+    "before": "cb3ac15 (pre-wave baseline; full cb3ac1586ce1443d5624fc12bdc6fb98a3345aaf per SAI-260 evidence)",
+    "now": "85b7548dad64ade5e0ee5d3424e99969cf77a091 (origin/main at task start; branch feat/sai-269)",
+    "note": "All sizes attributed by revision via git show/ls-tree on the wave commits; all compile/feedback timings measured in this session on this machine, paired before/after where stated."
+  },
+  "wave_commits_cb3ac15_to_85b7548": [
+    "439803e refactor(cli): extract media CLI family into media_cli module (SAI-263)",
+    "5b125a7 refactor(media): split provenance resolution/inspection/presentation (SAI-265)",
+    "080f146 feat(media): give jobs cinematic and media input contracts (SAI-260)",
+    "9da34c3 refactor(media): model evidence states as typed enum (SAI-266)",
+    "f1d86c4 refactor(media): split comfy catalog and workflow validation behind facade (SAI-261)",
+    "4966479 refactor(operation): drive pilot operation family from one declaration (SAI-264)",
+    "80c6683 chore(sdk): regenerate TypeScript contracts from live schema (SAI-266)",
+    "cf3c866 refactor(test): share minimal media and provenance fixtures (SAI-268)",
+    "e2a3f06 refactor(media): split comfy execution and transport behind facade (SAI-262)",
+    "85b7548 refactor(media): share demonstrated validation limits across Rust and TS (SAI-267)"
+  ],
+  "methodology": {
+    "sizes": "git show <rev>:<path> byte length and newline count (wc -l semantics; verified both main.rs revisions end with newline), and git ls-tree -r --long for whole-tree sums. Working-tree wc -c on the 85b7548 checkout cross-checked identical.",
+    "context_cases": "Each case re-verified against the real git diffs of its wave commit plus the introducing task evidence file (evidence/sai26*.json, cited per case). Probe cases (applied-then-reverted inside their own tasks) report files touched, changed lines, and load-context bytes/lines before/after; the honest bound (files/changed-lines unchanged) is stated where it holds.",
+    "compilation_paired": "Release profile (no [profile] overrides in Cargo.toml), --locked, jobs=4 from ~/.cargo/config.toml, sccache rustc-wrapper active, cargo 1.99.0 / rustc 1.99.0, 64-core host. Cold = fresh CARGO_TARGET_DIR inside the worktree (.sai269-target for 85b7548, .sai269-target-before for an exported cb3ac15 tree in .sai269-before via git archive; shared target /var/mnt/DiscoChino2-fast/cargo-targets untouched, no cargo clean). Warm = touch one representative source file (mtime only, tree stays git-clean), then cargo check --release --locked until green; median of 3 per feature set after one untimed warmup check that builds check artifacts. sccache counters: session delta +293 requests / +36 Rust hits (19327->19620 requests, 2763->2799 Rust hits), so cold numbers are overwhelmingly real compiles, not cache reads.",
+    "focal_feedback": "SAI-268 direct-binary protocol replicated: the five already-built release suites (sai243, sai247, sai255, sai256, sai237; --features opensandbox) executed sequentially in fixed order, 3 rounds, median; paired cb3ac15 vs 85b7548 builds in the two temp targets. Plus cargo test --release sai243+sai247 green check at 85b7548.",
+    "servers": "ComfyUI/OpenSandbox off on purpose for this task: not started. All suites are offline/fake legs, exactly as in the wave evidence."
+  },
+  "sizes": {
+    "units": [
+      {
+        "unit": "src/main.rs",
+        "before_cb3ac15_bytes": 621395,
+        "before_lines": 13076,
+        "now_85b7548_bytes": 538704,
+        "now_lines": 11302,
+        "delta_bytes": -82691,
+        "delta_pct": -13.3,
+        "note": "At the SAI-263 extraction commit 439803e alone: 621395->535813 bytes (-85582, -13.8%), 13076->11243 lines. Later wave commits net +2891 bytes back into main.rs (SAI-260/264/267 surfaces)."
+      },
+      {
+        "unit": "src/media_cli.rs (new, SAI-263)",
+        "before_cb3ac15_bytes": null,
+        "before_lines": null,
+        "now_85b7548_bytes": 86944,
+        "now_lines": 1862,
+        "delta_bytes": null,
+        "delta_pct": null,
+        "note": "Family total main.rs+media_cli.rs now 625648 bytes vs 621395 before (+4253, +0.7%): extraction redistributes; it does not shrink total code."
+      },
+      {
+        "unit": "src/media_comfy.rs facade",
+        "before_cb3ac15_bytes": 336761,
+        "before_lines": 8479,
+        "now_85b7548_bytes": 85991,
+        "now_lines": 1949,
+        "delta_bytes": -250770,
+        "delta_pct": -74.5,
+        "note": "Single file before; facade + 5 private submodules now."
+      },
+      {
+        "unit": "src/media_comfy/ submodules (new)",
+        "before_cb3ac15_bytes": 0,
+        "before_lines": 0,
+        "now_85b7548_bytes": 261724,
+        "now_lines": 6757,
+        "delta_bytes": 261724,
+        "delta_pct": null,
+        "note": "catalog.rs 51722/1353; workflow.rs 111606/2757; transport.rs 22966/665; execution.rs 31772/835; variations.rs 43658/1147. Largest single file in tree: 336761 -> 111606 (-66.9%)."
+      },
+      {
+        "unit": "media_comfy tree total",
+        "before_cb3ac15_bytes": 336761,
+        "before_lines": 8479,
+        "now_85b7548_bytes": 347715,
+        "now_lines": 8706,
+        "delta_bytes": 10954,
+        "delta_pct": 3.3,
+        "note": "Tree grows: facade/re-export plumbing exceeds verbatim-move savings."
+      },
+      {
+        "unit": "src/media_provenance.rs facade",
+        "before_cb3ac15_bytes": 206786,
+        "before_lines": 4999,
+        "now_85b7548_bytes": 13633,
+        "now_lines": 288,
+        "delta_bytes": -193153,
+        "delta_pct": -93.4,
+        "note": "Single file before (SAI-265); thin facade now."
+      },
+      {
+        "unit": "src/media_provenance/ submodules (new)",
+        "before_cb3ac15_bytes": 0,
+        "before_lines": 0,
+        "now_85b7548_bytes": 219369,
+        "now_lines": 5304,
+        "delta_bytes": 219369,
+        "delta_pct": null,
+        "note": "inspection.rs 142232/3446; resolution.rs 55394/1343; presentation.rs 21743/515. Largest single file in tree: 206786 -> 142232 (-31.2%)."
+      },
+      {
+        "unit": "media_provenance tree total",
+        "before_cb3ac15_bytes": 206786,
+        "before_lines": 4999,
+        "now_85b7548_bytes": 233002,
+        "now_lines": 5592,
+        "delta_bytes": 26216,
+        "delta_pct": 12.7,
+        "note": "Growth includes SAI-266 typed enum: inspection.rs 126040 bytes at 5b125a7 -> 142232 at 9da34c3 (+16192, +12.8%)."
+      },
+      {
+        "unit": "src/discovery.rs",
+        "before_cb3ac15_bytes": 387792,
+        "before_lines": 9385,
+        "now_85b7548_bytes": 397921,
+        "now_lines": 9662,
+        "delta_bytes": 10129,
+        "delta_pct": 2.6,
+        "note": "Second-largest unit both sides; wave only added spec/limits surface (SAI-260, SAI-267). See finding F-01."
+      },
+      {
+        "unit": "src/jobs.rs",
+        "before_cb3ac15_bytes": 125283,
+        "before_lines": 3183,
+        "now_85b7548_bytes": 149577,
+        "now_lines": 3815,
+        "delta_bytes": 24294,
+        "delta_pct": 19.4,
+        "note": "Functional growth: SAI-260 union at 080f146 (125283->145685, +20402, +16.3%), then SAI-267 constants (145685->149577, +3892). See finding F-02."
+      },
+      {
+        "unit": "src/mcp.rs (reference, no wave split)",
+        "before_cb3ac15_bytes": 396317,
+        "before_lines": 9377,
+        "now_85b7548_bytes": 398174,
+        "now_lines": 9411,
+        "delta_bytes": 1857,
+        "delta_pct": 0.5,
+        "note": "Essentially untouched by the wave. See finding F-08."
+      }
+    ],
+    "src_total_rs": {
+      "before_cb3ac15_bytes": 9959205,
+      "before_files": 117,
+      "now_85b7548_bytes": 10038257,
+      "now_files": 126,
+      "delta_bytes": 79052,
+      "delta_pct": 0.8,
+      "note": "git ls-tree sums over src/**/*.rs. Wave net +79 KB of source (new contracts, typed enum, facades) while redistributing the large units."
+    },
+    "largest_units_now": [
+      "src/main.rs 538704",
+      "src/mcp.rs 398174",
+      "src/discovery.rs 397921",
+      "src/guide.rs 355330",
+      "src/modules.rs 282920",
+      "src/lab.rs 266587",
+      "src/film.rs 227388",
+      "src/media_models.rs 193792"
+    ],
+    "largest_units_before": [
+      "src/main.rs 621395",
+      "src/mcp.rs 396317",
+      "src/discovery.rs 387792",
+      "src/guide.rs 355300",
+      "src/media_comfy.rs 336761",
+      "src/modules.rs 282920",
+      "src/lab.rs 266587",
+      "src/film.rs 227388",
+      "src/media_provenance.rs 206786"
+    ]
+  },
+  "context_cases": [
+    {
+      "id": "A-cli-media-family",
+      "task": "SAI-263 (DT-04)",
+      "evidence_file": "evidence/sai263-media-cli.json",
+      "wave_commit": "439803e",
+      "change": "Touch the `media recipe` handler (match arm \"recipe describe|plan|run\").",
+      "before": {
+        "files_touched": 1,
+        "file": "src/main.rs",
+        "handler_line": 5596,
+        "context_bytes": 621395,
+        "context_lines": 13076
+      },
+      "after": {
+        "files_touched": 1,
+        "file": "src/media_cli.rs",
+        "handler_line": 980,
+        "context_bytes": 86944,
+        "context_lines": 1862
+      },
+      "delta": {
+        "context_bytes_pct": -86.0,
+        "context_lines_pct": -85.8,
+        "files_touched": "unchanged (1->1); main.rs keeps only the one-line dispatch"
+      },
+      "identity": "Characterization in evidence: 25 invocations, stdout/stderr/exit sha256 byte-identical before/after (diff -r empty). Moved block byte-identical except two pub(crate) qualifiers. Re-verified here: main.rs 621395@439803e^ -> 535813@439803e; handler grep at media_cli.rs:980 on 85b7548.",
+      "reading": "Load-context for a media-family change drops 86%. Total family bytes do not drop (see sizes)."
+    },
+    {
+      "id": "B1-workflow-validation-probe",
+      "task": "SAI-261 (DT-02)",
+      "evidence_file": "evidence/sai261-media-comfy-split.json (probe_change_measurement)",
+      "wave_commit": "f1d86c4 (base 9da34c3)",
+      "change": "Probe: append bounded offending literal to the SAI-228 type-mismatch diagnostic (applied then reverted in that task; evidence only).",
+      "before": {
+        "files_touched": 1,
+        "file": "src/media_comfy.rs",
+        "lines_changed": "3 insertions, 2 deletions",
+        "git_diff_bytes": 800,
+        "context_bytes": 339703,
+        "context_lines": 8544,
+        "edit_line": 3476
+      },
+      "after": {
+        "files_touched": 1,
+        "file": "src/media_comfy/workflow.rs",
+        "lines_changed": "3 insertions, 2 deletions",
+        "git_diff_bytes": 778,
+        "context_bytes": 111606,
+        "context_lines": 2757,
+        "edit_line": 547
+      },
+      "delta": {
+        "context_bytes_pct": -67.1,
+        "context_lines_pct": -68,
+        "files_touched": "unchanged",
+        "changed_lines": "unchanged (honest bound)"
+      },
+      "identity": "Battery identical before/after in evidence (lib 33 + sai225/227/228/229/231/236 green both sides). Context numbers re-verified by git show here (workflow.rs still 111606/2757 at 85b7548).",
+      "reading": "Intra-validation change: same files/changed lines; context to load drops ~68%."
+    },
+    {
+      "id": "B2-execution-reconciliation-probe",
+      "task": "SAI-262 (DT-03)",
+      "evidence_file": "evidence/sai262-comfy-execution-split.json (probe_change_measurement)",
+      "wave_commit": "e2a3f06 (base 80c6683)",
+      "change": "Probe: append bounded client id to the reconciliation-search ambiguity diagnostic (applied then reverted; evidence only).",
+      "before": {
+        "files_touched": 1,
+        "file": "src/media_comfy.rs",
+        "lines_changed": "1 insertion, 1 deletion",
+        "git_diff_bytes": 555,
+        "context_bytes": 180048,
+        "context_lines": 4501,
+        "edit_line": 1491
+      },
+      "after": {
+        "files_touched": 1,
+        "file": "src/media_comfy/execution.rs",
+        "lines_changed": "1 insertion, 1 deletion",
+        "git_diff_bytes": 566,
+        "context_bytes": 31772,
+        "context_lines": 835,
+        "edit_line": 204
+      },
+      "delta": {
+        "context_bytes_pct": -82.4,
+        "context_lines_pct": -81,
+        "files_touched": "unchanged",
+        "changed_lines": "unchanged (honest bound)"
+      },
+      "identity": "Battery identical before/after in evidence (lib 45 + sai225/227/228/229/231/236/253/260 green both sides). execution.rs still 31772/835 at 85b7548 (verified).",
+      "reading": "Same shape as B1: context drops ~81-82%, touched diff does not shrink."
+    },
+    {
+      "id": "B3-validation-limits",
+      "task": "SAI-267 (DT-08)",
+      "evidence_file": "evidence/sai267-shared-limits.json (inventory)",
+      "wave_commit": "85b7548 (base 80c6683)",
+      "change": "Change the v1 executable-seed bound (65535) / image-dimension (16..=8192) / cfg (0..=100) limits.",
+      "before": {
+        "seed_bound_copies": "Rust: jobs.rs ExecutableSeed::MAX + 3 hand-copied format! messages (lines 368-370, 459-461, 582-584 at base) + media_comfy.rs seed_bound_error hardcoding 0..=65535. TS: seed.ts EXECUTABLE_SEED_MAX literal + message hardcoding the bound twice WITHOUT interpolating the constant; client.ts (submitJob + 2 wire-readback messages); media-recipe.ts literal compare + short message. (Full per-site list in evidence inventory.)",
+        "dimension_copies": "jobs.rs MediaInput::validate literal + media_comfy.rs ImageParams::validate literal + media-recipe.ts literals, each with its own message.",
+        "cfg_copies": "media_comfy.rs literal + media-recipe.ts literals + divergent '0..100' notation."
+      },
+      "after": {
+        "seed_bound": "Single source: jobs.rs ExecutableSeed::MAX -> job schema maximum -> generate-types.mjs -> generated.ts EXECUTABLE_SEED_MAX -> seed.ts/client.ts/media-recipe.ts interpolate. Rust wording single-sourced in ExecutableSeed::exceeds_message, reused by constructor, both validate() sites and media_comfy::seed_bound_error (delegates).",
+        "dimension_cfg": "jobs.rs MEDIA_MIN/MAX_DIMENSION_PX and media_comfy.rs COMFY_CFG_MIN/MAX published as discovery limits, generated into TS, consumed in checks and messages.",
+        "codes_preserved": "invalid_intencion (Rust) / seed_out_of_range (TS pre-flight) / comfy_recipe_invalid_request intentionally not merged."
+      },
+      "delta_raw_grep": "Lines containing 65535 in src + sdk/typescript/src (git grep, this session): 102 @80c6683 -> 88 @85b7548. Per file: jobs.rs 22->16, media_comfy.rs 11->8 (+1 in new variations.rs), seed.ts 7->4, client.ts 9->6, media-recipe.ts 6->5, generated.ts 6->7 (now generated). Residuals are mostly legitimate schema maxima (discovery/mcp/film/guide); see finding F-10.",
+      "identity": "Suites in evidence (drift tests pin Rust constants to generated TS and discovery limits).",
+      "reading": "Before: a bound change needed edits at >=3 Rust sites + >=3 TS sites, and TS messages could silently disagree with the TS constant. After: 1 Rust constant (+ regeneration). This is the wave's clearest copy-count reduction."
+    },
+    {
+      "id": "C1-provenance-presentation-cap-probe",
+      "task": "SAI-265 (DT-06)",
+      "evidence_file": "evidence/sai265-provenance-split.json (probe_change_measurement)",
+      "wave_commit": "5b125a7 (base cb3ac15)",
+      "change": "Probe: presentation caps PROVENANCE_SURFACE_TEXT_CHARS 256->192 and bound_refs per-ref cap 128->96 (applied then reverted; evidence only).",
+      "before": {
+        "files_touched": 1,
+        "file": "src/media_provenance.rs",
+        "lines_changed": 2,
+        "context_lines": 4999,
+        "edit_lines": [
+          264,
+          2768
+        ],
+        "edit_span_lines": 2505
+      },
+      "after": {
+        "files_touched": 1,
+        "file": "src/media_provenance/presentation.rs",
+        "lines_changed": 2,
+        "context_lines": 454,
+        "edit_lines": [
+          27,
+          305
+        ],
+        "edit_span_lines": 279
+      },
+      "delta": {
+        "context_lines_pct": -91,
+        "edit_span_pct": -89,
+        "files_touched": "unchanged",
+        "changed_lines": "unchanged (honest bound)"
+      },
+      "identity": "Battery identical in evidence (media_provenance lib 21->22 with +1 new test; sai243/247/255 green). presentation.rs at 5b125a7 re-verified here: 19406 bytes/454 lines; at 85b7548 21743/515 (still -89.7% lines vs monolith).",
+      "reading": "Strongest context drop in the wave."
+    },
+    {
+      "id": "C2-typed-evidence-states",
+      "task": "SAI-266 (DT-07)",
+      "evidence_file": "evidence/sai266-typed-evidence.json",
+      "wave_commit": "9da34c3 (+ SDK regeneration 80c6683)",
+      "change": "Provenance attribution field: struct{status:String,value:Option,source} with public fields -> pub enum Attributed<T>{Declared,Measured,ObservedHistorical,Unknown}.",
+      "before": "Incoherent states constructible and deserializable: measured+null Ok, declared+null Ok, unknown+value Ok, status=verified Ok; only validate() could refuse after the fact.",
+      "after": "Incoherent states unrepresentable by construction; incoherent wire forms Err at deserialize (unknown must carry null; known states require a value; unknown status refused; deny_unknown_fields kept). Wire JSON byte-identical: probe capture diff empty; fixture report_digest 165a634f908ddf6ac121c69d682e5b23eaa32044aacf72d56b66425790c277df identical before/after; schemars output identical (generated TS does not churn).",
+      "cost": "inspection.rs 126040 -> 142232 bytes (+16192) at 9da34c3 (manual Serialize/Deserialize/JsonSchema mirror).",
+      "identity": "Committed byte-identity + incoherence-matrix tests in evidence (sai266_*).",
+      "reading": "Benefit is refused-state elimination at the type boundary, paid in +16 KB. No wire/context reduction claimed."
+    },
+    {
+      "id": "D-job-input-union-cost-benefit",
+      "task": "SAI-260 (DT-01)",
+      "evidence_file": "evidence/sai260-job-input-union.json (benefit_measured_dod2)",
+      "wave_commit": "080f146",
+      "change": "Jobs store/view/backend input contracts: flat RenderInput with alien-meaning media mappings -> JobInput::{Cinematic,Media,Legacy} union.",
+      "before": "Evolved route: 4 alien-meaning writes (frame:=0, count:=steps, fps:=width, end_cm:=height) + 4 alien-meaning reads (incl. seed<-frame fallback); 2 validation round-trips (recipe params, variation derivation) + 1 double construction in intention().",
+      "after": "0 alien writes/reads in evolved route (field-to-same-name only); 2 round-trip validation points removed; legacy meanings survive only in read-only ImageParams::from_legacy_input. Legacy digest byte-identical to pre-union.",
+      "cost": "jobs.rs +20402 bytes at the commit (125283->145685); battery 62 -> 70 tests (+8 new coverage, zero replaced).",
+      "reading": "Semantic-mapping elimination bought with functional growth; counted here so jobs.rs growth (F-02) is not misread as debt."
+    }
+  ],
+  "compilation": {
+    "environment": "cargo 1.99.0 (5f94df478 2026-08-27), rustc 1.99.0 (b940084d7 2026-09-28), jobs=4 (global ~/.cargo/config.toml on 64-core/94GiB host), sccache wrapper active, release profile (no [profile] section), --locked everywhere. Temp targets inside worktree, deleted after measurement (see cleanup).",
+    "cold_build_release_default": {
+      "before_cb3ac15_wall_s": 148.32,
+      "now_85b7548_wall_s": 149.1,
+      "delta_s": 0.78,
+      "delta_pct": 0.5,
+      "commands": [
+        "CARGO_TARGET_DIR=<wt>/.sai269-target-before cargo build --release --locked   # in exported cb3ac15 tree",
+        "CARGO_TARGET_DIR=<wt>/.sai269-target cargo build --release --locked   # in 85b7548 worktree"
+      ],
+      "reading": "Paired cold times identical within noise: the wave neither speeds nor slows a from-scratch release build. saiakera crate compile dominates both (feature builds below recompile the crate in ~137 s even with warm deps)."
+    },
+    "warm_check_release_default": {
+      "before_cb3ac15_runs_s": [
+        9.88,
+        9.77,
+        9.74
+      ],
+      "before_median_s": 9.77,
+      "now_85b7548_runs_s": [
+        9.58,
+        9.76,
+        9.8
+      ],
+      "now_median_s": 9.76,
+      "touch_file_before": "src/media_comfy.rs (cb3ac15 monolith)",
+      "touch_file_now": "src/media_comfy/workflow.rs (85b7548 submodule; same crate, lib recheck)",
+      "reading": "Warm incremental check unchanged (median delta -0.01 s). Module splits inside one crate do not change incremental compile time."
+    },
+    "feature_builds_now_85b7548": {
+      "mcp_feature_cold_wall_s": 137.59,
+      "opensandbox_feature_cold_wall_s": 136.53,
+      "note": "Same temp target after default cold: dependencies warm, saiakera crate recompiles per feature set (feature-cold, not full cold).",
+      "warm_check_mcp_runs_s": [
+        10.06,
+        10.07,
+        9.79
+      ],
+      "warm_check_mcp_median_s": 10.06,
+      "warm_check_opensandbox_runs_s": [
+        9.92,
+        9.97,
+        10.21
+      ],
+      "warm_check_opensandbox_median_s": 9.97,
+      "reading": "Feature sets cost the same warm (~10 s) as default (9.76 s): opts/mcp/sandbox code rides the same single-crate recheck."
+    },
+    "before_feature_builds": "NOT_RUN — cause: feature builds are required at the current revision only; the paired default cold/warm already establishes parity before/after, and the current-revision feature delta is ~0 (warm 9.76 vs 10.06/9.97 s), so measuring cb3ac15 feature builds (~5 min) would not change any verdict. No numbers invented."
+  },
+  "focal_feedback": {
+    "objective_s": 60,
+    "sai268_evidence": {
+      "file": "evidence/sai268-shared-fixtures.json",
+      "base": "80c6683",
+      "warm_direct_binary_median_before_s": 5.12,
+      "warm_direct_binary_median_after_s": 5.04,
+      "runs_before_s": [
+        4.75,
+        5.15,
+        5.12
+      ],
+      "runs_after_s": [
+        4.91,
+        5.04,
+        6.09
+      ],
+      "interpretation_in_evidence": "Ranges overlap; no causal speedup claimed; ~12x under the 60 s objective already at its base. sai237 fake-poll waits dominate (~3.8-4.2 s of ~5 s)."
+    },
+    "this_session_paired_replica": {
+      "protocol": "Same five binaries (sai243_media_journey, sai247_provenance_surfaces, sai255_multi_candidate, sai256_guest_provenance, sai237_media_codemode), release, --features opensandbox, sequential fixed order, 3 rounds, median of round walls. Built fresh in the two temp targets (before build 181.77 s, now build 158.75 s, --no-run; build walls not used as feedback metrics).",
+      "before_cb3ac15_rounds_s": [
+        4.81,
+        4.87,
+        5.37
+      ],
+      "before_cb3ac15_median_s": 4.87,
+      "now_85b7548_rounds_s": [
+        4.69,
+        4.62,
+        4.64
+      ],
+      "now_85b7548_median_s": 4.64,
+      "delta_median_s": -0.23,
+      "delta_median_pct": -4.7,
+      "tests_per_round": "12/12 passed both revisions, all 3 rounds (sai243 1, sai247 3, sai255 3, sai256 1, sai237 4)",
+      "dominant_suite": "sai237_media_codemode 3.74-3.76 s of the 4.64 s now-median round (81%); sai243 0.40 s; sai247/sai255 ~0.22-0.29 s; sai256 0.00 s (live guest leg NOT_RUN without endpoint, as at every base).",
+      "reading": "Third independent measurement with the same reading: medians move -0.23 s (-4.7%) with near-touching ranges; no causal speedup attributed to SAI-268 fixtures. Both revisions sit ~12-13x under the 60 s objective."
+    },
+    "cargo_green_check_now": "cargo test --release --locked --features opensandbox --test sai243_media_journey --test sai247_provenance_surfaces at 85b7548 (temp target): 1+3 passed, exit 0. Wall 48.85 s includes fresh-target test-profile build; the warm feedback metric is the direct-binary median above. Suites remain green at the current revision."
+  },
+  "verdicts": {
+    "plan_objective_context_minus50pct_cli_family": {
+      "verdict": "MET under the load-context definition; NOT MET as total-code reduction (stated plainly so the metric is not oversold).",
+      "numbers": "Media-handler load context 621395 -> 86944 bytes (-86.0%, case A) exceeds -50%. But main.rs nets -13.3% over the whole wave and main.rs+media_cli.rs totals +0.7%: the family was relocated, not shrunk."
+    },
+    "plan_objective_feedback_under_60s": {
+      "verdict": "MET with ~13x margin (4.64 s warm direct-binary median at 85b7548; warm cargo check ~10 s in all three feature sets). Already met at baseline (4.87 s paired; 5.12 s in SAI-268 at its base): the wave preserved the objective, it did not create it."
+    },
+    "compilation_no_regression": "Cold paired 148.32 -> 149.10 s (+0.5%, noise); warm check paired 9.77 -> 9.76 s. No compile-time regression beyond noise; also no improvement to claim."
+  },
+  "reductions_applied": [],
+  "reductions_note": "None. AC2/AC3 satisfied trivially: zero code changed by SAI-269 (evidence files only), therefore zero public-contract surface touched and zero dependencies introduced. Every candidate below is reported as a numbered finding with its numbers instead of being refactored without a supporting representative-change probe (SAI-249 lesson).",
+  "findings": [
+    {
+      "id": "F-01",
+      "title": "discovery.rs grew and remains the #2/#3 unit",
+      "detail": "387792 -> 397921 bytes (+10129, +2.6%; 9385->9662 lines). The wave added job-submit media inputs (SAI-260) and published limit constants (SAI-267) without splitting discovery. A split needs its own representative-change probe first; none measured here, so no action."
+    },
+    {
+      "id": "F-02",
+      "title": "jobs.rs growth is functional, not hidden debt",
+      "detail": "125283 -> 149577 bytes (+24294, +19.4%): +20402 from the SAI-260 input union, +3892 from SAI-267 constants. Case D accounts for the benefit (alien mappings 8->0 in evolved route). Do not read the growth as regression."
+    },
+    {
+      "id": "F-03",
+      "title": "main.rs is still the largest file (538704 bytes / 11302 lines)",
+      "detail": "SAI-263 extracted only the media family; jobs/provenance CLI surfaces remain in main.rs by explicit scope (provenance untouched, noted in SAI-263 evidence). Extracting another family is plausible but unsupported by a measured probe in this task; recorded, not done."
+    },
+    {
+      "id": "F-04",
+      "title": "media_provenance/inspection.rs concentrates 142232 bytes",
+      "detail": "Facade is thin (13633 bytes) but inspection.rs now holds PNG recovery + receipt parsing + attribution + report + unit tests (3446 lines), and it was the only provenance submodule to grow in the wave (SAI-266, +16192). Further split only with a probe."
+    },
+    {
+      "id": "F-05",
+      "title": "Splits redistribute and slightly grow trees; benefit is context-per-change only",
+      "detail": "media_comfy tree +3.3% (336761->347715), media_provenance tree +12.7% (206786->233002), all of src +0.8% (9959205->10038257, 117->126 files). Honest bound repeated from SAI-261/262/265 probes: files/changed-lines per intra-layer change are unchanged; load-context drops 68-91%."
+    },
+    {
+      "id": "F-06",
+      "title": "Compile times are invariant to module splits (single crate)",
+      "detail": "Cold paired 148.32s (cb3ac15) vs 149.10s (85b7548); warm check paired medians 9.77s vs 9.76s (default), 10.06s (mcp), 9.97s (opensandbox) at 85b7548. Reducing build time would require crate splitting (public-API risk) or code removal; this measurement gives no support for either."
+    },
+    {
+      "id": "F-07",
+      "title": "Focused-feedback time is dominated by product poll sleeps, not fixtures",
+      "detail": "sai237_media_codemode burns 3.76s of the 4.64s now-median (81%) in fake-poll waits. Three measurements agree fixtures do not accelerate suites (SAI-268: 5.12->5.04s overlapping; this session paired: 4.87->4.64s). Next feedback lever, if ever needed, is poll cadence in product behaviour, out of DT scope."
+    },
+    {
+      "id": "F-08",
+      "title": "mcp.rs (398174 bytes) untouched by the wave",
+      "detail": "396317 -> 398174 (+0.5%). It is now effectively tied with discovery.rs as largest unit. Same rule as F-01/F-03: no split without a measured representative-change probe."
+    },
+    {
+      "id": "F-09",
+      "title": "Pre-existing steps-bound inconsistency (recorded by SAI-267, still open)",
+      "detail": "TS recipe authoring refuses steps>65535; Rust execution enforces steps!=0 only; MCP steps schema advertises maximum 4294967295. Canonizing the TS bound in Rust would be a behaviour change, not a refactor; DT-10 changes nothing. Left as documented finding."
+    },
+    {
+      "id": "F-10",
+      "title": "Raw 65535 literal count is a misleading metric",
+      "detail": "102 lines (80c6683) -> 88 lines (85b7548) across src+sdk/typescript/src still contain 65535, but most residuals are legitimate published schema maxima (discovery, mcp, film, guide) or the generated constant itself. What SAI-267 consolidated is validation-message single-sourcing (case B3); do not chase the raw count to zero."
+    }
+  ],
+  "cleanup": "Temp artifacts deleted after measurement and verified with git status: .sai269-target (1.4 GB, 85b7548 builds), .sai269-target-before (839 MB, cb3ac15 builds), .sai269-before (24 MB, git-archive export of cb3ac15). Shared cargo target never cleaned or targeted. Working tree clean except the two evidence files of this task.",
+  "limits": [
+    "Compile timings: one machine/session, jobs=4 (global config cap on a 64-core host), release profile without LTO overrides, sccache active (session delta +36 Rust hits over +293 requests, so cold builds were ~88% real compiles). Absolute seconds are environment-bound; paired before/after deltas on the same setup are the supported claim.",
+    "Before-revision (cb3ac15) feature builds (mcp/opensandbox): NOT_RUN, cause recorded in compilation.before_feature_builds. Current-revision feature numbers are measured; wave-parity for features follows from the paired default plus the ~0 current feature delta.",
+    "Context cases B1/B2/C1 diff sizes come from probes applied and reverted inside SAI-261/262/265 (evidence files cited); file-context sizes around them were re-verified against git in this session. Probe diffs are not shipped behaviour.",
+    "No live ComfyUI/OpenSandbox legs (servers off by instruction): characterization covers offline/fake paths only, matching the wave evidence. sai256/sai237 live guest legs remain NOT_RUN without an endpoint at both revisions.",
+    "Line counts are newline counts (wc -l semantics). Percentages computed on exact byte/line integers quoted in this file."
+  ],
+  "commands": [
+    "git -C <wt> show cb3ac15:src/main.rs | wc -c -l  (and per-unit/per-revision equivalents; git ls-tree -r --long <rev> src/ for tree sums)",
+    "git -C <wt> log --oneline cb3ac15..85b7548; git -C <wt> diff --stat cb3ac15 85b7548 -- src/",
+    "git -C <wt> grep -c 65535 80c6683 -- src sdk/typescript/src  (and 85b7548)",
+    "CARGO_TARGET_DIR=<wt>/.sai269-target cargo build --release --locked  (+ --features mcp / opensandbox)",
+    "CARGO_TARGET_DIR=<wt>/.sai269-target-before cargo build --release --locked  # in git-archive export of cb3ac15 (.sai269-before)",
+    "touch src/media_comfy/workflow.rs && CARGO_TARGET_DIR=<wt>/.sai269-target cargo check --release --locked [--features mcp|opensandbox]  (x3 + warmup; touch src/media_comfy.rs at cb3ac15)",
+    "CARGO_TARGET_DIR=<wt>/.sai269-target cargo test --release --locked --features opensandbox --test sai243_media_journey --test sai247_provenance_surfaces --test sai255_multi_candidate --test sai256_guest_provenance --test sai237_media_codemode --no-run  (and before-target equivalent)",
+    "cargo test --release --locked --features opensandbox --test sai243_media_journey --test sai247_provenance_surfaces  # green check at 85b7548",
+    ".sai269-target/release/deps/sai243_media_journey-<hash> ... sai237_media_codemode-<hash>  # direct-binary protocol, 3 rounds (sha256 recorded in session probe; binaries deleted with temp targets)"
+  ]
+}
