@@ -145,7 +145,9 @@ impl std::error::Error for SandboxError {}
 pub struct OpenSandboxConfig {
     /// Base URL, e.g. `http://127.0.0.1:18099` (no trailing path).
     pub endpoint: String,
-    /// Optional API key, sent as `X-API-Key` when present.
+    /// Optional API key, sent as `OPEN-SANDBOX-API-KEY` (the
+    /// header the 1.3.1 server requires) plus the legacy
+    /// `X-API-Key`, when present.
     pub api_key: Option<String>,
     /// Diagnostics backend this deployment must report (AC5);
     /// anything else is an incompatible runtime, refused up front.
@@ -1790,6 +1792,12 @@ impl HttpClient {
                 "{cur_method} {cur_path} HTTP/1.1\r\nHost: {auth}\r\nAccept: application/json\r\nConnection: close\r\n"
             );
             if let Some(key) = &self.api_key {
+                // The 1.3.1 server authenticates only the
+                // OPEN-SANDBOX-API-KEY header (SAI-256 live
+                // guest: X-API-Key alone drew 401
+                // MISSING_API_KEY); keep the legacy name too
+                // for deployments that accept it.
+                head.push_str(&format!("OPEN-SANDBOX-API-KEY: {key}\r\n"));
                 head.push_str(&format!("X-API-Key: {key}\r\n"));
             }
             for (name, value) in extra_headers {
@@ -3278,7 +3286,13 @@ mod tests {
         assert_eq!(got.status, 200);
         assert_eq!(got.body, b"{}");
         assert_eq!(a.hits(), 2);
-        // Within the grant the API key may (and does) ride along.
+        // Within the grant the API key may (and does) ride along,
+        // under both the 1.3.1 server header and the legacy name.
+        assert!(
+            a.request_texts()[1].contains("OPEN-SANDBOX-API-KEY: fake-secret-key"),
+            "{}",
+            a.request_texts()[1]
+        );
         assert!(
             a.request_texts()[1].contains("X-API-Key: fake-secret-key"),
             "{}",

@@ -1,0 +1,111 @@
+{
+ "schema": "saiakera.sai256-guest-provenance-evidence.v1",
+ "task": "SAI-256 (B05) — Certify provenance inspection from a real OpenSandbox guest",
+ "date": "2026-12-24",
+ "base_revision": "113f2b5 (origin/main)",
+ "branch": "feat/sai-256",
+ "final_commit": "the single feat(media) commit carrying this file",
+ "artifact_reused": {
+  "path": "evidence/sai225-comfy-real.png (committed SAI-225 real ComfyUI output; copied into a temp root, never regenerated)",
+  "blake3": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+  "sha256": "f9ce0dcdd03764a14c741fa724da55a474a8d36d58cbf9e1f075de2b4c837781",
+  "size_bytes": 294069,
+  "generated_in_this_task": false,
+  "gpu_used": false,
+  "receipt_sidecar": "temp receipt.json derived from the SAI-225 evidence facts (the SAI-247 derivation)",
+  "receipt_blake3_live_run": "ae71b33f1762860c8eb681503012a69d8403ae23f6995a103d6434bb473bf61d"
+ },
+ "infrastructure": {
+  "server": "REAL OpenSandbox server 1.3.1 (uv-cache archive binary opensandbox-server, the sai157/sai158 mechanism), launched only for this certification and stopped afterwards",
+  "config": "temp config outside the repo (/tmp/sai256-osb/sandbox.toml): docker runtime, egress mode dns+nft, execd/egress release-1.3.0 images already present on the host, sqlite store under the temp dir, temp api_key passed to the test by env only",
+  "endpoint": "http://127.0.0.1:18426 (free port on this host; 18099 was not assumed)",
+  "health": "GET /health healthy, GET /version 1.3.1 before the run; GET /v1/sandboxes empty after the run; port free after shutdown (broker terminated, verified connection refused)",
+  "guest_image": "docker.io/library/node@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21 (NODE_IMAGE_BY_DIGEST, verified present in the host docker image store)",
+  "run_mode": "test run escalated into the host network namespace (the sai158 requirement: the guest reaches the host broker via host.containers.internal; the tool sandbox private netns cannot route it)"
+ },
+ "bug_found_by_real_server_and_fixed": {
+  "symptom": "first live attempt failed at count_sessions: GET /v1/sandboxes returned 401 {\"code\":\"MISSING_API_KEY\",\"message\":\"Authentication credentials are missing. Provide API key via OPEN-SANDBOX-API-KEY header.\"}",
+  "root_cause": "src/sandbox.rs sent the configured key only as X-API-Key; the 1.3.1 server authenticates the OPEN-SANDBOX-API-KEY header (opensandbox_server/middleware/auth.py SANDBOX_API_KEY_HEADER). Keyless deployments (the sai157/158 nodes) never exposed it.",
+  "fix": "the client now sends OPEN-SANDBOX-API-KEY plus the legacy X-API-Key (one send site in the HTTP client head builder; doc comment updated)",
+  "regression": "unit test sandbox::tests::same_origin_redirects_are_followed_within_grant now asserts both headers ride along on the redirect hop (FakeServer request texts)"
+ },
+ "live_run": {
+  "method": "tests/sai256_guest_provenance.rs::sai256_guest_provenance_certification with SAI256_OPENSANDBOX_ENDPOINT=http://127.0.0.1:18426 (+ temp api key env), features opensandbox, guest TypeScript via run_code_mode (broker-only egress) calling media_provenance from inside the guest",
+  "host_summary": {
+   "verdict": "PASS",
+   "canonical_blake3": "53f167067f82fdfe6daacbfe2355548e7dc2e4c2d37c4c309663175fb646b21b",
+   "canonical_bytes": 4063,
+   "report_digest": "d2e17aba98935a3c507e791b123512ce3a4aba2aa5ce51a373b7c7f7c829baac",
+   "artifact_digest": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881"
+  },
+  "guest_granted": {
+   "verdict": "PASS",
+   "guest": "REAL OpenSandbox guest (run_code_mode, broker-only egress)",
+   "session_id": "7cad1051-f23d-43a9-905b-700a7a2067cd",
+   "generation": "d26ee5a055ffb6a9",
+   "parent_operation_id": "op-b23a470a26c363dfc1c6030b",
+   "canonical_blake3": "53f167067f82fdfe6daacbfe2355548e7dc2e4c2d37c4c309663175fb646b21b",
+   "canonical_bytes": 4063,
+   "matches_host": true,
+   "calls_by_fn": {"discover": 1, "media_provenance": 4},
+   "media_submissions": 0,
+   "executor_calls": 0,
+   "cleanup": "confirmed",
+   "sessions_before": 0,
+   "sessions_after": 0
+  },
+  "guest_ungranted": {
+   "verdict": "PASS",
+   "guest": "REAL OpenSandbox guest (run_code_mode, broker-only egress)",
+   "session_id": "d1f09843-ff68-480c-a996-58a8a9a9a952",
+   "generation": "d91934aaae924c0c",
+   "parent_operation_id": "op-96977e08282179a792a7ffb6",
+   "advertised": false,
+   "denied_code": "missing_grant",
+   "cleanup": "confirmed",
+   "sessions_before": 0,
+   "sessions_after": 0
+  },
+  "negatives_in_guest": {
+   "foreign_digest_000…0": "provenance_foreign_reference",
+   "path_like_ref_artifact.png": "provenance_foreign_reference",
+   "stale_expected_digest_111…1": "provenance_stale_reference",
+   "no_fixed_artifact_binding": "missing_grant (function not advertised in discover)"
+  },
+  "mutation": {
+   "artifact_blake3_before": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+   "artifact_blake3_after": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+   "receipt_blake3_before": "ae71b33f1762860c8eb681503012a69d8403ae23f6995a103d6434bb473bf61d",
+   "receipt_blake3_after": "ae71b33f1762860c8eb681503012a69d8403ae23f6995a103d6434bb473bf61d",
+   "unchanged": true
+  }
+ },
+ "acs": {
+  "AC1": "PASS with a REAL guest — inside a live OpenSandbox session the guest called media_provenance for the fixed digest and returned the identical bounded summary as the host leg (inspect_granted_artifact, the fixed-digest route behind the SAI-247 CLI/MCP/SDK surfaces): canonical-JSON (sorted keys, compact, integral floats folded) Blake3 53f16706…b21b over 4063 bytes on both sides in the same run. A BrokerCore-only run was not accepted as proof: the call crossed guest -> egress rule -> host broker -> host inspection.",
+  "AC2": "PASS inside the guest — foreign digest and path-like ref refused provenance_foreign_reference, stale expected_digest refused provenance_stale_reference, and a binding fixing no artifact left media_provenance unadvertised and refused missing_grant, all from guest TypeScript. Nothing mutated: artifact/receipt Blake3 identical before and after, executor 0 calls, media_submissions 0, both sessions confirmed terminated and gone (server session count 0->0->0).",
+  "AC3": "PASS — evidence attributed above: session ids, broker generations, parent operation ids, exact commands and per-criterion PASS verdicts; the pre-fix 401 is recorded verbatim with its root cause and regression. The media executor in the harness is a recording MOCK that provenance must never invoke (0 calls asserted); the guest, broker, grant and inspection are the real ones — media_submit was not exercised by this task."
+ },
+ "honest_limits": [
+  "candidate:/job: mid-session references (SAI-255) were NOT exercised from the guest in this certification; the certified route is the fixed-digest grant (the SAI-247 route). Guest coverage of store-emitted refs remains NOT_RUN.",
+  "The canonical digest is compared within one run: report_digest seals the inspected reference string (the temp artifact path, unique per run), so the digest value differs across runs while the canonical byte length (4063) and the within-run host==guest equality are the certified facts — the same seal caveat recorded in SAI-247.",
+  "Guest summary equality is judged without the Code Mode budget block (the broker adds it at this surface by design, as in SAI-247).",
+  "Server config/db/log live only under /tmp/sai256-osb on this host and the broker was stopped after the run (port 18426 verified free); reproducing needs the same temp config shape (docker runtime, dns+nft egress, a free port, execd/egress/node images present).",
+  "clippy -D warnings over the lib reports 41 pre-existing errors at this base with clippy 1.99 (e.g. src/toon.rs); none are in the changed lines, and the one warning in the new test file was fixed. Pre-existing rustfmt diffs in untouched sandbox.rs regions were left alone; the new test file is rustfmt-clean (edition 2024)."
+ ],
+ "reproduce": [
+  "write a temp server config like /tmp/sai256-osb/sandbox.toml (docker runtime, [egress] mode=\"dns+nft\", free port e.g. 18426, temp api_key) and start the cached opensandbox-server 1.3.1 with it; confirm GET /health and GET /version",
+  "SAI256_OPENSANDBOX_ENDPOINT=http://127.0.0.1:18426 SAI256_OPENSANDBOX_API_KEY=<temp key> CARGO_TARGET_DIR=<shared target> cargo test --features opensandbox --test sai256_guest_provenance -- --nocapture   # run escalated (host netns)",
+  "CARGO_TARGET_DIR=<shared target> cargo test --features opensandbox --test sai256_guest_provenance -- --nocapture   # no endpoint: host leg PASS + explicit NOT_RUN gate line",
+  "CARGO_TARGET_DIR=<shared target> cargo test --features opensandbox --lib same_origin_redirects_are_followed_within_grant -- --nocapture",
+  "CARGO_TARGET_DIR=<shared target> cargo test --features opensandbox --test sai247_provenance_surfaces --test sai255_multi_candidate --test sai158_offline",
+  "stop the temp server; verify no listener on its port and GET /v1/sandboxes empty before stopping"
+ ],
+ "test_counts": {
+  "sai256_live": "1 passed (host + granted guest + ungranted guest + mutation, debug profile)",
+  "sai256_offline_gate": "1 passed (host leg PASS, guest legs explicit NOT_RUN)",
+  "header_regression_unit": "1 passed (same_origin_redirects_are_followed_within_grant)",
+  "sai247_provenance_surfaces": "3 passed",
+  "sai255_multi_candidate": "3 passed",
+  "sai158_offline": "10 passed"
+ }
+}
