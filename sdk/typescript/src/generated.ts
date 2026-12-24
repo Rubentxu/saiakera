@@ -3,13 +3,21 @@
 // discovery schema fingerprint from `capabilities --json`.
 // schema_fingerprint: a8882d41a5c77d7b1a20526ecb81cd61dcf43b054bde76a589e56182cb76716e
 // schema_map_sha256: 632761b379e78c2f849e533771398b44b790826d223bb4630773582e0c6dffcc
-// generator_version: 1
+// generator_version: 2
 // Compatibility action when check-contracts.mjs fails: run
 // `node scripts/generate-types.mjs --binary <saiakera>`, review the
 // diff as a contract change, update fixtures/tests that relied on
 // the old shape, and only then commit the regenerated types.
 
 export const SCHEMA_KEYS = ["accept_report","autorizacion_informe","autorizacion_intencion","autorizacion_libro","brief","check_report","cinematic_catalog","cinematic_composition","cinematic_context","cinematic_impact","cinematic_timeline","comfy_blueprint","comfy_catalog_describe_report","comfy_catalog_search_report","comfy_composed_blueprint","comfy_deps_plan","comfy_doctor_report","comfy_evidence","comfy_graph_requirements","comfy_install_plan","comfy_install_receipt","comfy_install_reconcile","comfy_install_status","comfy_media_recipe","comfy_model_creative_profile","comfy_model_creative_receipt","comfy_model_creative_resolution","comfy_model_download_plan","comfy_model_download_receipt","comfy_model_gc_plan","comfy_model_status","comfy_prompt_validation_report","comfy_recipe_describe","comfy_recipe_plan","comfy_runtime_lock","comfy_update_plan","comfy_update_receipt","comfy_update_rollback","comic_layout","creative_proposal","diagnose","diagnose_error","director_note","estilo_declaracion","estilo_manifest","film","film_clock_range","film_patch","finish_evidence_key","job_artifact_handle","job_intention","job_ledger","job_receipt","job_report","media_provenance_summary","modulos","note_report","package_manifest","patch","peticion_catalogo","peticion_plan","peticion_solicitud","presupuesto_informe","presupuesto_oferta","presupuesto_solicitud","proposal_preview","recorded_proposals","repair_report","selection","selection_report","storyboard_board_view","storyboard_manifest","take","takes_report","tramite_estado","tramite_informe","vector_cost_estimate","vector_recipe","vector_reuse_report"] as const;
+
+/** Largest seed the v1 executable job input accepts; generated from the published job schema seed maximum (SAI-267). */
+export const EXECUTABLE_SEED_MAX: bigint = 65535n;
+/** Smallest comfy image dimension in pixels; generated from capabilities limits (SAI-267). */
+export const COMFY_IMAGE_MIN_DIMENSION_PX = 16;
+export const COMFY_IMAGE_MAX_DIMENSION_PX = 8192;
+export const COMFY_CFG_MIN = 0;
+export const COMFY_CFG_MAX = 100;
 
 /** Report of an acceptance (`accept`). */
 export interface AcceptReport {

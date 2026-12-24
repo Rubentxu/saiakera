@@ -3149,6 +3149,96 @@ test("executable seed bound refuses before effects while graph seeds stay exact 
   }
 });
 
+// SAI-267 drift catcher: the shared validation limits are
+// generated constants (seed bound from the published schema,
+// dimension/cfg bounds from capabilities limits), every
+// mirrored check and message renders from them, and the
+// exported values still equal the committed generated
+// source. Mutating any one copy — the generated constant,
+// a message literal, or a hand-reintroduced seed literal —
+// fails here; mutating the Rust/schema source fails
+// check-contracts.mjs against the live binary instead.
+test("shared validation limits come from the generated canonical constants (SAI-267)", () => {
+  const generatedSource = readFileSync(
+    join(PACKAGE_ROOT, "src", "generated.ts"),
+    "utf8",
+  );
+  const generatedValue = (name) => {
+    const seed = new RegExp(`export const ${name}: bigint = (\\d+)n;`).exec(
+      generatedSource,
+    );
+    if (seed) return BigInt(seed[1]);
+    const plain = new RegExp(`export const ${name} = (-?[0-9]+(?:\\.[0-9]+)?);`).exec(
+      generatedSource,
+    );
+    assert.ok(plain, `generated.ts exports ${name}`);
+    return Number(plain[1]);
+  };
+  assert.equal(sdk.EXECUTABLE_SEED_MAX, generatedValue("EXECUTABLE_SEED_MAX"));
+  assert.equal(
+    sdk.COMFY_IMAGE_MIN_DIMENSION_PX,
+    generatedValue("COMFY_IMAGE_MIN_DIMENSION_PX"),
+  );
+  assert.equal(
+    sdk.COMFY_IMAGE_MAX_DIMENSION_PX,
+    generatedValue("COMFY_IMAGE_MAX_DIMENSION_PX"),
+  );
+  assert.equal(sdk.COMFY_CFG_MIN, generatedValue("COMFY_CFG_MIN"));
+  assert.equal(sdk.COMFY_CFG_MAX, generatedValue("COMFY_CFG_MAX"));
+  // Characterization pins of the current contract values.
+  assert.equal(sdk.EXECUTABLE_SEED_MAX, 65535n);
+  assert.equal(sdk.COMFY_IMAGE_MIN_DIMENSION_PX, 16);
+  assert.equal(sdk.COMFY_IMAGE_MAX_DIMENSION_PX, 8192);
+  assert.equal(sdk.COMFY_CFG_MIN, 0);
+  assert.equal(sdk.COMFY_CFG_MAX, 100);
+  // Messages render the bound from the constant: if a copy
+  // hardcodes a diverging number, these substrings break.
+  const bound = `0..=${sdk.EXECUTABLE_SEED_MAX}`;
+  assert.throws(
+    () => sdk.assertExecutableSeed(65536n),
+    (error) =>
+      error instanceof SaiakeraInputError &&
+      error.code === "seed_out_of_range" &&
+      error.message.includes("seed 65536 exceeds the v1 executable range") &&
+      error.message.split(bound).length - 1 === 2 &&
+      error.message.endsWith("nothing was submitted"),
+  );
+  assert.throws(
+    () => sdk.portraitRecipeRequest({ prompt: "p", model: "m", seed: 70000 }),
+    (error) =>
+      error instanceof SaiakeraInputError &&
+      error.code === "comfy_recipe_invalid_request" &&
+      error.message.includes("recipe parameters are invalid: seed 70000 exceeds") &&
+      error.message.split(bound).length - 1 === 2,
+  );
+  assert.throws(
+    () => sdk.portraitRecipeRequest({ prompt: "p", model: "m", width: 8193 }),
+    (error) =>
+      error.message.includes(
+        `width and height must be within ${sdk.COMFY_IMAGE_MIN_DIMENSION_PX}..=${sdk.COMFY_IMAGE_MAX_DIMENSION_PX} pixels`,
+      ),
+  );
+  assert.throws(
+    () => sdk.portraitRecipeRequest({ prompt: "p", model: "m", cfg: 100.5 }),
+    (error) =>
+      error.message.includes(
+        `cfg must be a finite value within ${sdk.COMFY_CFG_MIN}..=${sdk.COMFY_CFG_MAX}`,
+      ),
+  );
+  // Boundaries still pass (characterization, unchanged).
+  assert.equal(sdk.assertExecutableSeed(sdk.EXECUTABLE_SEED_MAX), sdk.EXECUTABLE_SEED_MAX);
+  const atBounds = sdk.portraitRecipeRequest({
+    prompt: "p",
+    model: "m",
+    seed: 65535,
+    width: 16,
+    height: 8192,
+    cfg: 100,
+  });
+  assert.equal(atBounds.width, 16);
+  assert.equal(atBounds.height, 8192);
+});
+
 // SAI-252: the generative seed is its own job-input field,
 // separate from the cinematic frame. `submitJob` sends
 // `--frame` and `--seed` independently (frame=24 with

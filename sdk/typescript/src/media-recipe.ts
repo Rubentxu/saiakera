@@ -20,6 +20,13 @@
 // describe/plan reports read-only through `saiakera_discover`.
 
 import { SaiakeraInputError } from "./errors.js";
+import {
+  COMFY_CFG_MAX,
+  COMFY_CFG_MIN,
+  COMFY_IMAGE_MAX_DIMENSION_PX,
+  COMFY_IMAGE_MIN_DIMENSION_PX,
+  EXECUTABLE_SEED_MAX,
+} from "./generated.js";
 import type {
   CallOptions,
   JobAmount,
@@ -115,10 +122,16 @@ export interface MediaRecipeRequest {
  */
 export function assertExecutableRecipeSeed(seed: number | undefined): void {
   if (seed === undefined) return;
-  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 65535) {
+  // SAI-267: the bound is the generated canonical constant
+  // (from the published job schema), and the wording is the
+  // one Rust's recipe surface publishes — value named, exact-
+  // graph alternative stated. The code stays this surface's
+  // own `comfy_recipe_invalid_request` (never merged with
+  // the job pre-flight `seed_out_of_range`).
+  if (!Number.isSafeInteger(seed) || seed < 0 || seed > Number(EXECUTABLE_SEED_MAX)) {
     throw new SaiakeraInputError(
       "comfy_recipe_invalid_request",
-      "recipe parameters are invalid: seed must fit 0..=65535 (v1 generative seed field)",
+      `recipe parameters are invalid: seed ${String(seed)} exceeds the v1 executable range 0..=${EXECUTABLE_SEED_MAX} (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=${EXECUTABLE_SEED_MAX} — nothing was submitted`,
     );
   }
 }
@@ -146,20 +159,34 @@ export function portraitRecipeRequest(
   const seed = input.seed ?? 42;
   assertExecutableRecipeSeed(seed);
   const steps = input.steps ?? 20;
+  // SAI-267 intentional pair: this upper bound mirrors the
+  // published recipe descriptor range ("1..65535"), while
+  // Rust's execution validation enforces nonzero steps only
+  // — the rules genuinely differ, so no shared constant is
+  // generated for steps. Distinct from the seed bound above
+  // despite the coincidentally equal number.
   if (!Number.isInteger(steps) || steps < 1 || steps > 65535) {
     throw bad("recipe parameters are invalid: steps cannot be zero");
   }
   const cfg = input.cfg ?? 7;
-  if (!Number.isFinite(cfg) || cfg < 0 || cfg > 100) {
-    throw bad("recipe parameters are invalid: cfg must be a finite value within 0..100");
+  if (!Number.isFinite(cfg) || cfg < COMFY_CFG_MIN || cfg > COMFY_CFG_MAX) {
+    throw bad(
+      `recipe parameters are invalid: cfg must be a finite value within ${COMFY_CFG_MIN}..=${COMFY_CFG_MAX}`,
+    );
   }
   const width = input.width ?? 512;
   const height = input.height ?? 512;
   if (
-    !Number.isInteger(width) || width < 16 || width > 8192 ||
-    !Number.isInteger(height) || height < 16 || height > 8192
+    !Number.isInteger(width) ||
+    width < COMFY_IMAGE_MIN_DIMENSION_PX ||
+    width > COMFY_IMAGE_MAX_DIMENSION_PX ||
+    !Number.isInteger(height) ||
+    height < COMFY_IMAGE_MIN_DIMENSION_PX ||
+    height > COMFY_IMAGE_MAX_DIMENSION_PX
   ) {
-    throw bad("recipe parameters are invalid: width and height must be within 16..=8192 pixels");
+    throw bad(
+      `recipe parameters are invalid: width and height must be within ${COMFY_IMAGE_MIN_DIMENSION_PX}..=${COMFY_IMAGE_MAX_DIMENSION_PX} pixels`,
+    );
   }
   return {
     prompt: input.prompt,

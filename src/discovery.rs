@@ -1132,6 +1132,23 @@ pub fn limits_value() -> Value {
             "comfy_recipe_invalid_request_code",
             json!(crate::media_recipe::COMFY_RECIPE_INVALID_REQUEST),
         ),
+        // SAI-267 media validation bounds, from the constants
+        // that enforce them (the SDK generates its mirrored
+        // constants from these keys; see generate-types.mjs).
+        // The executable seed max is deliberately absent:
+        // it is already published as the job schema's seed
+        // `maximum`, the canonical contract the generator
+        // reads for it.
+        (
+            "comfy_image_min_dimension_px",
+            json!(crate::jobs::MEDIA_MIN_DIMENSION_PX),
+        ),
+        (
+            "comfy_image_max_dimension_px",
+            json!(crate::jobs::MEDIA_MAX_DIMENSION_PX),
+        ),
+        ("comfy_cfg_min", json!(crate::media_comfy::COMFY_CFG_MIN)),
+        ("comfy_cfg_max", json!(crate::media_comfy::COMFY_CFG_MAX)),
         // SAI-247 media-provenance vocabulary, from the
         // constants that enforce it (the granted surfaces
         // publish only the bounded summary, never the full
@@ -7981,6 +7998,18 @@ mod tests {
             crate::modules::MAX_FRAMES_PER_SECOND
         );
         assert_eq!(limits["invalid_rig_code"], crate::motion::rig::INVALID_RIG);
+        // SAI-267: the published media bounds come from the
+        // enforcing constants, never from a second literal.
+        assert_eq!(
+            limits["comfy_image_min_dimension_px"],
+            crate::jobs::MEDIA_MIN_DIMENSION_PX
+        );
+        assert_eq!(
+            limits["comfy_image_max_dimension_px"],
+            crate::jobs::MEDIA_MAX_DIMENSION_PX
+        );
+        assert_eq!(limits["comfy_cfg_min"], crate::media_comfy::COMFY_CFG_MIN);
+        assert_eq!(limits["comfy_cfg_max"], crate::media_comfy::COMFY_CFG_MAX);
         assert_eq!(
             limits["invalid_clip_code"],
             crate::motion::clip::INVALID_CLIP

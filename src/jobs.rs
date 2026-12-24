@@ -364,15 +364,28 @@ impl ExecutableSeed {
         if value > Self::MAX {
             return Err(JobError::with_path(
                 INVALID_INTENTION,
-                format!(
-                    "seed {value} exceeds the v1 executable range 0..=65535 (generative seed field); \
-                     exact u64 seeds stay valid in graph authoring and validation, but \
-                     submission needs a seed within 0..=65535 — nothing was submitted"
-                ),
+                Self::exceeds_message(value),
                 "seed",
             ));
         }
         Ok(Self(value))
+    }
+
+    /// The stable over-bound message (SAI-267): the wording is
+    /// owned here and rendered from [`Self::MAX`], so every
+    /// execution seam (typed constructor, flat and media input
+    /// validation, the comfy adapter) refuses with the same
+    /// sentence and the bound cannot drift from the constant.
+    /// The error *code* stays each surface's own taxonomy
+    /// ([`INVALID_INTENTION`] here; the TypeScript pre-flight
+    /// keeps its distinct `seed_out_of_range`).
+    pub(crate) fn exceeds_message(value: u64) -> String {
+        format!(
+            "seed {value} exceeds the v1 executable range 0..={max} (generative seed field); \
+             exact u64 seeds stay valid in graph authoring and validation, but \
+             submission needs a seed within 0..={max} — nothing was submitted",
+            max = Self::MAX
+        )
     }
 
     /// The wrapped seed value.
@@ -455,12 +468,7 @@ impl RenderInput {
         {
             return Err(JobError::with_path(
                 INVALID_INTENTION,
-                format!(
-                    "seed {} exceeds the v1 executable range 0..=65535 (generative seed field); \
-                     exact u64 seeds stay valid in graph authoring and validation, but \
-                     submission needs a seed within 0..=65535 — nothing was submitted",
-                    seed.get()
-                ),
+                ExecutableSeed::exceeds_message(seed.get()),
                 format!("{path}.seed"),
             ));
         }
@@ -551,6 +559,17 @@ impl CinematicInput {
     }
 }
 
+/// Smallest image dimension (pixels) the media job input
+/// accepts (SAI-267). Published in the discovery limits
+/// vocabulary and mirrored into the TypeScript SDK from
+/// there; the comfy adapter validates against the same
+/// constant, so the bound has one Rust source.
+pub const MEDIA_MIN_DIMENSION_PX: u32 = 16;
+
+/// Largest image dimension (pixels) the media job input
+/// accepts (SAI-267). See [`MEDIA_MIN_DIMENSION_PX`].
+pub const MEDIA_MAX_DIMENSION_PX: u32 = 8192;
+
 /// Media (generative image) domain input (SAI-260): the
 /// parameters live under their own names and units — a
 /// sampling step count, pixel dimensions, and the dedicated
@@ -578,12 +597,7 @@ impl MediaInput {
         if self.seed.get() > ExecutableSeed::MAX {
             return Err(JobError::with_path(
                 INVALID_INTENTION,
-                format!(
-                    "seed {} exceeds the v1 executable range 0..=65535 (generative seed field); \
-                     exact u64 seeds stay valid in graph authoring and validation, but \
-                     submission needs a seed within 0..=65535 — nothing was submitted",
-                    self.seed.get()
-                ),
+                ExecutableSeed::exceeds_message(self.seed.get()),
                 format!("{path}.seed"),
             ));
         }
@@ -594,12 +608,15 @@ impl MediaInput {
                 format!("{path}.steps"),
             ));
         }
-        if !(16..=8192).contains(&u32::from(self.width_px))
-            || !(16..=8192).contains(&u32::from(self.height_px))
+        if !(MEDIA_MIN_DIMENSION_PX..=MEDIA_MAX_DIMENSION_PX).contains(&u32::from(self.width_px))
+            || !(MEDIA_MIN_DIMENSION_PX..=MEDIA_MAX_DIMENSION_PX)
+                .contains(&u32::from(self.height_px))
         {
             return Err(JobError::with_path(
                 INVALID_INTENTION,
-                "width_px and height_px must be within 16..=8192 pixels",
+                format!(
+                    "width_px and height_px must be within {MEDIA_MIN_DIMENSION_PX}..={MEDIA_MAX_DIMENSION_PX} pixels"
+                ),
                 format!("{path}.width_px"),
             ));
         }
@@ -3278,6 +3295,87 @@ mod tests {
             .validate("intencion.input")
             .expect_err("frame bound still refuses");
         assert_eq!(err.path.as_deref(), Some("intencion.input.frame"));
+    }
+
+    /// SAI-267 drift catcher: the enforcing constant, the
+    /// published schema maximum the TypeScript generator
+    /// reads, and the shared over-bound wording form one
+    /// chain. Changing `ExecutableSeed::MAX` without the
+    /// schema (or a copy of the wording without the
+    /// constant) fails here; changing the schema without
+    /// regenerating the SDK constants fails
+    /// `sdk/typescript/scripts/check-contracts.mjs` against
+    /// the live binary. The pinned values are the
+    /// characterization of the current contract: an
+    /// intentional bound change updates Rust, schema, SDK
+    /// and this pin together.
+    #[test]
+    fn executable_seed_bound_matches_schema_wording_and_dimensions() {
+        assert_eq!(ExecutableSeed::MAX, 65_535);
+        let schemas = crate::discovery::schema_values();
+        let intention = schemas.get("job_intention").expect("job_intention schema");
+        let variants = intention["properties"]["input"]["oneOf"]
+            .as_array()
+            .expect("job input variants");
+        let media = variants
+            .iter()
+            .find(|variant| variant["properties"].get("width_px").is_some())
+            .expect("media variant");
+        assert_eq!(
+            media["properties"]["seed"]["maximum"].as_u64(),
+            Some(ExecutableSeed::MAX)
+        );
+        // One wording, rendered from the constant: the typed
+        // constructor and the comfy adapter refuse identically.
+        let expected = ExecutableSeed::exceeds_message(65_536);
+        assert_eq!(
+            ExecutableSeed::new(65_536)
+                .expect_err("over-bound seed refuses")
+                .message,
+            expected
+        );
+        let comfy_err = crate::media_comfy::ImageParams {
+            seed: 65_536,
+            steps: 20,
+            width: 512,
+            height: 512,
+        }
+        .validate()
+        .expect_err("comfy adapter refuses the same seed whole");
+        assert_eq!(comfy_err.message, expected);
+        assert_eq!(comfy_err.code, INVALID_INTENTION);
+        // Image dimension bounds: one Rust source (SAI-267),
+        // published through the discovery limits vocabulary.
+        assert_eq!((MEDIA_MIN_DIMENSION_PX, MEDIA_MAX_DIMENSION_PX), (16, 8192));
+        let bad_size = MediaInput {
+            seed: ExecutableSeed::new(42).expect("seed inside"),
+            steps: 20,
+            width_px: 8,
+            height_px: 512,
+        };
+        let err = bad_size
+            .validate("input")
+            .expect_err("media dimension bound refuses");
+        assert_eq!(
+            err.message,
+            format!(
+                "width_px and height_px must be within {MEDIA_MIN_DIMENSION_PX}..={MEDIA_MAX_DIMENSION_PX} pixels"
+            )
+        );
+        let comfy_size = crate::media_comfy::ImageParams {
+            seed: 42,
+            steps: 20,
+            width: 8,
+            height: 512,
+        }
+        .validate()
+        .expect_err("comfy dimension bound refuses");
+        assert_eq!(
+            comfy_size.message,
+            format!(
+                "width and height must be within {MEDIA_MIN_DIMENSION_PX}..={MEDIA_MAX_DIMENSION_PX} pixels"
+            )
+        );
     }
 
     /// SAI-260: the flat v1 forms (pre-SAI-252 without a seed

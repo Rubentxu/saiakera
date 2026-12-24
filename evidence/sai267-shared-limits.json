@@ -1,0 +1,154 @@
+{
+  "task": "SAI-267 (DT-08) — Share only demonstrated Rust↔TS validation duplications: limits and validation error wording",
+  "repo": "saiakera",
+  "base": "80c6683 (feat/sai-267 worktree saiakera/.worktrees/sai-267; base locations below cite 80c6683 line numbers)",
+  "scope_note": "media_comfy.rs was NOT restructured (SAI-262 parallel work). Only the four minimal constant/delegation hunks listed under media_comfy_hunks were applied there.",
+  "inventory": {
+    "consolidated": [
+      {
+        "id": "executable-seed-max-65535",
+        "rule": "v1 executable seed range 0..=65535 (generative seed field; exact u64 stays valid in graph authoring/validation)",
+        "copies_before": [
+          "src/jobs.rs:358 ExecutableSeed::MAX = u16::MAX as u64 (enforcing constant)",
+          "src/jobs.rs:368-370, 459-461, 582-584 three hand-copied format! messages hardcoding 0..=65535",
+          "src/media_comfy.rs:535-537 seed_bound_error hand-copied format! hardcoding 0..=65535",
+          "sdk/typescript/src/seed.ts:62 EXECUTABLE_SEED_MAX = 65535n literal; seed.ts:93 message hardcodes 0..=65535 twice WITHOUT interpolating the constant (changing the constant left the message lying)",
+          "sdk/typescript/src/client.ts:1500 submitJob message hardcodes the bound",
+          "sdk/typescript/src/client.ts:2125,2153 wire-readback messages hardcode the bound",
+          "sdk/typescript/src/media-recipe.ts:118 literal `seed > 65535` compare; :121 short message 'seed must fit 0..=65535 (v1 generative seed field)'",
+          "sdk/typescript/src/generated.ts doc comments only (no numeric constant)"
+        ],
+        "divergence_before": [
+          "Recipe seed wording already diverged: TS 'recipe parameters are invalid: seed must fit 0..=65535 (v1 generative seed field)' (no value named) vs Rust recipe wrap (media_recipe.rs:674) of the full media_comfy message 'seed {v} exceeds … — nothing was submitted'",
+          "Pre-flight suffix diverged: TS '— nothing was sent' vs Rust '— nothing was submitted' for the same refusal semantics"
+        ],
+        "canonical_after": "Rust ExecutableSeed::MAX (jobs.rs) -> published job schema seed maximum (u16 JsonSchema impl, unchanged) -> scripts/generate-types.mjs executableSeedMaxFromSchemas() -> generated.ts EXECUTABLE_SEED_MAX (bigint, generator_version 2) -> seed.ts consumes (no local definition/export; package index re-exports from generated.js), client.ts and media-recipe.ts interpolate it in checks and messages. Rust wording single-sourced in ExecutableSeed::exceeds_message (jobs.rs), used by the constructor, both validate() sites, and media_comfy::seed_bound_error (delegates).",
+        "codes_preserved": "Rust code stays invalid_intencion (INVALID_INTENTION); TS pre-flight stays seed_out_of_range; TS/Rust recipe stays comfy_recipe_invalid_request. Taxonomies intentionally NOT merged; only the shared sentence wording was aligned."
+      },
+      {
+        "id": "image-dimension-16-8192",
+        "rule": "media image width/height within 16..=8192 px",
+        "copies_before": [
+          "src/jobs.rs MediaInput::validate literal (16..=8192) + message 'width_px and height_px must be within 16..=8192 pixels'",
+          "src/media_comfy.rs ImageParams::validate literal (16..=8192) + message 'width and height must be within 16..=8192 pixels'",
+          "sdk/typescript/src/media-recipe.ts:159-162 literals 16/8192 + recipe-wrapped comfy wording"
+        ],
+        "canonical_after": "src/jobs.rs MEDIA_MIN_DIMENSION_PX=16 / MEDIA_MAX_DIMENSION_PX=8192 used by both Rust validates; published in discovery limits as comfy_image_min_dimension_px / comfy_image_max_dimension_px (discovery.rs limits_value, from the enforcing constants); generator emits COMFY_IMAGE_MIN/MAX_DIMENSION_PX into generated.ts; media-recipe.ts checks and message render from them. Surface messages keep their own field naming (width_px/height_px in jobs, width/height in recipe/comfy)."
+      },
+      {
+        "id": "cfg-0-100",
+        "rule": "classifier-free guidance scale finite within 0..=100",
+        "copies_before": [
+          "src/media_comfy.rs ComfyImageMaterial::validate literal (0.0..=100.0) + 'cfg must be a finite value within 0..=100'",
+          "sdk/typescript/src/media-recipe.ts:152-154 literals 0/100 + 'within 0..100' notation divergence (same inclusive semantics)"
+        ],
+        "canonical_after": "src/media_comfy.rs COMFY_CFG_MIN=0.0 / COMFY_CFG_MAX=100.0 used in validate range and message; published as comfy_cfg_min / comfy_cfg_max discovery limits; generated COMFY_CFG_MIN/MAX; media-recipe.ts renders message 'within 0..=100' from them."
+      }
+    ],
+    "intentional_pairs_documented": [
+      {
+        "id": "steps-upper-65535",
+        "decision": "NOT consolidated (distinct enforcement). TS recipe authoring refuses steps > 65535 mirroring the published descriptor range (src/media_recipe.rs:372 '1..65535; default 20'); Rust execution validation enforces steps != 0 only (media_comfy ImageParams::validate, jobs MediaInput::validate), and the MCP steps schema even advertises maximum 4294967295 (src/mcp.rs:5550) — a pre-existing Rust-side inconsistency recorded here as a finding. Canonizing the TS bound would falsely imply Rust enforcement (behavior change beyond a refactor). The TS literal stays, commented in media-recipe.ts. Coincidentally equal to the seed bound but a different rule."
+      },
+      {
+        "id": "error-taxonomies",
+        "decision": "NOT merged. Rust JobError code invalid_intencion vs TS client pre-flight seed_out_of_range have distinct domain meaning (server-side job validation vs client-side refusal before sending); recipe code comfy_recipe_invalid_request is shared by string on both surfaces (Rust COMFY_RECIPE_INVALID_REQUEST, media_recipe.rs:116) and kept as-is on each. Only sentence wording was shared, never codes."
+      },
+      {
+        "id": "wire-readback-messages",
+        "decision": "client.ts jobInputFromWire/jobSeedFromWire keep their distinct transport-break wording ('job input seed … is outside the v1 executable range …', transport_error) — a malformed-wire readback failure, not a validation refusal. Only the bound number now renders from EXECUTABLE_SEED_MAX."
+      },
+      {
+        "id": "media-cli-flag-messages",
+        "decision": "src/media_cli.rs '--seed must fit 0..=65535' flag sentences and their u16::MAX compares are a Rust-internal CLI surface (distinct sentences per subcommand), left untouched. The value is tied to the canonical chain only via u16::MAX as a language constant; if MAX/schema ever change deliberately, these sentences must be updated with them (recorded limitation, outside the Rust↔TS scope)."
+      },
+      {
+        "id": "descriptor-prose-ranges",
+        "decision": "Discovery/MCP/recipe descriptor range strings ('0..65535 in v1', '1..65535', '16..8192' in discovery.rs, media_recipe.rs, mcp.rs doc prose) are documentation, not enforcing copies; left as prose. The enforcing canonical chain is MAX -> schema -> generated constants."
+      },
+      {
+        "id": "cinematic-clock-65535",
+        "decision": "The view-clock frame/count bound (u16::MAX checks in jobs.rs) is a different quantity from the seed bound since SAI-252; TS carries no enforcement literal for it (doc comments only). Nothing to share."
+      },
+      {
+        "id": "other-domain-ts-max-mirrors",
+        "decision": "Examined and left documented: TS MAX_* client mirrors in animatic.ts (3600/64), batch.ts (256/8), compare.ts (2/64), geometry.ts (1024/1024), review.ts (8/8), storyboard.ts (8), finish.ts (8) cite their Rust consts. They belong to non-media domains, outside DT-08's media-validation scope (commit is refactor(media)); finish_max_samples and clock_range_max_frames are already published in discovery limits. Generating the rest would mean new limits keys per domain — deferred, not silently dropped."
+      }
+    ]
+  },
+  "drift_tests": [
+    {
+      "side": "Rust",
+      "test": "jobs::tests::executable_seed_bound_matches_schema_wording_and_dimensions (src/jobs.rs)",
+      "catches": "MAX pin (65535); published schema_values() job_intention media seed maximum == ExecutableSeed::MAX; constructor message == ExecutableSeed::exceeds_message; media_comfy ImageParams::validate message identical (delegation cannot drift); code stays INVALID_INTENTION; MEDIA_*_DIMENSION_PX pins (16/8192) and both validate messages rendered from them",
+      "mutation_probe": "ExecutableSeed::MAX temporarily set to 1000 (u16::MAX as u64 -> 1000): test FAILED 'left: 1000 right: 65535' (pin, jobs.rs:3314; schema-maximum assert follows). Restored from backup: test passes."
+    },
+    {
+      "side": "Rust discovery",
+      "test": "discovery::tests::limits_and_schemas_come_from_the_enforcing_constants extended (src/discovery.rs)",
+      "catches": "comfy_image_min/max_dimension_px and comfy_cfg_min/max in limits_value() equal the enforcing constants, never a second literal"
+    },
+    {
+      "side": "TypeScript",
+      "test": "'shared validation limits come from the generated canonical constants (SAI-267)' (sdk/typescript/test/sdk.test.mjs)",
+      "catches": "exported EXECUTABLE_SEED_MAX / COMFY_IMAGE_* / COMFY_CFG_* equal the values parsed from committed src/generated.ts; characterization pins (65535n/16/8192/0/100); assertExecutableSeed and recipe-seed messages render the bound twice from the constant and name the value; size/cfg messages render from constants; boundaries (65535, 16, 8192, cfg 100) still pass",
+      "mutation_probe": "generated.ts EXECUTABLE_SEED_MAX 65535n -> 65536n: TS test FAILED '65536n !== 65535n' (pin) AND check-contracts FAILED with 2 findings (byte drift vs live regeneration + 'generated EXECUTABLE_SEED_MAX does not equal the live schema seed maximum 65535'). Restored: both pass."
+    },
+    {
+      "side": "contract check",
+      "test": "sdk/typescript/scripts/check-contracts.mjs item 7 (new) + byte-compare regeneration (existing)",
+      "catches": "against the live release binary: generated EXECUTABLE_SEED_MAX == executableSeedMaxFromSchemas(live schemas); generated COMFY_* == live capabilities limits. Any Rust/schema/limits change without regeneration (or vice versa) fails."
+    }
+  ],
+  "suites": {
+    "before": {
+      "rust_lib_media_comfy_jobs": "37 passed, 0 failed (cargo test --release --locked --lib -- media_comfy jobs)",
+      "rust_sai228_workflow": "4 passed",
+      "rust_sai260_job_input": "5 passed",
+      "sdk_node_test": "84 passed, 0 failed (tsc via ~/.asdf/installs/nodejs/24.21.0/bin/tsc -p tsconfig.json; node --test test/*.test.mjs)"
+    },
+    "after": {
+      "rust_lib_media_comfy_jobs_discovery": "77 passed, 0 failed (same filter plus discovery, which contains the extended limits test; includes the 1 new jobs drift test)",
+      "rust_sai228_workflow": "4 passed",
+      "rust_sai260_job_input": "5 passed",
+      "sdk_node_test": "85 passed, 0 failed (+1 new SAI-267 drift test)",
+      "sdk_typecheck": "tsc -p tsconfig.check.json PASS",
+      "check_contracts": "PASS fingerprint=a8882d41a5c77d7b1a20526ecb81cd61dcf43b054bde76a589e56182cb76716e schemas=79 (--self-test PASS)",
+      "release_build": "cargo build --release --locked --features mcp PASS (shared target /var/mnt/DiscoChino2-fast/cargo-targets), rebuilt from final tree after mutation probes"
+    },
+    "not_run": [
+      { "suite": "tests/sai245* and tests/sai252* integration files", "cause": "NOT_RUN: no such files exist at base 80c6683 (ls tests/sai245* tests/sai252* empty); SAI-245/252 characterization lives in lib media_comfy/jobs tests + sai260, all run above" },
+      { "suite": "full cargo test suite (all domains) and scripts/gates.sh lanes beyond touched areas", "cause": "NOT_RUN: task scope prescribes the affected suites (lib media_comfy/jobs/discovery + sai228 + sai260 + SDK + check-contracts); remaining domains untouched" },
+      { "suite": "cargo fmt --check (whole repo)", "cause": "NOT_RUN as a gate: base tree is not fmt-clean (pre-existing diffs in examples/discovery.rs etc.); the two fmt nits on newly touched lines were fixed manually" }
+    ]
+  },
+  "contracts": {
+    "fingerprint_before": "a8882d41a5c77d7b1a20526ecb81cd61dcf43b054bde76a589e56182cb76716e",
+    "fingerprint_after": "a8882d41a5c77d7b1a20526ecb81cd61dcf43b054bde76a589e56182cb76716e",
+    "schema_map_sha256": "632761b379e78c2f849e533771398b44b790826d223bb4630773582e0c6dffcc (unchanged)",
+    "schemas": 79,
+    "generated_ts_diff": "generator_version 1 -> 2 plus 5 generated constants (EXECUTABLE_SEED_MAX, COMFY_IMAGE_MIN/MAX_DIMENSION_PX, COMFY_CFG_MIN/MAX); no type/shape change — regeneration was required only because the generator now emits constants and Rust limits grew",
+    "limits_vocabulary_added": ["comfy_cfg_max", "comfy_cfg_min", "comfy_image_max_dimension_px", "comfy_image_min_dimension_px"],
+    "note": "schema_fingerprint covers schema_values() only (discovery::schema_fingerprint), so limits additions do not churn it; check-contracts EXPECTED_LIMIT_KEYS and the TS Limits interface gained the 4 keys."
+  },
+  "media_comfy_hunks": [
+    "after MAX_POLL_FAILURES: +pub const COMFY_CFG_MIN/COMFY_CFG_MAX with doc comments (7 lines)",
+    "seed_bound_error: message format! replaced by delegation to ExecutableSeed::exceeds_message(value) (+3/-4 lines incl. comment)",
+    "ImageParams::validate: dimension range and message now use crate::jobs::MEDIA_MIN/MAX_DIMENSION_PX (output identical)",
+    "ComfyImageMaterial::validate: cfg range and message now use COMFY_CFG_MIN/MAX (output identical)"
+  ],
+  "files_changed": [
+    "src/jobs.rs (exceeds_message canonical, MEDIA_* consts, validate sites, drift test)",
+    "src/media_comfy.rs (4 minimal hunks above, no restructuring)",
+    "src/discovery.rs (4 limits keys + extended enforcing-constants test)",
+    "sdk/typescript/scripts/generate-types.mjs (seed-from-schema + media-limit constants, GENERATOR_VERSION 2)",
+    "sdk/typescript/scripts/check-contracts.mjs (limits keys, item-7 live constant verification)",
+    "sdk/typescript/src/generated.ts (regenerated: version + constants only)",
+    "sdk/typescript/src/seed.ts (consumes generated EXECUTABLE_SEED_MAX; local definition removed)",
+    "sdk/typescript/src/client.ts (bound interpolated; canonical import from generated.js)",
+    "sdk/typescript/src/media-recipe.ts (constants + aligned recipe wording; steps pair commented)",
+    "sdk/typescript/src/discovery-types.ts (Limits gains 4 keys)",
+    "sdk/typescript/test/sdk.test.mjs (SAI-267 drift test)",
+    "evidence/sai267-shared-limits.json (this file)"
+  ]
+}

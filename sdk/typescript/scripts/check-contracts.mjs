@@ -14,7 +14,11 @@
 // 4. `describe clock-range` still publishes the same input names
 //    and error codes the SDK is typed against;
 // 5. topic answers stay inside the advertised byte/result budget;
-// 6. lens route answers (SAI-154) keep the same byte budget.
+// 6. lens route answers (SAI-154) keep the same byte budget;
+// 7. shared validation-limit constants (SAI-267) in the
+//    committed generated.ts equal the live canonical
+//    sources: the schema seed maximum and the capabilities
+//    media limits.
 //
 // `--self-test` additionally proves the catcher works: it mutates
 // a copy of the live schemas (renames a field), regenerates in
@@ -29,7 +33,11 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generateTypes } from "./generate-types.mjs";
+import {
+  generateTypes,
+  executableSeedMaxFromSchemas,
+  MEDIA_LIMIT_KEYS,
+} from "./generate-types.mjs";
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const GENERATED_PATH = join(PACKAGE_ROOT, "src", "generated.ts");
@@ -43,6 +51,10 @@ const EXPECTED_LIMIT_KEYS = [
   "cinematic_document_bytes",
   "cinematic_max_placements",
   "clock_range_max_frames",
+  "comfy_cfg_max",
+  "comfy_cfg_min",
+  "comfy_image_max_dimension_px",
+  "comfy_image_min_dimension_px",
   "comfy_media_recipe_schema",
   "comfy_recipe_invalid_request_code",
   "comfy_recipe_paid_unauthorized_code",
@@ -170,7 +182,7 @@ function checkContracts(binary, failures) {
     );
   }
   // 1. Regeneration reproduces the committed types.
-  const regenerated = generateTypes(schemas, fingerprint);
+  const regenerated = generateTypes(schemas, fingerprint, caps?.limits);
   if (regenerated !== committed) {
     fail(failures, `generated types drift from live schemas: ${diffHint(committed, regenerated)}; ${ACTION}`);
   }
@@ -216,10 +228,38 @@ function checkContracts(binary, failures) {
   if (typeof maxBytes === "number" && routeWire.trim().length > maxBytes) {
     fail(failures, `route answer is ${routeWire.trim().length} bytes, over the advertised ${maxBytes}`);
   }
-  return { schemas, fingerprint, committed };
+  // 7. Generated validation-limit constants equal the live
+  // canonical sources (SAI-267 drift catcher): the seed
+  // bound from the schema map, the media bounds from the
+  // capabilities limits Rust publishes from its enforcing
+  // constants. Regeneration byte-compare alone would pass
+  // a generation that read a stale schema snapshot; this
+  // pins the constants themselves to the live binary.
+  const generatedConstant = (name) => {
+    const seed = new RegExp(`^export const ${name}: bigint = (\\d+)n;$`, "m").exec(committed);
+    if (seed) return BigInt(seed[1]);
+    const plain = new RegExp(`^export const ${name} = (-?[0-9]+(?:\\.[0-9]+)?);$`, "m").exec(committed);
+    return plain ? Number(plain[1]) : undefined;
+  };
+  const liveSeedMax = executableSeedMaxFromSchemas(schemas);
+  if (generatedConstant("EXECUTABLE_SEED_MAX") !== BigInt(liveSeedMax)) {
+    fail(
+      failures,
+      `generated EXECUTABLE_SEED_MAX does not equal the live schema seed maximum ${liveSeedMax}; ${ACTION}`,
+    );
+  }
+  for (const [exportName, key] of MEDIA_LIMIT_KEYS) {
+    if (generatedConstant(exportName) !== caps?.limits?.[key]) {
+      fail(
+        failures,
+        `generated ${exportName} does not equal live limits ${key}=${caps?.limits?.[key]}; ${ACTION}`,
+      );
+    }
+  }
+  return { schemas, fingerprint, committed, limits: caps?.limits };
 }
 
-function selfTest(schemas, fingerprint, committed, failures) {
+function selfTest(schemas, fingerprint, committed, failures, limits) {
   const mutated = JSON.parse(JSON.stringify(schemas));
   const row = mutated?.film_clock_range?.$defs?.ClockRangeRow;
   if (!row?.properties?.world) {
@@ -231,7 +271,7 @@ function selfTest(schemas, fingerprint, committed, failures) {
   if (Array.isArray(row.required)) {
     row.required = row.required.map((name) => (name === "world" ? "world_frame" : name));
   }
-  const mutatedText = generateTypes(mutated, fingerprint);
+  const mutatedText = generateTypes(mutated, fingerprint, limits);
   if (mutatedText === committed) {
     fail(failures, "self-test: the checker FAILED to detect an intentional schema change (world renamed to world_frame)");
     return;
@@ -261,7 +301,7 @@ function main(argv) {
     process.exit(1);
   }
   if (args.includes("--self-test")) {
-    selfTest(state.schemas, state.fingerprint, state.committed, failures);
+    selfTest(state.schemas, state.fingerprint, state.committed, failures, state.limits);
   }
   if (failures.length > 0) {
     console.error(`contract check FAILED with ${failures.length} finding(s)`);

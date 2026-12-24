@@ -231,6 +231,13 @@ pub const MAX_PROMPT_BYTES: usize = 8 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 /// Cap on one JSON response body (`/object_info` included).
 pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+/// Smallest classifier-free guidance scale material
+/// validation accepts (SAI-267; published to the SDK
+/// through the discovery limits vocabulary).
+pub const COMFY_CFG_MIN: f64 = 0.0;
+/// Largest classifier-free guidance scale material
+/// validation accepts (SAI-267). See [`COMFY_CFG_MIN`].
+pub const COMFY_CFG_MAX: f64 = 100.0;
 
 /// No ComfyUI answered the probe before any submission: the
 /// backend is absent or down. The job fails terminally and no
@@ -398,11 +405,10 @@ pub struct ImageParams {
 fn seed_bound_error(value: u64) -> JobError {
     JobError {
         code: crate::jobs::INVALID_INTENTION,
-        message: format!(
-            "seed {value} exceeds the v1 executable range 0..=65535 (generative seed field); \
-             exact u64 seeds stay valid in graph authoring and validation, but \
-             submission needs a seed within 0..=65535 — nothing was submitted"
-        ),
+        // SAI-267: wording and bound are owned by
+        // `ExecutableSeed` in `jobs.rs`; this seam delegates
+        // so it can never drift from the canonical message.
+        message: crate::jobs::ExecutableSeed::exceeds_message(value),
         path: Some("comfy.params".to_string()),
     }
 }
@@ -508,10 +514,16 @@ impl ImageParams {
         if self.steps == 0 {
             return Err(bad("steps cannot be zero"));
         }
-        if !(16..=8192).contains(&u32::from(self.width))
-            || !(16..=8192).contains(&u32::from(self.height))
+        if !(crate::jobs::MEDIA_MIN_DIMENSION_PX..=crate::jobs::MEDIA_MAX_DIMENSION_PX)
+            .contains(&u32::from(self.width))
+            || !(crate::jobs::MEDIA_MIN_DIMENSION_PX..=crate::jobs::MEDIA_MAX_DIMENSION_PX)
+                .contains(&u32::from(self.height))
         {
-            return Err(bad("width and height must be within 16..=8192 pixels"));
+            return Err(bad(&format!(
+                "width and height must be within {}..={} pixels",
+                crate::jobs::MEDIA_MIN_DIMENSION_PX,
+                crate::jobs::MEDIA_MAX_DIMENSION_PX
+            )));
         }
         Ok(())
     }
@@ -634,8 +646,10 @@ impl ComfyImageMaterial {
                 "workflow binds {{saiakera.model}} but no model was named".to_string(),
             ));
         }
-        if !self.cfg.is_finite() || !(0.0..=100.0).contains(&self.cfg) {
-            return Err(bad("cfg must be a finite value within 0..=100".to_string()));
+        if !self.cfg.is_finite() || !(COMFY_CFG_MIN..=COMFY_CFG_MAX).contains(&self.cfg) {
+            return Err(bad(format!(
+                "cfg must be a finite value within {COMFY_CFG_MIN}..={COMFY_CFG_MAX}"
+            )));
         }
         Ok(())
     }

@@ -117,7 +117,8 @@ import {
   BatchRequestWire,
   planBatch,
 } from "./batch.js";
-import { EXECUTABLE_SEED_MAX, Seed, assertExecutableSeed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
+import { EXECUTABLE_SEED_MAX } from "./generated.js";
+import { Seed, assertExecutableSeed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
 import { assertExecutableRecipeSeed } from "./media-recipe.js";
 import type { Film as FilmDocument } from "./generated.js";
 import {
@@ -1497,7 +1498,7 @@ export class SaiakeraClient {
       ) {
         throw new SaiakeraInputError(
           "seed_out_of_range",
-          `seed ${String(value)} exceeds the v1 executable range 0..=65535 (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=65535 — nothing was sent`,
+          `seed ${String(value)} exceeds the v1 executable range 0..=${EXECUTABLE_SEED_MAX} (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=${EXECUTABLE_SEED_MAX} — nothing was submitted`,
           "seed",
         );
       }
@@ -2122,7 +2123,7 @@ function jobInputFromWire(inputRaw: Record<string, unknown>): JobInput {
     const seedExact = seedFromField(inputRaw["seed"]);
     if (seedExact === undefined || seedExact > EXECUTABLE_SEED_MAX) {
       throw new SaiakeraTransportError(
-        `job input seed ${String(inputRaw["seed"])} is outside the v1 executable range 0..=65535`,
+        `job input seed ${String(inputRaw["seed"])} is outside the v1 executable range 0..=${EXECUTABLE_SEED_MAX}`,
       );
     }
     return {
@@ -2150,7 +2151,7 @@ function jobSeedFromWire(value: unknown): { seed?: number } {
   const exact = seedFromField(value);
   if (exact === undefined || exact > EXECUTABLE_SEED_MAX) {
     throw new SaiakeraTransportError(
-      `job input seed ${String(value)} is outside the v1 executable range 0..=65535`,
+      `job input seed ${String(value)} is outside the v1 executable range 0..=${EXECUTABLE_SEED_MAX}`,
     );
   }
   return { seed: Number(exact) };

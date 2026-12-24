@@ -97,6 +97,13 @@ export interface Limits {
   comfy_recipe_paid_unauthorized_code: string;
   comfy_recipe_unknown_code: string;
   comfy_recipe_invalid_request_code: string;
+  // SAI-267 media validation bounds, published by Rust from
+  // the constants that enforce them; the SDK generates its
+  // mirrored constants from these keys (see generated.ts).
+  comfy_image_min_dimension_px: number;
+  comfy_image_max_dimension_px: number;
+  comfy_cfg_min: number;
+  comfy_cfg_max: number;
   // SAI-247 media-provenance vocabulary (bounded summary).
   media_provenance_summary_schema: string;
   media_provenance_surface_max_bytes: number;

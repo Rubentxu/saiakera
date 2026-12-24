@@ -16,7 +16,11 @@
 // - object -> interface with required/optional properties;
 //   additionalProperties:false stays exact, a schema-valued
 //   additionalProperties becomes an index signature;
-// - anything unrecognised -> unknown (never guessed).
+// - anything unrecognised -> unknown (never guessed);
+// - validation-limit constants (SAI-267): the executable
+//   seed maximum from the published schema, the media
+//   dimension/cfg bounds from capabilities limits — both
+//   rendered, never hand-copied; a missing source fails.
 //
 // Usage:
 //   node scripts/generate-types.mjs --binary /path/to/saiakera
@@ -28,7 +32,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const GENERATOR_VERSION = 1;
+export const GENERATOR_VERSION = 2;
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -50,6 +54,76 @@ function docLine(description) {
   if (typeof description !== "string") return undefined;
   const first = description.split("\n")[0].trim().replace(/\*\//g, "* /");
   return first.length > 0 ? first : undefined;
+}
+
+/**
+ * Media validation limits emitted as constants (SAI-267):
+ * [generated name, capabilities-limits key]. Rust publishes
+ * each value from the constant that enforces it
+ * (`limits_value()` in discovery.rs); this generator only
+ * renders it — a missing or non-numeric key fails generation
+ * loudly instead of emitting a guessed bound. The
+ * executable seed maximum is not in this list: it already
+ * lives in the published job schema (see
+ * `executableSeedMaxFromSchemas`).
+ */
+export const MEDIA_LIMIT_KEYS = [
+  ["COMFY_IMAGE_MIN_DIMENSION_PX", "comfy_image_min_dimension_px"],
+  ["COMFY_IMAGE_MAX_DIMENSION_PX", "comfy_image_max_dimension_px"],
+  ["COMFY_CFG_MIN", "comfy_cfg_min"],
+  ["COMFY_CFG_MAX", "comfy_cfg_max"],
+];
+
+/**
+ * Largest executable seed the v1 job contract accepts, read
+ * from the published schema map (SAI-267): the media job
+ * input's `seed` is the transparent `ExecutableSeed` schema
+ * (`format: "uint16"` inlined), so its `maximum` is the
+ * canonical bound Rust enforces as `ExecutableSeed::MAX`.
+ * Every `uint16`-bounded `seed` copy in the map must agree;
+ * a missing or disagreeing bound fails generation instead
+ * of emitting a guessed constant.
+ */
+export function executableSeedMaxFromSchemas(schemas) {
+  const found = new Set();
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const seed = node.properties?.seed;
+    if (
+      seed !== null &&
+      typeof seed === "object" &&
+      seed.format === "uint16" &&
+      typeof seed.maximum === "number"
+    ) {
+      found.add(seed.maximum);
+    }
+    for (const value of Object.values(node)) visit(value);
+  };
+  visit(schemas);
+  if (found.size !== 1) {
+    throw new Error(
+      `executable seed bound: expected exactly one uint16 seed maximum in the schema map, found ${found.size === 0 ? "none" : [...found].join(", ")}`,
+    );
+  }
+  return [...found][0];
+}
+
+function mediaLimitLines(limits) {
+  const lines = [];
+  for (const [exportName, key] of MEDIA_LIMIT_KEYS) {
+    const value = limits?.[key];
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error(
+        `media limit ${key}: expected a finite number in capabilities limits, got ${JSON.stringify(value)}`,
+      );
+    }
+    lines.push(`export const ${exportName} = ${JSON.stringify(value)};`);
+  }
+  return lines;
 }
 
 /** Canonical JSON digest of the schema map (stable across runs). */
@@ -196,8 +270,12 @@ function emitNamed(name, schema, ctx) {
  * Generate the full generated.ts text from a schema map.
  * `fingerprint` is the engine's discovery schema fingerprint
  * (capabilities.discovery.schema_fingerprint) at generation time.
+ * `limits` (the capabilities limits vocabulary) supplies the
+ * media validation constants (SAI-267); when omitted
+ * (schemas-only generation) those constants are left out
+ * and only the schema-derived seed bound is emitted.
  */
-export function generateTypes(schemas, fingerprint) {
+export function generateTypes(schemas, fingerprint, limits) {
   const { mainNames, defNames } = buildNameMap(schemas);
   const blocks = [];
   for (const key of Object.keys(schemas).sort()) {
@@ -210,6 +288,21 @@ export function generateTypes(schemas, fingerprint) {
     blocks.push(emitNamed(mainNames.get(key), schema, ctx));
   }
   const keys = Object.keys(schemas).sort();
+  // SAI-267: shared validation limits, generated from the
+  // canonical contracts — never hand-maintained literals.
+  // The seed bound comes from the published schema maximum;
+  // the dimension/cfg bounds come from capabilities limits
+  // (published by Rust from its enforcing constants).
+  const limitLines = [
+    "/** Largest seed the v1 executable job input accepts; generated from the published job schema seed maximum (SAI-267). */",
+    `export const EXECUTABLE_SEED_MAX: bigint = ${executableSeedMaxFromSchemas(schemas)}n;`,
+    ...(limits === undefined
+      ? []
+      : [
+          "/** Smallest comfy image dimension in pixels; generated from capabilities limits (SAI-267). */",
+          ...mediaLimitLines(limits),
+        ]),
+  ];
   const header = [
     "// GENERATED by scripts/generate-types.mjs — do not edit by hand.",
     "// Source: the published schema map (`saiakera schema`) plus the",
@@ -223,6 +316,8 @@ export function generateTypes(schemas, fingerprint) {
     "// the old shape, and only then commit the regenerated types.",
     "",
     `export const SCHEMA_KEYS = ${JSON.stringify(keys)} as const;`,
+    "",
+    ...limitLines,
     "",
   ].join("\n");
   return `${header}\n${blocks.join("\n\n")}\n`;
@@ -247,6 +342,7 @@ function main(argv) {
   const args = argv.slice(2);
   const outPath = readFlag(args, "--out") ?? join(PACKAGE_ROOT, "src", "generated.ts");
   let schemas;
+  let limits;
   let fingerprint = readFlag(args, "--fingerprint");
   const schemasPath = readFlag(args, "--schemas");
   const binary = readFlag(args, "--binary") ?? process.env.SAIKERA_BIN;
@@ -254,8 +350,9 @@ function main(argv) {
     schemas = JSON.parse(readFileSync(schemasPath, "utf8"));
   } else if (binary !== undefined) {
     schemas = JSON.parse(runBinary(binary, ["schema"]));
+    const caps = JSON.parse(runBinary(binary, ["capabilities", "--json"]));
+    limits = caps?.limits;
     if (fingerprint === undefined) {
-      const caps = JSON.parse(runBinary(binary, ["capabilities", "--json"]));
       fingerprint = caps?.discovery?.schema_fingerprint;
     }
   } else {
@@ -264,7 +361,7 @@ function main(argv) {
     );
     process.exit(2);
   }
-  const text = generateTypes(schemas, fingerprint);
+  const text = generateTypes(schemas, fingerprint, limits);
   writeFileSync(outPath, text);
   console.log(`generated ${outPath} (${Object.keys(schemas).length} schemas, fingerprint ${fingerprint ?? "unknown"})`);
 }

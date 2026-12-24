@@ -44,6 +44,7 @@
 //   does not type-check where an `ExecutableSeed` is expected.
 
 import { SaiakeraError, SaiakeraInputError } from "./errors.js";
+import { EXECUTABLE_SEED_MAX } from "./generated.js";
 
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -51,15 +52,22 @@ const U64_MAX = (1n << 64n) - 1n;
 export type Seed = bigint;
 
 /**
- * Largest seed the v1 executable job input accepts. The bound
- * is declared by the seed's own field (SAI-252: Rust
- * `ExecutableSeed::MAX`, recipe descriptor input "0..65535 in
- * v1, generative seed field") — never by the cinematic
- * `frame` clock, which means nothing generative on the
- * evolved route. Graph authoring is not capped by it — see
- * the header.
+ * Largest seed the v1 executable job input accepts. The
+ * bound is declared by the seed's own field (SAI-252: Rust
+ * `ExecutableSeed::MAX`) — never by the cinematic `frame`
+ * clock, which means nothing generative on the evolved
+ * route. Graph authoring is not capped by it — see the
+ * header.
+ *
+ * SAI-267: the value itself is no longer hand-copied here.
+ * `EXECUTABLE_SEED_MAX` is generated into `./generated.js`
+ * by `scripts/generate-types.mjs` from the published job
+ * schema's seed `maximum` (the schema form of Rust's
+ * `ExecutableSeed::MAX`) and re-exported by the package
+ * entry point from there; this module only consumes it.
+ * `scripts/check-contracts.mjs` fails if the generated
+ * constant ever disagrees with the live schema.
  */
-export const EXECUTABLE_SEED_MAX: bigint = 65535n;
 
 declare const executableSeedBrand: unique symbol;
 
@@ -90,7 +98,7 @@ export function assertExecutableSeed(seed: Seed): ExecutableSeed {
   if (seed > EXECUTABLE_SEED_MAX) {
     throw new SaiakeraInputError(
       "seed_out_of_range",
-      `seed ${seed.toString(10)} exceeds the v1 executable range 0..=65535 (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=65535 — nothing was sent`,
+      `seed ${seed.toString(10)} exceeds the v1 executable range 0..=${EXECUTABLE_SEED_MAX} (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=${EXECUTABLE_SEED_MAX} — nothing was submitted`,
       "seed",
     );
   }
