@@ -3873,6 +3873,68 @@ test("comfyInstallPlan/Status map to the Rust CLI contracts (SAI-232)", async ()
   assert.equal(sdk.PINNED_COMFY_CLI_VERSION, "1.33.0");
 });
 
+test("mediaProvenance maps to provenance --summary (SAI-247)", async () => {
+  const runs = [];
+  const summary = {
+    schema: "saiakera.media-provenance-summary.v1",
+    artifact_digest: {
+      status: "measured",
+      value: "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+      source: "inspected_artifact_bytes",
+    },
+    cinematic_approval: false,
+    bitwise_deterministic_claim: false,
+  };
+  const transport = {
+    async run(request) {
+      runs.push(request.args);
+      return { exitCode: 0, stdout: JSON.stringify(summary), stderr: "" };
+    },
+  };
+  const client = createSaiakeraClient({ transport });
+  const reported = await client.mediaProvenance("artifact.png", {
+    receiptPath: "receipt.json",
+    visualStatus: "incomplete",
+  });
+  assert.equal(reported.schema, "saiakera.media-provenance-summary.v1");
+  assert.equal(reported.artifact_digest.status, "measured");
+  assert.deepEqual(runs[0], [
+    "provenance",
+    "artifact.png",
+    "--summary",
+    "--receipt=receipt.json",
+    "--visual=incomplete",
+  ]);
+  assert.equal(runs.length, 1, "one domain call is one transport run");
+});
+
+test("mediaProvenance reaches Rust over the committed artifact (real binary, SAI-247)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (SAIKERA_BIN or cargo metadata)");
+    return;
+  }
+  const evidencePng = join(PACKAGE_ROOT, "..", "..", "evidence", "sai225-comfy-real.png");
+  if (!existsSync(evidencePng)) {
+    t.skip("committed SAI-225 evidence artifact not present in this checkout");
+    return;
+  }
+  const client = createSaiakeraClient({ binaryPath: BINARY });
+  const summary = await client.mediaProvenance(evidencePng);
+  assert.equal(summary.schema, "saiakera.media-provenance-summary.v1");
+  assert.equal(
+    summary.artifact_digest.value,
+    "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+  );
+  assert.equal(summary.artifact_digest.status, "measured");
+  assert.equal(summary.embedded_status.value, "recovered");
+  assert.equal(summary.cinematic_approval, false);
+  assert.equal(summary.bitwise_deterministic_claim, false);
+  const topic = await client.topic("media provenance artifact digest");
+  const entry = (topic.results ?? []).find((r) => r.name === "media-provenance");
+  assert.ok(entry, "topic names the provenance operation");
+  assert.equal(entry.available, true);
+});
+
 test("comfyRecipeDescribe/Plan reach Rust and a tampered plan refuses before effects (real binary)", async (t) => {
   if (!BINARY) {
     t.skip("no saiakera binary resolvable (SAIKERA_BIN or cargo metadata)");

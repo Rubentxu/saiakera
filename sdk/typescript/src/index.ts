@@ -41,6 +41,7 @@ export * from "./media-workflow.js";
 export * from "./media-blueprint.js";
 export * from "./media-install.js";
 export * from "./media-recipe.js";
+export * from "./media-provenance.js";
 export * from "./comfy-bindings.js";
 export * from "./errors.js";
 export * from "./seed.js";

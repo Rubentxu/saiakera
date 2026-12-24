@@ -720,7 +720,7 @@ pub const CINEMATIC_OPERATIONS: &[CinematicOpSpec] = &[
 pub const MCP_TOOLS: &[McpToolSpec] = &[
     McpToolSpec {
         name: "saiakera_discover",
-        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep, and with comfy_catalog_search or comfy_catalog_describe, one bounded paginated page or one card of the host-adopted local ComfyUI node/model catalog under its catalog revision (declared, observed, installed, obtainable, compatible, verified and authorized stay separate; unknown custom types are preserved verbatim), and with comfy_recipe_describe or comfy_recipe_plan, the versioned media-recipe descriptor with runtime requirements and readiness or a compiled declarative recipe plan over the host-fixed adopted endpoint (the comfy-image capability stays distinct from the recipe; execution stays on the CLI/SDK job transports). Read-only.",
+        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep, and with comfy_catalog_search or comfy_catalog_describe, one bounded paginated page or one card of the host-adopted local ComfyUI node/model catalog under its catalog revision (declared, observed, installed, obtainable, compatible, verified and authorized stay separate; unknown custom types are preserved verbatim), and with comfy_recipe_describe or comfy_recipe_plan, the versioned media-recipe descriptor with runtime requirements and readiness or a compiled declarative recipe plan over the host-fixed adopted endpoint (the comfy-image capability stays distinct from the recipe; execution stays on the CLI/SDK job transports), and with media_provenance, the bounded attributed provenance summary of the host-fixed artifact named by its Blake3 digest reference (SAI-247; measured, declared, observed_historical and unknown stay separate, never approval, never a client-supplied path; absent the host-fixed --provenance artifact the operation is unavailable). Read-only.",
         mirrors: "capabilities + schema",
         read_only: true,
     },
@@ -1132,6 +1132,30 @@ pub fn limits_value() -> Value {
             "comfy_recipe_invalid_request_code",
             json!(crate::media_recipe::COMFY_RECIPE_INVALID_REQUEST),
         ),
+        // SAI-247 media-provenance vocabulary, from the
+        // constants that enforce it (the granted surfaces
+        // publish only the bounded summary, never the full
+        // report unbounded).
+        (
+            "media_provenance_summary_schema",
+            json!(crate::media_provenance::PROVENANCE_SURFACE_SCHEMA),
+        ),
+        (
+            "media_provenance_surface_max_bytes",
+            json!(crate::media_provenance::PROVENANCE_SURFACE_MAX_BYTES),
+        ),
+        (
+            "provenance_foreign_reference_code",
+            json!(crate::media_provenance::PROV_FOREIGN_REFERENCE),
+        ),
+        (
+            "provenance_stale_reference_code",
+            json!(crate::media_provenance::PROV_STALE_REFERENCE),
+        ),
+        (
+            "provenance_unavailable_code",
+            json!(crate::media_provenance::PROV_UNAVAILABLE),
+        ),
     ] {
         obj.insert(key.to_string(), v);
     }
@@ -1278,6 +1302,13 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!(
         "comfy_model_creative_receipt",
         crate::media_models::CreativeProfileReceipt
+    );
+    // SAI-247: the bounded granted-surface summary. The
+    // full report stays library/CLI-only by design, so no
+    // full-report schema is published here.
+    schema!(
+        "media_provenance_summary",
+        crate::media_provenance::ProvenanceSurfaceSummary
     );
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
@@ -1717,6 +1748,19 @@ pub struct DiscoveryGrant {
     /// `None` means never verified under this grant; the
     /// projection rechecks the record before trusting it.
     pub isolated_verification: Option<IsolatedVerification>,
+    /// The host fixed one media-provenance artifact for this
+    /// session (SAI-247): MCP `--provenance`, or the CLI
+    /// operator naming an artifact per call. Closed, the
+    /// `media-provenance` operation is reported unavailable
+    /// (describe-only) because no digest reference could
+    /// resolve; open, it is callable by digest reference.
+    pub provenance_fixed: bool,
+    /// Blake3 digest of the host-fixed provenance artifact
+    /// (SAI-247), when the session fixed one: the exact
+    /// reference a granted inspection call must present.
+    /// `None` on the CLI grant, where the operator names
+    /// the path per call instead.
+    pub provenance_digest: Option<String>,
 }
 
 impl DiscoveryGrant {
@@ -1748,6 +1792,11 @@ impl DiscoveryGrant {
             isolated_compiled: cfg!(feature = "opensandbox"),
             isolated_endpoint: isolated_endpoint_from_env(),
             isolated_verification: None,
+            // SAI-247: the CLI operator names the artifact
+            // per call, so provenance inspection is always
+            // offered here (no session digest is named).
+            provenance_fixed: true,
+            provenance_digest: None,
         }
     }
 }
@@ -3905,6 +3954,68 @@ pub const OPERATIONS: &[OperationSpec] = &[
         ],
         example: "saiakera media recipe run portrait-plan.json STORE --idempotency-key=K --expires=YYYY-MM-DD",
     },
+    // SAI-247: media provenance inspection on the granted
+    // agent surfaces. The same bounded summary
+    // (saiakera.media-provenance-summary.v1) is published by
+    // the CLI (`provenance --summary`, operator-named path),
+    // the MCP discovery door and the Code Mode media broker
+    // function — the latter two only over the one artifact
+    // the host fixed, referenced by its Blake3 digest.
+    OperationSpec {
+        name: "media-provenance",
+        aliases: &[
+            "media provenance",
+            "saiakera_media_provenance",
+            "provenance",
+        ],
+        summary: "Read-only media provenance inspection of the host-fixed artifact by its Blake3 digest reference: bounded attributed summary (measured, declared, observed_historical and unknown kept separate, report seal cited), never approval and never a client-supplied path",
+        keywords: &[
+            "comfyui",
+            "media",
+            "provenance",
+            "artifact",
+            "digest",
+            "attribution",
+            "receipt",
+            "seed",
+        ],
+        scope: "the host-fixed media artifact and its host-fixed generation receipt only; the full report stays on the library/CLI surfaces",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "provenance",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "ref",
+                "string",
+                None,
+                true,
+                Some(
+                    "64 lowercase hex Blake3 digest of the host-fixed artifact; any other value, path-like included, is provenance_foreign_reference",
+                ),
+            ),
+            input(
+                "expected_digest",
+                "string",
+                None,
+                false,
+                Some(
+                    "when present must equal the freshly measured digest, else provenance_stale_reference",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.media-provenance-summary.v1 (bounded attributed summary, at most 8192 compact bytes; the Code Mode view adds only its budget block)",
+        ],
+        effects: "read-only; inspects the host-fixed artifact bytes and receipt in memory, writes and mutates nothing",
+        errors: &[
+            "provenance_foreign_reference",
+            "provenance_stale_reference",
+            "provenance_unavailable",
+            "invalid_arguments",
+        ],
+        example: "saiakera_discover {\"media_provenance\": {\"ref\": \"<artifact Blake3 from topic or discovery>\"}}",
+    },
     // SAI-154: the Orbe v2.1 authoring operations join the same
     // catalog, so a filtered topic query and the lens route
     // below name the descriptors a short brief actually needs
@@ -5680,6 +5791,21 @@ pub fn operation_availability(
             );
         }
     }
+    // SAI-247: the media-provenance operation is callable
+    // only when the host fixed the artifact it inspects.
+    // Without one, no digest reference can resolve, so
+    // discovery reports it unavailable (describe-only)
+    // instead of falsely advertising a call that would
+    // refuse `provenance_unavailable`.
+    if op.requires_grant == "provenance" && !grant.provenance_fixed {
+        return (
+            false,
+            Some(
+                "requires a host-fixed provenance artifact this session does not have (mcp --provenance REL)"
+                    .to_string(),
+            ),
+        );
+    }
     let fixed = match op.requires_grant {
         "scene" => grant.scene_fixed,
         "film" => grant.film_fixed,
@@ -5765,6 +5891,12 @@ pub fn discovery_cache_key(grant: &DiscoveryGrant) -> String {
             "cleanup_confirmed": v.cleanup_confirmed,
             "verified_unix_secs": v.verified_unix_secs,
         })),
+        // SAI-247: the provenance grant scopes the key too —
+        // fixing, removing or replacing the host artifact
+        // yields a different key, so a cached answer naming
+        // another artifact's digest is stale, never trusted.
+        "provenance_fixed": grant.provenance_fixed,
+        "provenance_digest": grant.provenance_digest,
     });
     blake3::hash(basis.to_string().as_bytes())
         .to_hex()
@@ -6068,6 +6200,18 @@ pub fn topic_value(query: &str, grant: &DiscoveryGrant) -> Value {
         {
             entry["film_revision"] = json!(film_revision);
             entry["selected_take_id"] = json!(&grant.selected_take_id);
+        }
+        // SAI-247: a provenance operation in a session that
+        // fixed an artifact names its digest beside the
+        // build revision, so one compact topic answer binds
+        // the following inspection call (the digest is the
+        // only reference the call accepts) without the full
+        // discovery sweep. The byte trimmer still enforces
+        // TOPIC_MAX_BYTES.
+        if op.requires_grant == "provenance"
+            && let Some(digest) = &grant.provenance_digest
+        {
+            entry["provenance_digest"] = json!(digest);
         }
         if let Some(reason) = reason {
             entry["unavailable_reason"] = json!(reason);
@@ -7810,6 +7954,71 @@ mod tests {
         assert_ne!(discovery_cache_key(&grant), base_key);
         assert!(discovery_is_stale(&base_key, &grant));
         assert!(!discovery_is_stale(&discovery_cache_key(&grant), &grant));
+    }
+
+    #[test]
+    fn media_provenance_announces_only_when_artifact_fixed() {
+        // SAI-247 AC2: without a host-fixed artifact the
+        // operation describes but is never callable, topic
+        // carries no digest and only `describe` as next
+        // action; with one fixed, topic binds the digest
+        // within budget, the card is callable, and the
+        // cache key scopes the fixed digest.
+        let digest = "a".repeat(64);
+        let mut grant = DiscoveryGrant::cli();
+        grant.provenance_fixed = false;
+        grant.provenance_digest = None;
+        let card = describe_operation("media-provenance", &grant).expect("describes");
+        assert_eq!(card["name"], "media-provenance");
+        assert_eq!(card["available"], false);
+        assert_eq!(card["callable"], false);
+        assert!(
+            card["unavailable_reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("--provenance")),
+            "{card}"
+        );
+        assert!(card["errors"].as_array().is_some_and(|errors| {
+            errors.iter().any(|e| e == "provenance_foreign_reference")
+                && errors.iter().any(|e| e == "provenance_stale_reference")
+                && errors.iter().any(|e| e == "provenance_unavailable")
+        }));
+        let topic = topic_value("media provenance artifact digest", &grant);
+        let text = serde_json::to_string(&topic).expect("serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "topic over budget: {}", text.len());
+        let entry = topic["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .find(|entry| entry["name"] == "media-provenance")
+            .expect("provenance entry");
+        assert_eq!(entry["available"], false);
+        assert_eq!(entry["next_actions"], json!(["describe"]));
+        assert!(entry.get("provenance_digest").is_none(), "{entry}");
+
+        grant.provenance_fixed = true;
+        grant.provenance_digest = Some(digest.clone());
+        let key_with = discovery_cache_key(&grant);
+        let card = describe_operation("provenance", &grant).expect("alias describes");
+        assert_eq!(card["name"], "media-provenance");
+        assert_eq!(card["available"], true);
+        assert_eq!(card["callable"], true);
+        let topic = topic_value("media provenance artifact digest", &grant);
+        let text = serde_json::to_string(&topic).expect("serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "topic over budget: {}", text.len());
+        let entry = topic["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .find(|entry| entry["name"] == "media-provenance")
+            .expect("provenance entry");
+        assert_eq!(entry["available"], true);
+        assert_eq!(entry["provenance_digest"], json!(digest));
+        assert_eq!(entry["next_actions"], json!(["describe", "call"]));
+        // Replacing the fixed artifact stales the cache key.
+        grant.provenance_digest = Some("b".repeat(64));
+        assert_ne!(discovery_cache_key(&grant), key_with);
+        assert!(discovery_is_stale(&key_with, &grant));
     }
 
     #[test]

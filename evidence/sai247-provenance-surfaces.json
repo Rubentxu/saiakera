@@ -1,0 +1,236 @@
+{
+ "schema": "saiakera.sai247-provenance-surfaces-evidence.v1",
+ "task": "SAI-247 (A04) — Inspect media provenance through granted agent surfaces",
+ "date": "2026-12-24",
+ "base_revision": "4691b3d395f08ca632f864289ab6ac2d8c913941 (origin/main)",
+ "final_commit": "the single feat(media) commit carrying this file",
+ "binary": "saiakera 0.1.0 (4691b3d395f08ca632f864289ab6ac2d8c913941)",
+ "artifact_reused": {
+  "path": "evidence/sai225-comfy-real.png (committed SAI-225 real ComfyUI output; copied into temp roots, never regenerated)",
+  "blake3": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+  "sha256": "f9ce0dcdd03764a14c741fa724da55a474a8d36d58cbf9e1f075de2b4c837781",
+  "size_bytes": 294069,
+  "generated_in_this_task": false,
+  "gpu_used": false,
+  "receipt_sidecar": "temp receipt.json derived from evidence/sai225-comfy-real.json legs.real facts (same derivation as SAI-239 leg 1)",
+  "sai244_real": "NOT_RUN as input — the committed SAI-225 artifact was reused instead (reproducible from this repo alone)"
+ },
+ "surfaces": {
+  "library": "PASS (inspect_granted_artifact + ProvenanceSurfaceSummary; unit tests sai247_* in src/media_provenance.rs)",
+  "cli": "PASS (installed binary: provenance --summary over the staged copy; full report default unchanged and projects to the same summary)",
+  "sdk": "PASS (TypeScript client mediaProvenance over CliTransport to the same binary; topic lens names the operation available)",
+  "mcp": "PASS (real stdio server: saiakera_discover media_provenance over the host-fixed --provenance artifact; tools/list schema carries media_provenance with ref/expected_digest only, no path field)",
+  "code_mode": "PASS via BrokerCore harness (real grant + real media_provenance dispatch; MOCK executor recorded 0 calls and is never invoked by provenance; live OpenSandbox guest NOT_RUN — no endpoint configured in this environment)"
+ },
+ "equivalence": {
+  "method": "canonical JSON (sorted keys, compact separators, integral floats folded to ints for the JS round-trip) sha256 of the bounded summary per surface; Code Mode compared without its added budget block. Every surface inspected the same absolute artifact path (the report seal binds the reference string, so harnesses stage one shared path).",
+  "digests": {
+   "cli": {
+    "sha256": "bdaf96c58b0218a93bab4164adab0259cd0cefc142aca6b09df2cfd9112be1d8",
+    "canonical_bytes": 4094,
+    "equal_to_cli": true
+   },
+   "mcp": {
+    "sha256": "bdaf96c58b0218a93bab4164adab0259cd0cefc142aca6b09df2cfd9112be1d8",
+    "canonical_bytes": 4094,
+    "equal_to_cli": true
+   },
+   "sdk": {
+    "sha256": "bdaf96c58b0218a93bab4164adab0259cd0cefc142aca6b09df2cfd9112be1d8",
+    "canonical_bytes": 4094,
+    "equal_to_cli": true
+   },
+   "code_mode": {
+    "sha256": "bdaf96c58b0218a93bab4164adab0259cd0cefc142aca6b09df2cfd9112be1d8",
+    "canonical_bytes": 4094,
+    "equal_to_cli": true
+   }
+  },
+  "all_equal": true,
+  "full_report_digest": "cd2d93f2d99eda29848d1914dfa04b8bc75042ee916af61400e4aa6909f67bba",
+  "summary_report_digest": "cd2d93f2d99eda29848d1914dfa04b8bc75042ee916af61400e4aa6909f67bba",
+  "summary_bytes_compact": 4096,
+  "surface_cap_bytes": 8192
+ },
+ "attribution_spot_values": {
+  "artifact_digest": {
+   "source": "inspected_artifact_bytes",
+   "status": "measured",
+   "value": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881"
+  },
+  "embedded_status": {
+   "source": "embedded_png:text_chunks",
+   "status": "measured",
+   "value": "recovered"
+  },
+  "prompt_graph_digest": {
+   "source": "embedded_png:prompt:recomputed",
+   "status": "measured",
+   "value": "b89e8effb8154e4fe9091327b654ee8187944acacf84b494ac9c8a964db902ac"
+  },
+  "seed": {
+   "source": "generation_receipt",
+   "status": "declared",
+   "value": 42
+  },
+  "model_digest": {
+   "source": "no_runtime_lock_model_no_provision_checkpoint_no_receipt_digest",
+   "status": "unknown",
+   "value": null
+  },
+  "artifact_digest_matches_inspected": {
+   "source": "inspected_artifact_bytes:generation_receipt",
+   "status": "measured",
+   "value": true
+  },
+  "cinematic_approval": false,
+  "bitwise_deterministic_claim": false,
+  "origin_refs": [
+   "job:job-5b6dba5a9108c3ec09b62ebf5a350bea",
+   "prompt:972693fe-9377-4798-8fdc-28fc7cad9346",
+   "client:c131452f4514516ed4fb79e56c6a497011e1e30b58d000996317b8e7bcd594c7",
+   "workflow_digest:4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+  ]
+ },
+ "negatives": [
+  {
+   "surface": "mcp",
+   "case": "foreign digest (000…0)",
+   "code": "provenance_foreign_reference",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "path-like ref (artifact.png)",
+   "code": "provenance_foreign_reference",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "stale expected_digest (111…1)",
+   "code": "provenance_stale_reference",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "fixed artifact deleted after startup",
+   "code": "provenance_unavailable",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "no --provenance fixed in session",
+   "code": "provenance_unavailable",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "topic without fixed artifact",
+   "entry": {
+    "available": false,
+    "name": "media-provenance",
+    "next_actions": [
+     "describe"
+    ],
+    "revision": "4691b3d395f08ca632f864289ab6ac2d8c913941",
+    "scope": "the host-fixed media artifact and its host-fixed generation receipt only; the full report stays on the library/CLI surfaces",
+    "unavailable_reason": "requires a host-fixed provenance artifact this session does not have (mcp --provenance REL)"
+   },
+   "result": "available=false, describe-only"
+  },
+  {
+   "surface": "code_mode",
+   "case": "foreign/path-like/stale",
+   "codes": {
+    "foreign_digest": "provenance_foreign_reference",
+    "path_like_ref": "provenance_foreign_reference",
+    "stale_expected_digest": "provenance_stale_reference"
+   },
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "code_mode",
+   "case": "binding without fixed artifact",
+   "code": "missing_grant",
+   "result": "FAIL_AS_EXPECTED (function not granted)"
+  },
+  {
+   "surface": "cli",
+   "case": "missing artifact path (operator surface)",
+   "code": "provenance_artifact_unreadable",
+   "result": "FAIL_AS_EXPECTED (exit 1, provenance_artifact_unreadable)"
+  },
+  {
+   "surface": "library",
+   "case": "moved bytes after digest fixed",
+   "code": "provenance_stale_reference",
+   "result": "FAIL_AS_EXPECTED (unit test sai247_granted_inspection_foreign_stale_unavailable)"
+  }
+ ],
+ "discovery": {
+  "mcp_topic_with_fixed_artifact": {
+   "available": true,
+   "name": "media-provenance",
+   "next_actions": [
+    "describe",
+    "call"
+   ],
+   "provenance_digest": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+   "revision": "4691b3d395f08ca632f864289ab6ac2d8c913941",
+   "scope": "the host-fixed media artifact and its host-fixed generation receipt only; the full report stays on the library/CLI surfaces"
+  },
+  "mcp_describe_callable": true,
+  "mcp_full_discover_media_provenance_block": {
+   "artifact_digest": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+   "enabled": true,
+   "name": "artifact.png",
+   "receipt_fixed": true
+  },
+  "tools_list_discover_schema_has_media_provenance": true,
+  "tools_list_discover_schema_has_path_field": false
+ },
+ "mutation": {
+  "hashes_before": {
+   "artifact_sha256": "f9ce0dcdd03764a14c741fa724da55a474a8d36d58cbf9e1f075de2b4c837781",
+   "receipt_sha256": "927c0121166271f5ca435aa1491fc1c828c305a5f8a5b2dc836446ca0a9524e0"
+  },
+  "hashes_after_mcp_and_cli_legs": {
+   "artifact_sha256": "f9ce0dcdd03764a14c741fa724da55a474a8d36d58cbf9e1f075de2b4c837781",
+   "receipt_sha256": "927c0121166271f5ca435aa1491fc1c828c305a5f8a5b2dc836446ca0a9524e0"
+  },
+  "unchanged": true
+ },
+ "acs": {
+  "AC1": "PASS — CLI installed binary, SDK (CliTransport), MCP stdio and Code Mode broker return the identical bounded attributed summary for the same artifact+receipt (canonical digests in equivalence; all_equal true). No provenance-specific doctor/lens surface exists (media doctor is the ComfyUI endpoint probe); the discovery lens for this operation is topic/describe, exercised on MCP and SDK.",
+  "AC2": "PASS — foreign (other digest, path-like), stale (expected_digest mismatch; bytes moved since fixed) and unavailable (nothing fixed; fixed file gone; Code Mode function ungranted) refuse with stable codes provenance_foreign_reference / provenance_stale_reference / provenance_unavailable (+ missing_grant ungranted in Code Mode), mutating nothing (hashes unchanged, executor 0 calls). Summary is capped at 8192 compact bytes (actual below); discovery advertises callable only when the artifact is fixed (topic available flag + digest binding, describe callable).",
+  "AC3": "PASS — the committed SAI-225 artifact was reused (copied); no generation ran on any leg (CPU only, no ComfyUI server contacted)."
+ },
+ "honest_limits": [
+  "Code Mode live OpenSandbox guest: NOT_RUN (no SAI157_OPENSANDBOX_ENDPOINT configured here). The leg ran the real BrokerCore dispatch+grant with a MOCK executor that records calls and was never invoked; that proves the granted operation and its refusals, not guest isolation over a real sandbox.",
+  "Granted surfaces publish only the bounded summary (8192-byte cap, texts truncated with truncated_fields naming them); the full ProvenanceReport with embedded workflow graphs stays on the library/CLI surfaces by design.",
+  "Code Mode view = summary plus its budget block only (declared in discovery outputs); digests compare the summary part.",
+  "report_digest seals the full report including the inspected reference string; equivalence legs therefore stage one shared absolute artifact path. Two harnesses naming the same bytes by different host paths would attribute identically yet seal differently — that is the seal doing its job, not an attribution drift.",
+  "SDK canonicalization folds integral floats (JSON.parse turns 7.0 into 7); integers beyond 2^53 in receipt-declared JSON scalars would lose precision through the SDK transport exactly as through any JSON.parse consumer — the Rust seal still binds the exact values.",
+  "The receipt sidecar in temp roots is derived from the committed SAI-225 evidence facts (same derivation as SAI-239); runtime-lock/provision linkage legs remain covered by the SAI-239/246 library tests, not re-run as live servers here.",
+  "MCP discovery with no fixed artifact still lists the operation as unavailable/describe-only (the shared topic contract); it is never marked callable without the grant."
+ ],
+ "reproduce": [
+  "cargo build --release --locked --features mcp,opensandbox",
+  "cargo test --release --locked --features mcp,opensandbox --test sai247_provenance_surfaces -- --nocapture",
+  "cargo test --release --locked --features mcp,opensandbox --lib sai247 discover_media_provenance_matches_library_and_refuses media_provenance_announces_only_when_artifact_fixed",
+  "<binary> provenance evidence/sai225-comfy-real.png --receipt=<temp receipt from sai225 evidence> --summary",
+  "<binary> mcp --root <temp root with artifact.png+receipt.json> --provenance artifact.png --provenance-receipt receipt.json   # then saiakera_discover {\"media_provenance\": {\"ref\": \"<blake3>\"}}",
+  "cd sdk/typescript && node scripts/generate-types.mjs --binary <binary> && node scripts/check-contracts.mjs --binary <binary> --self-test && SAIKERA_TSC=$HOME/.asdf/installs/nodejs/24.21.0/bin/tsc SAIKERA_BIN=<binary> node --test test/sdk.test.mjs"
+ ],
+ "test_counts": {
+  "integration_sai247": "3 passed (CLI, discovery, Code Mode)",
+  "unit_sai247": "2 passed (media_provenance) + 1 MCP + 1 discovery",
+  "media_provenance_suite": "16 passed",
+  "mcp_suite": "32 passed",
+  "discovery_suite": "38 passed",
+  "sai237_media_codemode_offline": "4 passed (live sandbox leg asserts its NOT_RUN diagnosis)",
+  "sai158_offline": "10 passed",
+  "sdk": "81 passed (tsc tsconfig.json + tsconfig.check.json clean)",
+  "check_contracts": "PASS (fingerprint recorded in generated.ts header, 79 schemas)"
+ }
+}

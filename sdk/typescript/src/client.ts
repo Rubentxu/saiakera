@@ -35,6 +35,7 @@
 // - `comfyRecipeDescribe(opts)` -> `media recipe describe [...]` (SAI-231)
 // - `comfyRecipePlan(req, opts)` -> `media recipe plan ...` (SAI-231)
 // - `comfyRecipeRun(plan, req, opts)` -> `media recipe run PLAN DIR ...` (SAI-231)
+// - `mediaProvenance(path, opts)` -> `provenance PATH --summary [...]` (SAI-247)
 //
 // No clock arithmetic, range validation or measurement rule is
 // re-implemented here: invalid frames, oversized ranges and
@@ -86,6 +87,7 @@ import type {
   ComfyInstallStatus,
   ComfyRecipePlan,
   MediaRecipeDescribeReport,
+  ProvenanceSurfaceSummary,
 } from "./generated.js";
 import type {
   ComfyRecipeCatalogOptions,
@@ -100,6 +102,7 @@ import type {
   ComfyInstallPlanOptions,
   ComfyInstallStatusOptions,
 } from "./media-install.js";
+import type { MediaProvenanceOptions } from "./media-provenance.js";
 import { SaiakeraInputError, SaiakeraTransportError } from "./errors.js";
 import {
   AuthoringPlan,
@@ -1857,6 +1860,47 @@ export class SaiakeraClient {
     if (options.cachePath !== undefined) args.push(`--cache=${options.cachePath}`);
     const value = await this.#runOk(args, "media install status", options.signal);
     return value as unknown as ComfyInstallStatus;
+  }
+
+  /**
+   * Inspect one existing artifact's media provenance
+   * (SAI-247): `provenance PATH --summary [...]`. The
+   * bounded summary carries every field's own attribution
+   * (measured over the inspected bytes, declared by the
+   * artifact or a supplied receipt, observed_historical
+   * from a lock/provision capture, or explicit unknown),
+   * the report seal, and `cinematic_approval: false`
+   * always. A missing artifact throws SaiakeraInputError
+   * with Rust's `provenance_artifact_unreadable` code.
+   * Read-only: nothing is generated, written or approved.
+   */
+  async mediaProvenance(
+    artifactPath: string,
+    options: MediaProvenanceOptions = {},
+  ): Promise<ProvenanceSurfaceSummary> {
+    const args = ["provenance", artifactPath, "--summary"];
+    if (options.receiptPath !== undefined) args.push(`--receipt=${options.receiptPath}`);
+    if (options.runtimeLockPath !== undefined) {
+      args.push(`--runtime-lock=${options.runtimeLockPath}`);
+    }
+    if (options.provisionReceiptPath !== undefined) {
+      args.push(`--provision-receipt=${options.provisionReceiptPath}`);
+    }
+    if (options.modelDigest !== undefined) {
+      args.push(`--model-digest=${options.modelDigest}`);
+    }
+    if (options.installedModelPath !== undefined) {
+      args.push(`--installed-model=${options.installedModelPath}`);
+    }
+    if (options.visualStatus !== undefined) args.push(`--visual=${options.visualStatus}`);
+    if (options.visualDetail !== undefined) {
+      args.push(`--visual-detail=${options.visualDetail}`);
+    }
+    if (options.visualEvaluator !== undefined) {
+      args.push(`--visual-evaluator=${options.visualEvaluator}`);
+    }
+    const value = await this.#runOk(args, "provenance", options.signal);
+    return value as unknown as ProvenanceSurfaceSummary;
   }
 
   /**

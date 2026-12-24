@@ -272,6 +272,14 @@ impl From<creative_proposal::ProposalError> for DomainError {
         Self::new(e.code, e.message)
     }
 }
+// SAI-247: provenance errors keep their stable codes
+// verbatim (`provenance_foreign_reference`,
+// `provenance_stale_reference`, `provenance_unavailable`).
+impl From<crate::media_provenance::ProvenanceError> for DomainError {
+    fn from(e: crate::media_provenance::ProvenanceError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
 // SAI-159: job errors keep their stable codes verbatim.
 impl From<crate::jobs::JobError> for DomainError {
     fn from(e: crate::jobs::JobError) -> Self {
@@ -357,6 +365,22 @@ pub struct Config {
     /// adopts `SAIAKERA_COMFY_ENDPOINT` or the loopback
     /// default per call. Clients never supply the endpoint.
     comfy_endpoint: Option<String>,
+    /// Host-fixed media-provenance artifact (SAI-247,
+    /// `--provenance REL`, resolved inside the root like
+    /// every fixed document) and its relative name; clients
+    /// reference it only by its digest, never by path.
+    provenance: Option<PathBuf>,
+    provenance_label: String,
+    /// Host-fixed generation receipt beside the artifact
+    /// (SAI-247, `--provenance-receipt REL`); requires the
+    /// artifact flag.
+    provenance_receipt: Option<PathBuf>,
+    /// Blake3 digest of the fixed artifact computed at
+    /// startup (SAI-247): the only reference a granted
+    /// inspection call may present. `None` when no artifact
+    /// is fixed (or it could not be read at startup, which
+    /// fails startup instead).
+    provenance_digest: Option<String>,
 }
 
 /// Retained recipe state of one MCP session (SAI-156).
@@ -445,6 +469,8 @@ impl Config {
         let mut jobs: Option<String> = None;
         let mut job_actions: Option<String> = None;
         let mut comfy_endpoint: Option<String> = None;
+        let mut provenance: Option<String> = None;
+        let mut provenance_receipt: Option<String> = None;
         let mut i = 0;
         while i < args.len() {
             let arg = &args[i];
@@ -463,6 +489,8 @@ impl Config {
                 "--jobs" => &mut jobs,
                 "--job-actions" => &mut job_actions,
                 "--comfy-endpoint" => &mut comfy_endpoint,
+                "--provenance" => &mut provenance,
+                "--provenance-receipt" => &mut provenance_receipt,
                 other => return Err(format!("Unrecognized mcp option: {other}").into()),
             };
             if slot.is_some() || (inline.is_some() && inline == Some("")) {
@@ -483,9 +511,14 @@ impl Config {
         }
         let root_arg = root.ok_or("mcp requires --root DIR with the project fixed by the host")?;
         let cinematic_pair = catalog.is_some() && composition.is_some();
-        if scene.is_none() && film.is_none() && timeline.is_none() && !cinematic_pair {
+        if scene.is_none()
+            && film.is_none()
+            && timeline.is_none()
+            && !cinematic_pair
+            && provenance.is_none()
+        {
             return Err(
-                "mcp requires at least --scene, --film, --timeline, or --catalog with --composition fixed by the host"
+                "mcp requires at least --scene, --film, --timeline, --provenance, or --catalog with --composition fixed by the host"
                     .into(),
             );
         }
@@ -516,6 +549,27 @@ impl Config {
         let (timeline_path, timeline_label) = match &timeline {
             Some(rel) => (Some(resolve_inside(&root, rel, "--timeline")?), rel.clone()),
             None => (None, String::new()),
+        };
+        // SAI-247: the provenance artifact and its receipt
+        // resolve inside the root exactly like every other
+        // fixed document; the receipt is meaningless alone.
+        let (provenance_path, provenance_label) = match &provenance {
+            Some(rel) => (Some(resolve_inside(&root, rel, "--provenance")?), rel.clone()),
+            None => (None, String::new()),
+        };
+        if provenance_receipt.is_some() && provenance_path.is_none() {
+            return Err("--provenance-receipt requires --provenance".into());
+        }
+        let provenance_receipt_path = match &provenance_receipt {
+            Some(rel) => Some(resolve_inside(&root, rel, "--provenance-receipt")?),
+            None => None,
+        };
+        let provenance_digest = match &provenance_path {
+            Some(path) => Some(
+                crate::media_provenance::fixed_artifact_digest(path)
+                    .map_err(|error| -> Box<dyn Error> { error.message.into() })?,
+            ),
+            None => None,
         };
         let store_path = match &store {
             Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
@@ -586,6 +640,10 @@ impl Config {
             retained: RefCell::new(RetainedRecipes::default()),
             isolated_verification: None,
             comfy_endpoint,
+            provenance: provenance_path,
+            provenance_label,
+            provenance_receipt: provenance_receipt_path,
+            provenance_digest,
         };
         config.validate_startup()?;
         Ok(config)
@@ -620,6 +678,18 @@ impl Config {
         }
         if self.timeline.is_some() {
             self.load_timeline()?;
+        }
+        // SAI-247: a fixed provenance receipt must parse at
+        // startup; a broken one never opens the protocol.
+        // The digest was fixed in parse; re-reading here
+        // proves the artifact is still readable.
+        if let Some(receipt) = &self.provenance_receipt {
+            crate::media_provenance::load_generation_receipt(receipt)
+                .map_err(|error| -> Box<dyn Error> { error.message.into() })?;
+        }
+        if let Some(path) = &self.provenance {
+            crate::media_provenance::fixed_artifact_digest(path)
+                .map_err(|error| -> Box<dyn Error> { error.message.into() })?;
         }
         // SAI-159: an enabled jobs endpoint fails fast at
         // startup when its store cannot be opened for this
@@ -1051,6 +1121,12 @@ fn comfy_catalog_options(
 /// back or reconciling an update is maintenance and
 /// stays on the CLI only; this surface can never
 /// trigger it.
+/// SAI-247 adds `media_provenance`: the bounded attributed
+/// provenance summary of the host-fixed artifact
+/// (`--provenance`, referenced by digest only — never a
+/// client path), byte-equivalent to the CLI `--summary`
+/// projection over the same bytes and receipt. Without a
+/// fixed artifact it refuses `provenance_unavailable`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoverArgs {
@@ -1083,6 +1159,24 @@ struct DiscoverArgs {
     comfy_install_status: Option<ComfyInstallStatusArgs>,
     /// Read-only managed-update plan (SAI-234).
     comfy_update_plan: Option<ComfyUpdatePlanArgs>,
+    /// Bounded provenance summary of the host-fixed
+    /// artifact (SAI-247), referenced by digest only.
+    media_provenance: Option<MediaProvenanceArgs>,
+}
+
+/// `media_provenance` arguments (SAI-247): the digest
+/// reference of the host-fixed artifact. No path field
+/// exists — a path-like `ref` is simply not the fixed
+/// digest and refuses foreign. `expected_digest`, when
+/// present, must equal the freshly measured digest.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaProvenanceArgs {
+    /// Blake3 digest reference of the fixed artifact.
+    #[serde(rename = "ref")]
+    reference: String,
+    /// Freshly measured digest the caller expects.
+    expected_digest: Option<String>,
 }
 
 /// `comfy_recipe_describe` arguments (SAI-231): the recipe
@@ -2566,7 +2660,53 @@ impl Config {
             isolated_compiled: cfg!(feature = "opensandbox"),
             isolated_endpoint: crate::discovery::isolated_endpoint_from_env(),
             isolated_verification: self.isolated_verification.clone(),
+            provenance_fixed: self.provenance.is_some(),
+            provenance_digest: self.provenance_digest.clone(),
         }
+    }
+
+    /// Provenance inventory of this session (SAI-247): the
+    /// fixed-artifact state and the digest a granted call
+    /// must present. Published by the full discovery so a
+    /// client reconciles the operation with its grant.
+    fn provenance_block(&self) -> Value {
+        json!({
+            "enabled": self.provenance.is_some(),
+            "name": if self.provenance.is_some() {
+                json!(self.provenance_label)
+            } else {
+                Value::Null
+            },
+            "artifact_digest": self.provenance_digest,
+            "receipt_fixed": self.provenance_receipt.is_some(),
+        })
+    }
+
+    /// `media_provenance` (SAI-247): the bounded attributed
+    /// summary of the host-fixed artifact, referenced by
+    /// digest only. The path never comes from the client;
+    /// foreign, stale and unavailable refusals keep their
+    /// stable codes (`crate::media_provenance`) and mutate
+    /// nothing.
+    fn media_provenance_inspect(
+        &self,
+        args: &MediaProvenanceArgs,
+    ) -> Result<Value, DomainError> {
+        let Some(path) = &self.provenance else {
+            return Err(DomainError::new(
+                crate::media_provenance::PROV_UNAVAILABLE,
+                "no provenance artifact is fixed for this session; \
+                 the host fixes one with --provenance before inspection is granted",
+            ));
+        };
+        let summary = crate::media_provenance::inspect_granted_artifact(
+            self.provenance_digest.as_deref(),
+            path,
+            self.provenance_receipt.as_deref(),
+            &args.reference,
+            args.expected_digest.as_deref(),
+        )?;
+        Ok(summary.bounded_value())
     }
 
     /// Record disposable-host verification evidence for the
@@ -2936,6 +3076,9 @@ impl Config {
                 &request, &toolchain,
             )?));
         }
+        if let Some(inspect) = &args.media_provenance {
+            return self.media_provenance_inspect(inspect);
+        }
         let mut out = json!({
             "schema": "saiakera.mcp.discover.v1",
             "server": {"name": "saiakera", "version": env!("CARGO_PKG_VERSION")},
@@ -2950,6 +3093,8 @@ impl Config {
             // or falsely advertised.
             "tools": self.session_tool_names(),
             "jobs": self.jobs_block(),
+            // SAI-247: the provenance inventory, like jobs.
+            "media_provenance": self.provenance_block(),
             // SAI-203: the one isolated-route projection, the
             // same object the CLI route/describe answers carry.
             "isolated_route": crate::discovery::isolated_route_projection(&grant),
@@ -5250,6 +5395,21 @@ fn tools_list(jobs: Option<JobActions>) -> Value {
                             },
                             "additionalProperties": false,
                         },
+                        // SAI-247: bounded provenance summary
+                        // of the host-fixed artifact (--provenance
+                        // at startup), referenced by digest only;
+                        // never a client-supplied path. Schema
+                        // mirrors the dispatch struct field for
+                        // field.
+                        "media_provenance": {
+                            "type": "object",
+                            "properties": {
+                                "ref": {"type": "string"},
+                                "expected_digest": {"type": "string"},
+                            },
+                            "required": ["ref"],
+                            "additionalProperties": false,
+                        },
                     }),
                     &[],
                 ),
@@ -5895,6 +6055,10 @@ mod tests {
             retained: RefCell::new(RetainedRecipes::default()),
             isolated_verification: None,
             comfy_endpoint: None,
+            provenance: None,
+            provenance_label: String::new(),
+            provenance_receipt: None,
+            provenance_digest: None,
         }
     }
 
@@ -5922,6 +6086,10 @@ mod tests {
             retained: RefCell::new(RetainedRecipes::default()),
             isolated_verification: None,
             comfy_endpoint: None,
+            provenance: None,
+            provenance_label: String::new(),
+            provenance_receipt: None,
+            provenance_digest: None,
         }
     }
 
@@ -6594,6 +6762,206 @@ mod tests {
             "MCP and library publish the identical install status"
         );
         let _ = fs::remove_dir_all(&store);
+    }
+
+    /// SAI-247 AC1/AC2: over a host-fixed artifact and
+    /// receipt, `media_provenance` publishes the identical
+    /// bounded summary the library inspection computes;
+    /// foreign and stale references refuse with their
+    /// stable codes, a session without a fixed artifact
+    /// refuses unavailable, and discovery advertises the
+    /// operation only when the artifact is fixed. The
+    /// fixture bytes are the committed SAI-225 evidence
+    /// PNG copied into a temp root — no generation runs.
+    #[test]
+    fn discover_media_provenance_matches_library_and_refuses() {
+        let root = temp_store("provenance247");
+        fs::create_dir_all(&root).expect("temp root");
+        let png = include_bytes!("../evidence/sai225-comfy-real.png");
+        fs::write(root.join("artifact.png"), png).expect("artifact copy");
+        let digest = crate::media_provenance::fixed_artifact_digest(&root.join("artifact.png"))
+            .expect("fixed digest");
+        // The committed artifact's known Blake3 (SAI-225).
+        assert_eq!(
+            digest,
+            "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881"
+        );
+        fs::write(
+            root.join("receipt.json"),
+            serde_json::to_vec(&json!({
+                "job_id": "job-5b6dba5a9108c3ec09b62ebf5a350bea",
+                "backend": "comfy-image-v1",
+                "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+                "prompt_id": "972693fe-9377-4798-8fdc-28fc7cad9346",
+                "client_id": "c131452f4514516ed4fb79e56c6a497011e1e30b58d000996317b8e7bcd594c7",
+                "endpoint": "http://127.0.0.1:8188",
+                "server_version": "0.49.3",
+                "seed": 42,
+                "steps": 12,
+                "cfg": 7.0,
+                "prompt_text": "a red cube on a table, soft studio light",
+                "negative_text": "blurry, deformed",
+                "model_name": "v1-5-pruned-emaonly.safetensors",
+                "duration_ms": 7392,
+                "blake3_hex": digest,
+                "size_bytes": png.len(),
+                "adopted_existing": false,
+            }))
+            .expect("receipt json"),
+        )
+        .expect("receipt copy");
+        let args: Vec<String> = [
+            "--root",
+            &root.display().to_string(),
+            "--provenance",
+            "artifact.png",
+            "--provenance-receipt",
+            "receipt.json",
+        ]
+        .iter()
+        .map(|part| part.to_string())
+        .collect();
+        let config = Config::parse(&args).expect("provenance session parses");
+        let responses = run_session(
+            &config,
+            &lines(&[
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+                call(
+                    2,
+                    "saiakera_discover",
+                    json!({"topic": "media provenance artifact digest"}),
+                ),
+                call(
+                    3,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": digest}}),
+                ),
+                call(
+                    4,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": "0".repeat(64)}}),
+                ),
+                call(
+                    5,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": "artifact.png"}}),
+                ),
+                call(
+                    6,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": digest, "expected_digest": "1".repeat(64)}}),
+                ),
+                call(7, "saiakera_discover", json!({})),
+            ]),
+        );
+        let discover_tool = by_id(&responses, 1)["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|tool| tool["name"] == "saiakera_discover")
+            .expect("discover tool")
+            .clone();
+        let schema_text = discover_tool["inputSchema"].to_string();
+        assert!(schema_text.contains("media_provenance"), "{schema_text}");
+        assert!(schema_text.contains("expected_digest"), "{schema_text}");
+        assert!(!schema_text.contains("\"path\""), "no path field: {schema_text}");
+
+        let topic = &by_id(&responses, 2)["result"]["structuredContent"];
+        let entry = topic["results"]
+            .as_array()
+            .expect("topic results")
+            .iter()
+            .find(|entry| entry["name"] == "media-provenance")
+            .expect("provenance topic entry");
+        assert_eq!(entry["available"], true, "{topic}");
+        assert_eq!(entry["provenance_digest"], json!(digest));
+
+        let library = crate::media_provenance::inspect_granted_artifact(
+            Some(&digest),
+            &root.join("artifact.png"),
+            Some(&root.join("receipt.json")),
+            &digest,
+            None,
+        )
+        .expect("library inspection")
+        .bounded_value();
+        let published = &by_id(&responses, 3)["result"]["structuredContent"];
+        assert_eq!(
+            *published, library,
+            "MCP and library publish the identical bounded summary"
+        );
+        assert_eq!(published["schema"], "saiakera.media-provenance-summary.v1");
+        assert_eq!(
+            published["artifact_digest"]["value"],
+            json!(digest)
+        );
+        assert_eq!(published["artifact_digest"]["status"], "measured");
+        assert_eq!(published["cinematic_approval"], false);
+        assert_eq!(published["bitwise_deterministic_claim"], false);
+        assert_eq!(published["seed"]["value"], json!(42));
+        assert_eq!(
+            published["artifact_digest_matches_inspected"]["value"],
+            true
+        );
+        let wire = serde_json::to_string(published).expect("serializes");
+        assert!(
+            wire.len() <= crate::media_provenance::PROVENANCE_SURFACE_MAX_BYTES,
+            "summary over budget: {}", wire.len()
+        );
+        assert!(!wire.contains(&root.display().to_string()), "no host paths");
+
+        assert_eq!(
+            by_id(&responses, 4)["error"]["data"]["code"],
+            "provenance_foreign_reference",
+            "{responses:?}"
+        );
+        assert_eq!(
+            by_id(&responses, 5)["error"]["data"]["code"],
+            "provenance_foreign_reference",
+            "path-like refs are foreign: {responses:?}"
+        );
+        assert_eq!(
+            by_id(&responses, 6)["error"]["data"]["code"],
+            "provenance_stale_reference",
+            "{responses:?}"
+        );
+        let full = &by_id(&responses, 7)["result"]["structuredContent"];
+        assert_eq!(full["media_provenance"]["enabled"], true);
+        assert_eq!(full["media_provenance"]["artifact_digest"], json!(digest));
+        assert_eq!(full["media_provenance"]["receipt_fixed"], true);
+
+        // Without a fixed artifact: unavailable, and topic
+        // never claims the operation callable.
+        let bare = test_config(temp_store("provenance247-bare"));
+        let responses = run_session(
+            &bare,
+            &lines(&[
+                call(
+                    1,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": digest}}),
+                ),
+                call(
+                    2,
+                    "saiakera_discover",
+                    json!({"topic": "media provenance artifact digest"}),
+                ),
+            ]),
+        );
+        assert_eq!(
+            by_id(&responses, 1)["error"]["data"]["code"],
+            "provenance_unavailable",
+            "{responses:?}"
+        );
+        let entry = by_id(&responses, 2)["result"]["structuredContent"]["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .find(|entry| entry["name"] == "media-provenance")
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(entry["available"], false, "{responses:?}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// SAI-159 AC4: the default read-only server advertises no

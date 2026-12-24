@@ -97,6 +97,12 @@ export interface Limits {
   comfy_recipe_paid_unauthorized_code: string;
   comfy_recipe_unknown_code: string;
   comfy_recipe_invalid_request_code: string;
+  // SAI-247 media-provenance vocabulary (bounded summary).
+  media_provenance_summary_schema: string;
+  media_provenance_surface_max_bytes: number;
+  provenance_foreign_reference_code: string;
+  provenance_stale_reference_code: string;
+  provenance_unavailable_code: string;
 }
 
 /** One dispatchable CLI command in the capabilities report. */

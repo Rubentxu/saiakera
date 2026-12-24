@@ -30,6 +30,10 @@ export const CODEMODE_MEDIA_PREPARE_SCHEMA =
 export const CODEMODE_MEDIA_SUBMIT_SCHEMA =
   "saiakera.codemode-media-submit.v1";
 
+/** Schema identifier of one bounded media-provenance summary (SAI-247). */
+export const CODEMODE_MEDIA_PROVENANCE_SCHEMA =
+  "saiakera.media-provenance-summary.v1";
+
 /** Opaque evidence-reference prefix minted for media facts (SAI-237). */
 export const MEDIA_DETAIL_PREFIX = "sai-media-detail/v1:";
 
@@ -159,6 +163,8 @@ export interface CodeModeDiscoverView {
   readonly media?: {
     readonly catalog_revision: string;
     readonly executable: boolean;
+    /** Fixed artifact digest for `media_provenance` (SAI-247), or null. */
+    readonly provenance_digest: string | null;
   } | null;
   readonly budget: CodeModeBudgetView;
 }
@@ -361,6 +367,69 @@ export interface CodeModeMediaFactView {
   readonly image_blake3?: string;
   readonly job_id?: string;
   readonly job_state?: string;
+}
+
+/** One attributed provenance field crossing to the guest (SAI-247). */
+export interface CodeModeAttributedView<T> {
+  readonly status: string;
+  readonly value: T | null;
+  readonly source: string;
+}
+
+/** `media_provenance` arguments: the fixed artifact digest only. */
+export interface CodeModeMediaProvenanceArgs {
+  /** Blake3 digest of the host-fixed artifact; never a path. */
+  readonly ref: string;
+  /** When present, must equal the freshly measured digest. */
+  readonly expected_digest?: string;
+}
+
+/**
+ * Compact result of one broker `media_provenance` dispatch
+ * (SAI-247): the bounded attributed summary of the
+ * host-fixed artifact (the same projection the CLI
+ * `--summary`, MCP and SDK surfaces publish), plus only
+ * the broker budget block. Never approval.
+ */
+export interface CodeModeMediaProvenanceView {
+  readonly schema: typeof CODEMODE_MEDIA_PROVENANCE_SCHEMA;
+  readonly artifact_digest: CodeModeAttributedView<string>;
+  readonly artifact_bytes: CodeModeAttributedView<number>;
+  readonly artifact_format: CodeModeAttributedView<string>;
+  readonly width_px: CodeModeAttributedView<number>;
+  readonly height_px: CodeModeAttributedView<number>;
+  readonly embedded_status: CodeModeAttributedView<string>;
+  readonly embedded_keywords: readonly string[];
+  readonly prompt_graph_digest: CodeModeAttributedView<string>;
+  readonly workflow_digest_requested: CodeModeAttributedView<string>;
+  readonly backend: CodeModeAttributedView<string>;
+  readonly job_id: CodeModeAttributedView<string>;
+  readonly prompt_id: CodeModeAttributedView<string>;
+  readonly server_version: CodeModeAttributedView<string>;
+  readonly seed: CodeModeAttributedView<unknown>;
+  readonly steps: CodeModeAttributedView<unknown>;
+  readonly cfg: CodeModeAttributedView<unknown>;
+  readonly sampler_name: CodeModeAttributedView<string>;
+  readonly scheduler: CodeModeAttributedView<string>;
+  readonly prompt_text: CodeModeAttributedView<string>;
+  readonly negative_text: CodeModeAttributedView<string>;
+  readonly model_name: CodeModeAttributedView<string>;
+  readonly model_digest: CodeModeAttributedView<string>;
+  readonly duration_ms: CodeModeAttributedView<number>;
+  readonly artifact_digest_reported: CodeModeAttributedView<string>;
+  readonly artifact_digest_matches_inspected: CodeModeAttributedView<boolean>;
+  readonly size_matches_inspected: CodeModeAttributedView<boolean>;
+  readonly origin_refs: readonly string[];
+  readonly lock_digest: CodeModeAttributedView<string>;
+  readonly lock_digest_matches_receipt: CodeModeAttributedView<boolean>;
+  readonly provision_present: boolean;
+  readonly visual_status: string;
+  readonly cinematic_approval: boolean;
+  readonly bitwise_deterministic_claim: boolean;
+  readonly evidence_scope: string;
+  readonly truncated_fields: readonly string[];
+  readonly report_digest: string;
+  readonly budget: CodeModeBudgetView;
 }
 
 /**

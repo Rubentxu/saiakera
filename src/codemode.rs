@@ -26,7 +26,12 @@
 //! broker function provisions or activates an environment,
 //! and the guest receives no endpoint, credential, workflow
 //! or artifact bytes: only compact digests and evidence
-//! references cross.
+//! references cross. When the binding also fixes one
+//! provenance artifact (SAI-247), the grant additionally
+//! offers `media_provenance`: the bounded attributed
+//! summary of that artifact, referenced by its Blake3
+//! digest only — the inspection runs host-side over the
+//! fixed bytes and receipt, and approves nothing.
 //!
 //! Trust boundary, concretely:
 //!
@@ -84,6 +89,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -123,6 +129,12 @@ pub const CODEMODE_MEDIA_PREPARE_SCHEMA: &str = "saiakera.codemode-media-prepare
 /// Schema of one compact media submit result (SAI-237): the
 /// job and render evidence identity of one executed plan.
 pub const CODEMODE_MEDIA_SUBMIT_SCHEMA: &str = "saiakera.codemode-media-submit.v1";
+/// Schema of one bounded media-provenance summary crossing
+/// to the guest (SAI-247): the shared
+/// `saiakera.media-provenance-summary.v1` projection, plus
+/// only the broker `budget` block at this surface.
+pub const CODEMODE_MEDIA_PROVENANCE_SCHEMA: &str =
+    crate::media_provenance::PROVENANCE_SURFACE_SCHEMA;
 /// Opaque evidence-reference prefix minted for media facts
 /// (SAI-237). References carry only a plan-digest prefix and a
 /// content digest — never a workflow, a path or a credential.
@@ -200,6 +212,7 @@ pub const KNOWN_FUNCTIONS: &[&str] = &[
     "media_discover",
     "media_prepare",
     "media_submit",
+    "media_provenance",
 ];
 
 /// Host-side media executor for one Code Mode session
@@ -232,6 +245,21 @@ pub struct MediaBinding {
     pub snapshot: Option<ComfyCatalogSnapshot>,
     /// Host executor for compiled plans, when configured.
     pub executor: Option<MediaExecutor>,
+    /// Host-fixed provenance artifact (SAI-247): the one
+    /// artifact `media_provenance` may inspect, by digest
+    /// reference only. The path is host state and never
+    /// crosses to the guest.
+    pub provenance_artifact: Option<PathBuf>,
+    /// Host-fixed generation receipt beside the artifact
+    /// (SAI-247), when the host supplies one.
+    pub provenance_receipt: Option<PathBuf>,
+    /// Blake3 digest of the fixed artifact computed when
+    /// the binding fixed it (SAI-247): the only reference
+    /// a guest call may present. `None` when no artifact
+    /// is fixed, or the file could not be read at attach
+    /// time — dispatch then refuses unavailable, never a
+    /// guessed digest.
+    pub provenance_digest: Option<String>,
 }
 
 impl MediaBinding {
@@ -242,6 +270,9 @@ impl MediaBinding {
         MediaBinding {
             snapshot: Some(snapshot),
             executor: None,
+            provenance_artifact: None,
+            provenance_receipt: None,
+            provenance_digest: None,
         }
     }
 
@@ -251,12 +282,37 @@ impl MediaBinding {
         MediaBinding {
             snapshot: None,
             executor: Some(executor),
+            provenance_artifact: None,
+            provenance_receipt: None,
+            provenance_digest: None,
         }
     }
 
     /// Attaches the executor used by `media_submit`.
     pub fn with_executor(mut self, executor: MediaExecutor) -> Self {
         self.executor = Some(executor);
+        self
+    }
+
+    /// Fixes the one provenance artifact (and optional
+    /// generation receipt) `media_provenance` may inspect
+    /// (SAI-247). The artifact's Blake3 digest is computed
+    /// now, bounded by the inspection cap; an unreadable
+    /// or over-cap file leaves the digest `None`, so later
+    /// dispatch refuses `provenance_unavailable` instead
+    /// of inventing a reference. Attaching this grants the
+    /// `media_provenance` broker function (see
+    /// [`CodeModeGrant::with_media_binding`]); it grants no
+    /// provisioning, activation or path authority.
+    pub fn with_provenance_artifact(
+        mut self,
+        artifact: impl Into<PathBuf>,
+        receipt: Option<impl Into<PathBuf>>,
+    ) -> Self {
+        let path = artifact.into();
+        self.provenance_digest = crate::media_provenance::fixed_artifact_digest(&path).ok();
+        self.provenance_artifact = Some(path);
+        self.provenance_receipt = receipt.map(Into::into);
         self
     }
 }
@@ -612,6 +668,15 @@ impl CodeModeGrant {
                 self.operations.push(func.to_string());
             }
         }
+        // SAI-247: `media_provenance` is granted only when
+        // the binding actually fixes an artifact to inspect;
+        // a binding without one never advertises a call
+        // that could only refuse unavailable.
+        if binding.provenance_artifact.is_some()
+            && !self.operations.iter().any(|op| op == "media_provenance")
+        {
+            self.operations.push("media_provenance".to_string());
+        }
         self.media = Some(binding);
         self
     }
@@ -823,6 +888,20 @@ struct MediaSubmitArgs {
     idempotency_key: String,
     #[serde(default)]
     authorized: Vec<String>,
+}
+
+/// `media_provenance` arguments (SAI-247): the digest
+/// reference of the binding's fixed artifact. No path
+/// field exists — a path-like `ref` is not the fixed
+/// digest and refuses foreign. `expected_digest`, when
+/// present, must equal the freshly measured digest.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaProvenanceArgs {
+    #[serde(rename = "ref")]
+    reference: String,
+    #[serde(default)]
+    expected_digest: Option<String>,
 }
 
 /// One media fact retained by the broker (SAI-237): the
@@ -1306,6 +1385,7 @@ impl BrokerCore {
             "media_discover" => self.dispatch_media_discover(&env),
             "media_prepare" => self.dispatch_media_prepare(&env),
             "media_submit" => self.dispatch_media_submit(&env),
+            "media_provenance" => self.dispatch_media_provenance(&env),
             _ => unreachable!("known+granted gated above"),
         };
         // Charge the response bytes against the same parent budget.
@@ -1382,6 +1462,10 @@ impl BrokerCore {
                     .as_ref()
                     .map_or_else(String::new, |snap| snap.revision().to_string()),
                 "executable": binding.executor.is_some(),
+                // SAI-247: the fixed artifact digest a
+                // granted provenance call must present;
+                // null when the binding fixes none.
+                "provenance_digest": binding.provenance_digest,
             })),
             "budget": self.budget_view(),
         })))
@@ -2511,6 +2595,57 @@ impl BrokerCore {
             "budget": self.budget_view(),
         })))
     }
+
+    /// `media_provenance` (SAI-247): the bounded attributed
+    /// summary of the binding's host-fixed artifact,
+    /// referenced by its Blake3 digest only. The inspection
+    /// runs host-side over the fixed bytes and receipt
+    /// through the same library seam the MCP door and the
+    /// CLI `--summary` mirror use, so the attribution is
+    /// equivalent on every surface; the guest receives the
+    /// summary plus only its budget block — no path, no
+    /// workflow graph, no artifact bytes — and nothing is
+    /// submitted, installed or mutated. Foreign, stale and
+    /// unavailable refusals keep their stable
+    /// `crate::media_provenance` codes.
+    fn dispatch_media_provenance(&self, env: &Envelope) -> Result<(u16, Value), (u16, Value)> {
+        let args: MediaProvenanceArgs = match serde_json::from_value(env.args.clone()) {
+            Ok(a) => a,
+            Err(e) => {
+                return Err(self.reject(
+                    UNKNOWN_FIELD,
+                    format!("media provenance args rejected: {e}"),
+                ))
+            }
+        };
+        let ctx = self.shared_ctx();
+        self.charge_call(&ctx, "media_provenance")?;
+        let binding = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.grant.media.clone()
+        };
+        let Some(binding) = binding.filter(|b| b.provenance_artifact.is_some()) else {
+            return Err(self.reject(
+                crate::media_provenance::PROV_UNAVAILABLE,
+                "no provenance artifact is fixed in this session's \
+                 media binding; nothing is inspected and nothing is installed",
+            ));
+        };
+        let path = binding.provenance_artifact.clone().unwrap_or_default();
+        let summary = match crate::media_provenance::inspect_granted_artifact(
+            binding.provenance_digest.as_deref(),
+            &path,
+            binding.provenance_receipt.as_deref(),
+            &args.reference,
+            args.expected_digest.as_deref(),
+        ) {
+            Ok(summary) => summary,
+            Err(e) => return Err(self.reject(e.code, e.message.clone())),
+        };
+        let mut view = summary.bounded_value();
+        view["budget"] = self.budget_view();
+        Ok(ok_response(view))
+    }
 }
 
 /// Stable status word of a compare report.
@@ -2603,6 +2738,9 @@ fn projected_signature(func: &str) -> String {
         "media_submit" => {
             "mediaSubmit(args: MediaSubmitArgs): Promise<MediaSubmitView>".to_string()
         }
+        "media_provenance" => {
+            "mediaProvenance(args: MediaProvenanceArgs): Promise<MediaProvenanceView>".to_string()
+        }
         other => format!("{other}(...): unknown"),
     }
 }
@@ -2619,7 +2757,7 @@ pub fn project_typescript_signatures(grant: &CodeModeGrant) -> String {
         out.push_str(&format!("declare function {};\n", projected_signature(func)));
     }
     out.push_str(
-        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\ninterface OverlayProfileView { panel_ref: string; sample: number; positions: string[] }\ninterface DiscoverView { project_id: string; revision: string; subject: string; operations: { name: string; signature: string }[]; typescript: string; heights_m: number[]; yaws_deg: number[]; goals: string[]; variants_limit: number; overlay_profile?: OverlayProfileView | null; media?: { catalog_revision: string; executable: boolean } | null; budget: BudgetView }\ninterface InspectView { schema: string; candidate: CandidateView | OverlayFactView | MediaFactView; budget: BudgetView }\ninterface MediaDiscoverArgs { query?: string; kind?: string; limit?: number; offset?: number; recipe_id?: string; model?: string; authorized?: string[] }\ninterface MediaDiscoverView { schema: string; catalog_revision: string; query: string; kind?: string | null; limit: number; offset: number; total_matches: number; node_count: number; model_count: number; entries: unknown[]; next_offset: number | null; diagnostics: { code: string; kind: string; name: string; message: string }[]; recipe: { recipe_id: string; recipe_version: string; capability: string; workflow_digest: string; readiness_status: string; reasons: string[]; missing_models: string[]; missing_nodes: string[]; paid_unauthorized: string[] } | null; budget: BudgetView }\ninterface MediaPrepareArgs { recipe_id?: string; prompt: string; model: string; negative_prompt?: string; seed?: number; steps?: number; cfg?: number; width?: number; height?: number; authorized?: string[]; expected_revision?: string }\ninterface MediaPrepareView { schema: string; ref: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; requirements: { nodes: number; models: number; unresolved: number; statuses: string[] }; budget: BudgetView }\ninterface MediaSubmitArgs { ref: string; idempotency_key: string; authorized?: string[] }\ninterface MediaSubmitView { schema: string; ref: string; plan_digest: string; recipe_id: string; capability: string; status: string; created: boolean; job_id: string; job_state: string | null; prompt_id: string | null; server_version: string | null; workflow_digest: string; image_blake3: string; budget: BudgetView }\ninterface MediaFactView { id: string; kind: \"media\"; ref: string; status: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; diagnostics: string[]; prompt_id?: string; server_version?: string; image_blake3?: string; job_id?: string; job_state?: string }\n",
+        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\ninterface OverlayProfileView { panel_ref: string; sample: number; positions: string[] }\ninterface DiscoverView { project_id: string; revision: string; subject: string; operations: { name: string; signature: string }[]; typescript: string; heights_m: number[]; yaws_deg: number[]; goals: string[]; variants_limit: number; overlay_profile?: OverlayProfileView | null; media?: { catalog_revision: string; executable: boolean; provenance_digest: string | null } | null; budget: BudgetView }\ninterface InspectView { schema: string; candidate: CandidateView | OverlayFactView | MediaFactView; budget: BudgetView }\ninterface MediaDiscoverArgs { query?: string; kind?: string; limit?: number; offset?: number; recipe_id?: string; model?: string; authorized?: string[] }\ninterface MediaDiscoverView { schema: string; catalog_revision: string; query: string; kind?: string | null; limit: number; offset: number; total_matches: number; node_count: number; model_count: number; entries: unknown[]; next_offset: number | null; diagnostics: { code: string; kind: string; name: string; message: string }[]; recipe: { recipe_id: string; recipe_version: string; capability: string; workflow_digest: string; readiness_status: string; reasons: string[]; missing_models: string[]; missing_nodes: string[]; paid_unauthorized: string[] } | null; budget: BudgetView }\ninterface MediaPrepareArgs { recipe_id?: string; prompt: string; model: string; negative_prompt?: string; seed?: number; steps?: number; cfg?: number; width?: number; height?: number; authorized?: string[]; expected_revision?: string }\ninterface MediaPrepareView { schema: string; ref: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; requirements: { nodes: number; models: number; unresolved: number; statuses: string[] }; budget: BudgetView }\ninterface MediaSubmitArgs { ref: string; idempotency_key: string; authorized?: string[] }\ninterface MediaSubmitView { schema: string; ref: string; plan_digest: string; recipe_id: string; capability: string; status: string; created: boolean; job_id: string; job_state: string | null; prompt_id: string | null; server_version: string | null; workflow_digest: string; image_blake3: string; budget: BudgetView }\ninterface MediaFactView { id: string; kind: \"media\"; ref: string; status: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; diagnostics: string[]; prompt_id?: string; server_version?: string; image_blake3?: string; job_id?: string; job_state?: string }\ninterface AttributedView<T> { status: string; value: T | null; source: string }\ninterface MediaProvenanceArgs { ref: string; expected_digest?: string }\ninterface MediaProvenanceView { schema: string; artifact_digest: AttributedView<string>; artifact_bytes: AttributedView<number>; artifact_format: AttributedView<string>; width_px: AttributedView<number>; height_px: AttributedView<number>; embedded_status: AttributedView<string>; embedded_keywords: string[]; prompt_graph_digest: AttributedView<string>; workflow_digest_requested: AttributedView<string>; backend: AttributedView<string>; job_id: AttributedView<string>; prompt_id: AttributedView<string>; server_version: AttributedView<string>; seed: AttributedView<unknown>; steps: AttributedView<unknown>; cfg: AttributedView<unknown>; sampler_name: AttributedView<string>; scheduler: AttributedView<string>; prompt_text: AttributedView<string>; negative_text: AttributedView<string>; model_name: AttributedView<string>; model_digest: AttributedView<string>; duration_ms: AttributedView<number>; artifact_digest_reported: AttributedView<string>; artifact_digest_matches_inspected: AttributedView<boolean>; size_matches_inspected: AttributedView<boolean>; origin_refs: string[]; lock_digest: AttributedView<string>; lock_digest_matches_receipt: AttributedView<boolean>; provision_present: boolean; visual_status: string; cinematic_approval: boolean; bitwise_deterministic_claim: boolean; evidence_scope: string; truncated_fields: string[]; report_digest: string; budget: BudgetView }\n",
     );
     out
 }
@@ -2657,7 +2795,7 @@ export interface DiscoverView {
   typescript: string; heights_m: number[]; yaws_deg: number[];
   goals: string[]; variants_limit: number;
   overlay_profile?: OverlayProfileView | null;
-  media?: { catalog_revision: string; executable: boolean } | null; budget: BudgetView;
+  media?: { catalog_revision: string; executable: boolean; provenance_digest: string | null } | null; budget: BudgetView;
 }
 export interface InspectView { schema: string; candidate: CandidateView | OverlayFactView | MediaFactView; budget: BudgetView }
 export interface OverlayArgs { positions: string[]; images: 0 }
@@ -2675,6 +2813,9 @@ export interface MediaPrepareView { schema: string; ref: string; plan_digest: st
 export interface MediaSubmitArgs { ref: string; idempotency_key: string; authorized?: string[] }
 export interface MediaSubmitView { schema: string; ref: string; plan_digest: string; recipe_id: string; capability: string; status: string; created: boolean; job_id: string; job_state: string | null; prompt_id: string | null; server_version: string | null; workflow_digest: string; image_blake3: string; budget: BudgetView }
 export interface MediaFactView { id: string; kind: "media"; ref: string; status: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; diagnostics: string[]; prompt_id?: string; server_version?: string; image_blake3?: string; job_id?: string; job_state?: string }
+export interface AttributedView<T> { status: string; value: T | null; source: string }
+export interface MediaProvenanceArgs { ref: string; expected_digest?: string }
+export interface MediaProvenanceView { schema: string; artifact_digest: AttributedView<string>; artifact_bytes: AttributedView<number>; artifact_format: AttributedView<string>; width_px: AttributedView<number>; height_px: AttributedView<number>; embedded_status: AttributedView<string>; embedded_keywords: string[]; prompt_graph_digest: AttributedView<string>; workflow_digest_requested: AttributedView<string>; backend: AttributedView<string>; job_id: AttributedView<string>; prompt_id: AttributedView<string>; server_version: AttributedView<string>; seed: AttributedView<unknown>; steps: AttributedView<unknown>; cfg: AttributedView<unknown>; sampler_name: AttributedView<string>; scheduler: AttributedView<string>; prompt_text: AttributedView<string>; negative_text: AttributedView<string>; model_name: AttributedView<string>; model_digest: AttributedView<string>; duration_ms: AttributedView<number>; artifact_digest_reported: AttributedView<string>; artifact_digest_matches_inspected: AttributedView<boolean>; size_matches_inspected: AttributedView<boolean>; origin_refs: string[]; lock_digest: AttributedView<string>; lock_digest_matches_receipt: AttributedView<boolean>; provision_present: boolean; visual_status: string; cinematic_approval: boolean; bitwise_deterministic_claim: boolean; evidence_scope: string; truncated_fields: string[]; report_digest: string; budget: BudgetView }
 
 export class BrokerError extends Error {
   readonly code: string;
@@ -2747,6 +2888,9 @@ export const sai = {
   },
   async mediaSubmit(args: MediaSubmitArgs): Promise<MediaSubmitView> {
     return call<MediaSubmitView>("media_submit", args);
+  },
+  async mediaProvenance(args: MediaProvenanceArgs): Promise<MediaProvenanceView> {
+    return call<MediaProvenanceView>("media_provenance", args);
   },
 };
 "#
