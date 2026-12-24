@@ -1,0 +1,1329 @@
+{
+ "schema": "saiakera.sai259-authoring-effort-evidence.v1",
+ "task": "SAI-259 (B08, OPCIONAL) \u2014 Measure full agentic authoring effort to accepted results",
+ "date": "2026-12-24",
+ "base_revision": "69a5daf6dafee3b6a1b80d936d7dad054efcf180 (origin/main); branch feat/sai-259 in .worktrees/sai-259, single commit, no push",
+ "binary": {
+  "build_command": "CARGO_TARGET_DIR=<real>/runs-sai259/cargo-target cargo build --release --locked --bin saiakera (run once, 2m24s; copied to <real>/runs-sai259/saiakera-bin)",
+  "features": "default (none)",
+  "version": "saiakera 0.1.0 (69a5daf6dafee3b6a1b80d936d7dad054efcf180)",
+  "sha256": "fac2317a78408fd91f44ea9836c1ff3a4c26303850c2977fcccc5ad551d88f69",
+  "note": "fresh build from the current tree; the SAI-257 binary (d2ae577) was NOT reused because src/ changed since (SAI-255/256/258)"
+ },
+ "runtime_real": {
+  "route": "SAI-232 provisioned instance reused read-only (no provisioning, no downloads); one server start from the provisioned workspace on loopback port 8199, stopped after the run (server_stop PASS, port verified free)",
+  "instance_id": "bed21e5e66dcddab1de2acee8023c994c11263ba1abf21100ac5ee579c28598d",
+  "torch_version": "2.14.1+cu126",
+  "gpu_before": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 1897 MiB, 620.85.02",
+  "gpu_after": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 1897 MiB, 620.85.02",
+  "history_before_attempts": null,
+  "history_after_attempts_recorded_run": null,
+  "server_got_prompt_total_recorded_run": null
+ },
+ "fixed_intention": {
+  "source": "examples/creative-package/preview-request.json (SAI-240), copied consumer under <real>/consumer",
+  "prompt": "portrait of a lighthouse keeper at dawn",
+  "negative_prompt": "blurry",
+  "model": "v1-5-pruned-emaonly.safetensors",
+  "steps": "20",
+  "cfg": "7.0",
+  "size": "512x512",
+  "seeds_per_pair": {
+   "1": 25901,
+   "2": 25902,
+   "3": 25903
+  }
+ },
+ "paired_design": {
+  "route_A_typed": "media doctor + media catalog search (model) + media recipe describe [discovery]; media recipe plan --seed=99999 refused (induced correction), corrected media recipe plan [authoring]; media recipe run [generation]; job status + provenance [verification]. 8 surface calls, 0 file emissions, 5 authoring actions per attempt.",
+  "route_B_raw": "agent writes blank probe {} -> media prompt validate refused at exit (discovery); writes full raw graph v1 with dangling positive link [99,0] -> media prompt validate reports valid=false (induced correction; exit stays 0 per the validate contract: refusals are verdicts in the report, structural errors exit nonzero \u2014 src/media_comfy.rs validate_prompt sets valid = no severity-error diagnostics); writes corrected graph v2 -> valid=true; media image --workflow=v2 [generation]; job status + provenance [verification]. 6 surface calls + 3 file emissions = 6 authoring actions per attempt. The raw graph is built from the intention by this script's template, never from route A's authored plan.",
+  "orders": {
+   "1": "AB",
+   "2": "BA",
+   "3": "AB"
+  },
+  "separation": "B appends one trailing space to the prompt text (graph node 6 and CLI flag) and uses filename_prefix saiakera-raw; fresh job store per attempt; server history never cleared (0 before, 6 after in the recorded run); prompt_ids and client_ids all distinct; adopted_existing=false x6; KSampler (node 3) executed in every attempt (server executed 2.14-18.08s incl. cold, never 0.00s, node 3 never in server_reported_cached_nodes).",
+  "acceptance_criteria_same_both_routes": "generation exit 0 + job receipt complete + ffprobe decodes PNG 512x512 + provenance over the same bytes with artifact_digest_matches_inspected=true and cinematic_approval=false + sampling really executed (one got-prompt per attempt, executed_s > 0.1, no adoption) + the leg's induced correction actually applied (A: seed refusal then corrected plan; B: v1 valid=false then v2 valid=true)"
+ },
+ "harness_honesty": {
+  "agent_is": "this versioned deterministic script (scripts/certify-authoring-effort.sh templates/fixtures); there is no LLM in the loop",
+  "measures": "surface-call counts, file emissions, verdict refusals/corrections and step walls of the mechanized journey through the typed vs raw surfaces",
+  "does_not_measure": "LLM tokens, LLM reasoning, or human authoring time; authoring_wall_ms excludes generation GPU wait (reported separately as generation_wall_ms / server_executed_s) but includes per-call process+HTTP latency of the mechanized steps",
+  "counter_ownership": "surface_calls/step walls/stdout bytes are THIS harness's own telemetry counters, labeled as such; they are not product counters and not tokens"
+ },
+ "budget": {
+  "max_generation_executions_per_recorded_run": 6,
+  "generation_executions_recorded": 6,
+  "induced_corrections_allowed_per_leg": 1,
+  "induced_corrections_applied": {
+   "A": "3/3 legs (seed=99999 plan refused exit!=0, corrected plan accepted)",
+   "B": "3/3 legs (v1 dangling link valid=false, v2 valid=true)"
+  },
+  "natural_corrections": 0,
+  "failed_generations_recorded_run": 0,
+  "infrastructure_retries": 1,
+  "infrastructure_retry_detail": "Run 1 (preserved under <real>/runs-sai259/run1-defective/) executed all 6 generations successfully (job/decode/provenance PASS on every leg) but the harness misread the prompt-validate contract, counting B's v1 report (exit 0, valid=false) as acceptance of the broken graph, so B legs recorded induced=0. The script was fixed to read the valid verdict and the whole paired run was repeated once. Total generation executions across both runs: 12. The recorded measurement is run 2 only; run 1 is retained as provenance of the defect, not pooled.",
+  "server_starts_recorded_run": 1,
+  "binary_builds": 1,
+  "downloads": 0,
+  "payments": 0,
+  "note": "exactly one generation invocation per leg in each run; no leg was rerun after its generation started"
+ },
+ "tokens": {
+  "status": "NOT_RUN",
+  "cause": "no token counter exists in repository telemetry (re-grepped src/budget.rs src/codemode.rs src/operation.rs src/media_comfy.rs for token counters: none; OperationContext/budget counters and ComfyEvidence expose calls/samples/polls/bytes, never tokens)",
+  "payload_bytes_note": "post_body_bytes are reconstructed HTTP payload bytes (sorted compact JSON of {prompt,client_id,extra_data:{client_id}} mirroring submit_once), recorded under their own name, never as tokens; surface_stdout_bytes are harness-counted stdout bytes of the mechanized steps, likewise not tokens",
+  "hypothesis": "la reducci\u00f3n del 50% de tokens es una hip\u00f3tesis, no un resultado medido"
+ },
+ "attempts": [
+  {
+   "seq": 1,
+   "pair": 1,
+   "seed": "25901",
+   "route": "A",
+   "cold_first_attempt_overall": true,
+   "steps": [
+    {
+     "n": 1,
+     "surface": "media-doctor",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 672,
+     "out_bytes": 344
+    },
+    {
+     "n": 2,
+     "surface": "media-catalog-search",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 441,
+     "out_bytes": 742
+    },
+    {
+     "n": 3,
+     "surface": "media-recipe-describe",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 438,
+     "out_bytes": 5643
+    },
+    {
+     "n": 4,
+     "surface": "media-recipe-plan",
+     "kind": "discovery",
+     "exit": 1,
+     "wall_ms": 3,
+     "out_bytes": 0
+    },
+    {
+     "n": 5,
+     "surface": "media-recipe-plan",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 786,
+     "out_bytes": 3572
+    },
+    {
+     "n": 6,
+     "surface": "media-recipe-run",
+     "kind": "generation",
+     "exit": 0,
+     "wall_ms": 19850,
+     "out_bytes": 3695
+    },
+    {
+     "n": 7,
+     "surface": "job-status",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 4,
+     "out_bytes": 1823
+    },
+    {
+     "n": 8,
+     "surface": "provenance",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 5,
+     "out_bytes": 9005
+    }
+   ],
+   "surface_calls_total": 8,
+   "authoring_surface_calls": 5,
+   "file_emissions": 0,
+   "authoring_actions_calls_plus_emissions": 5,
+   "authoring_wall_ms": 2340,
+   "generation_wall_ms": 19850,
+   "verification_wall_ms": 9,
+   "total_step_wall_ms": 22199,
+   "verdict_refusals_including_valid_false": "A: 1 exit refusal (induced seed plan, step 4); B: 2 verdict refusals (blank probe exit refusal + v1 valid=false dangling-link report, exit 0)",
+   "induced_corrections": 1,
+   "natural_corrections": 0,
+   "failed_generations": 0,
+   "surface_stdout_bytes_harness_telemetry": 24824,
+   "authoring_stdout_bytes_harness_telemetry": 10301,
+   "post_body_bytes_reconstructed": 936,
+   "generation_calls_posts_plus_polls": 73,
+   "server_executed_s": 18.08,
+   "vram_peak_mib": 4527,
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "prompt_id": "c02a30f8-a3d8-4208-9463-dd35a90ab904",
+   "client_id": "53e050a5b43718730f0764fded98c54bf73f06f1b57d909881b3daa92908a576",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [],
+   "sampling_executed": true,
+   "artifact": {
+    "blake3": "9318d034e4192c07ae7628aefd6f66889780dfd690544b279253b6fdb04f9a65",
+    "sha256": "d66a3f2d331572f74181a01293f7b5d3a3a067c53eecfb10a7f01ad4717e6afb",
+    "size_bytes": 316695
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-160aa907b880b7b3cad51111387f206c",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "9318d034e4192c07ae7628aefd6f66889780dfd690544b279253b6fdb04f9a65",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 2,
+   "pair": 1,
+   "seed": "25901",
+   "route": "B",
+   "cold_first_attempt_overall": false,
+   "steps": [
+    {
+     "n": 1,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 0,
+     "out_bytes": 3
+    },
+    {
+     "n": 2,
+     "surface": "media-prompt-validate",
+     "kind": "discovery",
+     "exit": 1,
+     "wall_ms": 461,
+     "out_bytes": 0
+    },
+    {
+     "n": 3,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 38,
+     "out_bytes": 1108
+    },
+    {
+     "n": 4,
+     "surface": "media-prompt-validate",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 459,
+     "out_bytes": 1862
+    },
+    {
+     "n": 5,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 36,
+     "out_bytes": 1107
+    },
+    {
+     "n": 6,
+     "surface": "media-prompt-validate",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 467,
+     "out_bytes": 1606
+    },
+    {
+     "n": 7,
+     "surface": "media-image",
+     "kind": "generation",
+     "exit": 0,
+     "wall_ms": 4057,
+     "out_bytes": 3520
+    },
+    {
+     "n": 8,
+     "surface": "job-status",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 4,
+     "out_bytes": 1823
+    },
+    {
+     "n": 9,
+     "surface": "provenance",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 6,
+     "out_bytes": 9016
+    }
+   ],
+   "surface_calls_total": 6,
+   "authoring_surface_calls": 3,
+   "file_emissions": 3,
+   "authoring_actions_calls_plus_emissions": 6,
+   "authoring_wall_ms": 1461,
+   "generation_wall_ms": 4057,
+   "verification_wall_ms": 10,
+   "total_step_wall_ms": 5528,
+   "verdict_refusals_including_valid_false": "A: 1 exit refusal (induced seed plan, step 4); B: 2 verdict refusals (blank probe exit refusal + v1 valid=false dangling-link report, exit 0)",
+   "induced_corrections": 1,
+   "natural_corrections": 0,
+   "failed_generations": 0,
+   "surface_stdout_bytes_harness_telemetry": 20045,
+   "authoring_stdout_bytes_harness_telemetry": 5686,
+   "post_body_bytes_reconstructed": 941,
+   "generation_calls_posts_plus_polls": 11,
+   "server_executed_s": 2.22,
+   "vram_peak_mib": 4305,
+   "workflow_digest": "dd77839a044de75bd9467aa84923bcb2f8284212d8bec311ead764c7aa0e58be",
+   "prompt_id": "08bd5fdb-d9d3-423a-a4ba-0f543c518cb1",
+   "client_id": "69a5555349c492e2af7857e7543771e9cdc15bea9e30d7732a1e1a42d618cfa6",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "7"
+   ],
+   "sampling_executed": true,
+   "artifact": {
+    "blake3": "93c325c274a362f63c0cec9fb6ad3ea66e0ffd9620e9651c736e2291b0966a05",
+    "sha256": "68db514b5b6594c34498bfaacb71fb4266589f7f8006091d93547df807f43a0a",
+    "size_bytes": 316508
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-5f6699c014a383aba97b7013e6d9e033",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "93c325c274a362f63c0cec9fb6ad3ea66e0ffd9620e9651c736e2291b0966a05",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 3,
+   "pair": 2,
+   "seed": "25902",
+   "route": "B",
+   "cold_first_attempt_overall": false,
+   "steps": [
+    {
+     "n": 1,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 0,
+     "out_bytes": 3
+    },
+    {
+     "n": 2,
+     "surface": "media-prompt-validate",
+     "kind": "discovery",
+     "exit": 1,
+     "wall_ms": 453,
+     "out_bytes": 0
+    },
+    {
+     "n": 3,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 39,
+     "out_bytes": 1108
+    },
+    {
+     "n": 4,
+     "surface": "media-prompt-validate",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 445,
+     "out_bytes": 1862
+    },
+    {
+     "n": 5,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 37,
+     "out_bytes": 1107
+    },
+    {
+     "n": 6,
+     "surface": "media-prompt-validate",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 847,
+     "out_bytes": 1606
+    },
+    {
+     "n": 7,
+     "surface": "media-image",
+     "kind": "generation",
+     "exit": 0,
+     "wall_ms": 4556,
+     "out_bytes": 3531
+    },
+    {
+     "n": 8,
+     "surface": "job-status",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 4,
+     "out_bytes": 1823
+    },
+    {
+     "n": 9,
+     "surface": "provenance",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 6,
+     "out_bytes": 9016
+    }
+   ],
+   "surface_calls_total": 6,
+   "authoring_surface_calls": 3,
+   "file_emissions": 3,
+   "authoring_actions_calls_plus_emissions": 6,
+   "authoring_wall_ms": 1821,
+   "generation_wall_ms": 4556,
+   "verification_wall_ms": 10,
+   "total_step_wall_ms": 6387,
+   "verdict_refusals_including_valid_false": "A: 1 exit refusal (induced seed plan, step 4); B: 2 verdict refusals (blank probe exit refusal + v1 valid=false dangling-link report, exit 0)",
+   "induced_corrections": 1,
+   "natural_corrections": 0,
+   "failed_generations": 0,
+   "surface_stdout_bytes_harness_telemetry": 20056,
+   "authoring_stdout_bytes_harness_telemetry": 5686,
+   "post_body_bytes_reconstructed": 941,
+   "generation_calls_posts_plus_polls": 11,
+   "server_executed_s": 2.15,
+   "vram_peak_mib": 4305,
+   "workflow_digest": "dfeed92ce7c3fe31787dc45afb5ebab626ffc352e5a3c3e671cb7b39f9aa6293",
+   "prompt_id": "f7a317f1-adfb-4ad7-b2d0-cfda0c6a518b",
+   "client_id": "0720413ee851ce8c77cbaa95e1850d874696a48f245826c9f1b6ec1d9c34c844",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "6",
+    "7"
+   ],
+   "sampling_executed": true,
+   "artifact": {
+    "blake3": "4aad14507cd0e02902b1b2519401ae382a31e352bd810af0ce441a709fdf8b92",
+    "sha256": "d21597b205f47800395a7aa0f77761979ca996ad9674610b373fa1d37a50bff9",
+    "size_bytes": 433668
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-d71c0ef246d1c47613f81b5c866d35cc",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "4aad14507cd0e02902b1b2519401ae382a31e352bd810af0ce441a709fdf8b92",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 4,
+   "pair": 2,
+   "seed": "25902",
+   "route": "A",
+   "cold_first_attempt_overall": false,
+   "steps": [
+    {
+     "n": 1,
+     "surface": "media-doctor",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 350,
+     "out_bytes": 344
+    },
+    {
+     "n": 2,
+     "surface": "media-catalog-search",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 853,
+     "out_bytes": 742
+    },
+    {
+     "n": 3,
+     "surface": "media-recipe-describe",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 451,
+     "out_bytes": 5643
+    },
+    {
+     "n": 4,
+     "surface": "media-recipe-plan",
+     "kind": "discovery",
+     "exit": 1,
+     "wall_ms": 18,
+     "out_bytes": 0
+    },
+    {
+     "n": 5,
+     "surface": "media-recipe-plan",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 538,
+     "out_bytes": 3572
+    },
+    {
+     "n": 6,
+     "surface": "media-recipe-run",
+     "kind": "generation",
+     "exit": 0,
+     "wall_ms": 5036,
+     "out_bytes": 3770
+    },
+    {
+     "n": 7,
+     "surface": "job-status",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 57,
+     "out_bytes": 1823
+    },
+    {
+     "n": 8,
+     "surface": "provenance",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 6,
+     "out_bytes": 9005
+    }
+   ],
+   "surface_calls_total": 8,
+   "authoring_surface_calls": 5,
+   "file_emissions": 0,
+   "authoring_actions_calls_plus_emissions": 5,
+   "authoring_wall_ms": 2210,
+   "generation_wall_ms": 5036,
+   "verification_wall_ms": 63,
+   "total_step_wall_ms": 7309,
+   "verdict_refusals_including_valid_false": "A: 1 exit refusal (induced seed plan, step 4); B: 2 verdict refusals (blank probe exit refusal + v1 valid=false dangling-link report, exit 0)",
+   "induced_corrections": 1,
+   "natural_corrections": 0,
+   "failed_generations": 0,
+   "surface_stdout_bytes_harness_telemetry": 24899,
+   "authoring_stdout_bytes_harness_telemetry": 10301,
+   "post_body_bytes_reconstructed": 936,
+   "generation_calls_posts_plus_polls": 11,
+   "server_executed_s": 2.28,
+   "vram_peak_mib": 4881,
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "prompt_id": "9cd30fd2-0e90-4956-9fb2-4fa7b4a77d0d",
+   "client_id": "4d12941399927ce05a1247d952f752b8dcafa2a41bdab05430172936cc178b67",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "7"
+   ],
+   "sampling_executed": true,
+   "artifact": {
+    "blake3": "d189ad86a19178b363b518c54a4b4c5f31545af3a6f8e5f199e1273c8f16a9b5",
+    "sha256": "580be7866823c8aeab90b967406d1693541f2116d89a03341dc9b35ff3b66ec6",
+    "size_bytes": 433663
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-e16e584a8885b2140b3dd505c18acc53",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "d189ad86a19178b363b518c54a4b4c5f31545af3a6f8e5f199e1273c8f16a9b5",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 5,
+   "pair": 3,
+   "seed": "25903",
+   "route": "A",
+   "cold_first_attempt_overall": false,
+   "steps": [
+    {
+     "n": 1,
+     "surface": "media-doctor",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 409,
+     "out_bytes": 344
+    },
+    {
+     "n": 2,
+     "surface": "media-catalog-search",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 489,
+     "out_bytes": 742
+    },
+    {
+     "n": 3,
+     "surface": "media-recipe-describe",
+     "kind": "discovery",
+     "exit": 0,
+     "wall_ms": 487,
+     "out_bytes": 5643
+    },
+    {
+     "n": 4,
+     "surface": "media-recipe-plan",
+     "kind": "discovery",
+     "exit": 1,
+     "wall_ms": 7,
+     "out_bytes": 0
+    },
+    {
+     "n": 5,
+     "surface": "media-recipe-plan",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 845,
+     "out_bytes": 3572
+    },
+    {
+     "n": 6,
+     "surface": "media-recipe-run",
+     "kind": "generation",
+     "exit": 0,
+     "wall_ms": 3490,
+     "out_bytes": 3781
+    },
+    {
+     "n": 7,
+     "surface": "job-status",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 4,
+     "out_bytes": 1823
+    },
+    {
+     "n": 8,
+     "surface": "provenance",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 6,
+     "out_bytes": 9005
+    }
+   ],
+   "surface_calls_total": 8,
+   "authoring_surface_calls": 5,
+   "file_emissions": 0,
+   "authoring_actions_calls_plus_emissions": 5,
+   "authoring_wall_ms": 2237,
+   "generation_wall_ms": 3490,
+   "verification_wall_ms": 10,
+   "total_step_wall_ms": 5737,
+   "verdict_refusals_including_valid_false": "A: 1 exit refusal (induced seed plan, step 4); B: 2 verdict refusals (blank probe exit refusal + v1 valid=false dangling-link report, exit 0)",
+   "induced_corrections": 1,
+   "natural_corrections": 0,
+   "failed_generations": 0,
+   "surface_stdout_bytes_harness_telemetry": 24910,
+   "authoring_stdout_bytes_harness_telemetry": 10301,
+   "post_body_bytes_reconstructed": 936,
+   "generation_calls_posts_plus_polls": 11,
+   "server_executed_s": 2.14,
+   "vram_peak_mib": 4305,
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "prompt_id": "b394b139-5579-457b-be28-0b0fb8aa0300",
+   "client_id": "c9a2a2a6ecdac19739eb8b2caa3f784980517081a863e89f9eb4afb29c6ad0f4",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "6",
+    "7"
+   ],
+   "sampling_executed": true,
+   "artifact": {
+    "blake3": "5b8d617ef4765e8e4e017ba0003e9a7442d32f7687f861a0ca8a577f08b3f3e2",
+    "sha256": "7fa73e628e1f73a415adc44914621985648b06a65aee31e9d5fc50d9bc83f84c",
+    "size_bytes": 451155
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-48cbc91d326118ba16d8e7ea232cb5db",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "5b8d617ef4765e8e4e017ba0003e9a7442d32f7687f861a0ca8a577f08b3f3e2",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 6,
+   "pair": 3,
+   "seed": "25903",
+   "route": "B",
+   "cold_first_attempt_overall": false,
+   "steps": [
+    {
+     "n": 1,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 0,
+     "out_bytes": 3
+    },
+    {
+     "n": 2,
+     "surface": "media-prompt-validate",
+     "kind": "discovery",
+     "exit": 1,
+     "wall_ms": 458,
+     "out_bytes": 0
+    },
+    {
+     "n": 3,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 39,
+     "out_bytes": 1108
+    },
+    {
+     "n": 4,
+     "surface": "media-prompt-validate",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 451,
+     "out_bytes": 1862
+    },
+    {
+     "n": 5,
+     "surface": "file-write",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 37,
+     "out_bytes": 1107
+    },
+    {
+     "n": 6,
+     "surface": "media-prompt-validate",
+     "kind": "authoring",
+     "exit": 0,
+     "wall_ms": 460,
+     "out_bytes": 1606
+    },
+    {
+     "n": 7,
+     "surface": "media-image",
+     "kind": "generation",
+     "exit": 0,
+     "wall_ms": 3402,
+     "out_bytes": 3520
+    },
+    {
+     "n": 8,
+     "surface": "job-status",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 4,
+     "out_bytes": 1823
+    },
+    {
+     "n": 9,
+     "surface": "provenance",
+     "kind": "verification",
+     "exit": 0,
+     "wall_ms": 7,
+     "out_bytes": 9016
+    }
+   ],
+   "surface_calls_total": 6,
+   "authoring_surface_calls": 3,
+   "file_emissions": 3,
+   "authoring_actions_calls_plus_emissions": 6,
+   "authoring_wall_ms": 1445,
+   "generation_wall_ms": 3402,
+   "verification_wall_ms": 11,
+   "total_step_wall_ms": 4858,
+   "verdict_refusals_including_valid_false": "A: 1 exit refusal (induced seed plan, step 4); B: 2 verdict refusals (blank probe exit refusal + v1 valid=false dangling-link report, exit 0)",
+   "induced_corrections": 1,
+   "natural_corrections": 0,
+   "failed_generations": 0,
+   "surface_stdout_bytes_harness_telemetry": 20045,
+   "authoring_stdout_bytes_harness_telemetry": 5686,
+   "post_body_bytes_reconstructed": 941,
+   "generation_calls_posts_plus_polls": 11,
+   "server_executed_s": 2.2,
+   "vram_peak_mib": 4305,
+   "workflow_digest": "5beeb8b62abd4382471719240e2fc24e49f0a1f2721a12414ca89be8364afc3f",
+   "prompt_id": "db12d5a4-9636-46c9-9ff9-7aa3db6f3301",
+   "client_id": "4dbe0aaf3a691d9bf5c3eef6d320339731ee6cf6e8b092fd4c17cb4f2f9ffd00",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "7"
+   ],
+   "sampling_executed": true,
+   "artifact": {
+    "blake3": "02c7036c0e0bad9f86c0d94fbed0b1b95554443bbdd8bdec7c2b7a23ecccb7cd",
+    "sha256": "47e623facd863b8823fb11aec112d334aac17cdc9b3151f99ec49baf0364ebf0",
+    "size_bytes": 451160
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-5546a3e340404b17eb154835b49d3a5b",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "02c7036c0e0bad9f86c0d94fbed0b1b95554443bbdd8bdec7c2b7a23ecccb7cd",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  }
+ ],
+ "pairs": [
+  {
+   "pair": 1,
+   "seed": "25901",
+   "a_authoring_wall_ms": 2340,
+   "b_authoring_wall_ms": 1461,
+   "delta_b_minus_a_authoring_wall_ms": -879,
+   "a_total_step_wall_ms": 22199,
+   "b_total_step_wall_ms": 5528,
+   "delta_b_minus_a_total_wall_ms": -16671,
+   "a_surface_calls": 8,
+   "b_surface_calls": 6,
+   "a_accepted": true,
+   "b_accepted": true
+  },
+  {
+   "pair": 2,
+   "seed": "25902",
+   "a_authoring_wall_ms": 2210,
+   "b_authoring_wall_ms": 1821,
+   "delta_b_minus_a_authoring_wall_ms": -389,
+   "a_total_step_wall_ms": 7309,
+   "b_total_step_wall_ms": 6387,
+   "delta_b_minus_a_total_wall_ms": -922,
+   "a_surface_calls": 8,
+   "b_surface_calls": 6,
+   "a_accepted": true,
+   "b_accepted": true
+  },
+  {
+   "pair": 3,
+   "seed": "25903",
+   "a_authoring_wall_ms": 2237,
+   "b_authoring_wall_ms": 1445,
+   "delta_b_minus_a_authoring_wall_ms": -792,
+   "a_total_step_wall_ms": 5737,
+   "b_total_step_wall_ms": 4858,
+   "delta_b_minus_a_total_wall_ms": -879,
+   "a_surface_calls": 8,
+   "b_surface_calls": 6,
+   "a_accepted": true,
+   "b_accepted": true
+  }
+ ],
+ "aggregates_median_range_all_attempts": {
+  "A": {
+   "surface_calls": {
+    "values": [
+     8,
+     8,
+     8
+    ],
+    "median": 8,
+    "range": [
+     8,
+     8
+    ]
+   },
+   "authoring_actions": {
+    "values": [
+     5,
+     5,
+     5
+    ],
+    "median": 5,
+    "range": [
+     5,
+     5
+    ]
+   },
+   "authoring_wall_ms": {
+    "values": [
+     2210,
+     2237,
+     2340
+    ],
+    "median": 2237,
+    "range": [
+     2210,
+     2340
+    ]
+   },
+   "verification_wall_ms": {
+    "values": [
+     9,
+     10,
+     63
+    ],
+    "median": 10,
+    "range": [
+     9,
+     63
+    ]
+   },
+   "total_step_wall_ms": {
+    "values": [
+     5737,
+     7309,
+     22199
+    ],
+    "median": 7309,
+    "range": [
+     5737,
+     22199
+    ]
+   },
+   "gen_wall_num": {
+    "values": [
+     3490,
+     5036,
+     19850
+    ],
+    "median": 5036,
+    "range": [
+     3490,
+     19850
+    ]
+   },
+   "generation_calls": {
+    "values": [
+     11,
+     11,
+     73
+    ],
+    "median": 11,
+    "range": [
+     11,
+     73
+    ]
+   },
+   "executed_s_num": {
+    "values": [
+     2.14,
+     2.28,
+     18.08
+    ],
+    "median": 2.28,
+    "range": [
+     2.14,
+     18.08
+    ]
+   },
+   "post_body_bytes": {
+    "values": [
+     936,
+     936,
+     936
+    ],
+    "median": 936,
+    "range": [
+     936,
+     936
+    ]
+   },
+   "surface_out_bytes": {
+    "values": [
+     24824,
+     24899,
+     24910
+    ],
+    "median": 24899,
+    "range": [
+     24824,
+     24910
+    ]
+   },
+   "authoring_out_bytes": {
+    "values": [
+     10301,
+     10301,
+     10301
+    ],
+    "median": 10301,
+    "range": [
+     10301,
+     10301
+    ]
+   },
+   "induced_corrections": {
+    "values": [
+     1,
+     1,
+     1
+    ],
+    "median": 1,
+    "range": [
+     1,
+     1
+    ]
+   },
+   "natural_corrections_num": {
+    "values": [
+     0,
+     0,
+     0
+    ],
+    "median": 0,
+    "range": [
+     0,
+     0
+    ]
+   },
+   "failed_generations": {
+    "values": [
+     0,
+     0,
+     0
+    ],
+    "median": 0,
+    "range": [
+     0,
+     0
+    ]
+   }
+  },
+  "B": {
+   "surface_calls": {
+    "values": [
+     6,
+     6,
+     6
+    ],
+    "median": 6,
+    "range": [
+     6,
+     6
+    ]
+   },
+   "authoring_actions": {
+    "values": [
+     6,
+     6,
+     6
+    ],
+    "median": 6,
+    "range": [
+     6,
+     6
+    ]
+   },
+   "authoring_wall_ms": {
+    "values": [
+     1445,
+     1461,
+     1821
+    ],
+    "median": 1461,
+    "range": [
+     1445,
+     1821
+    ]
+   },
+   "verification_wall_ms": {
+    "values": [
+     10,
+     10,
+     11
+    ],
+    "median": 10,
+    "range": [
+     10,
+     11
+    ]
+   },
+   "total_step_wall_ms": {
+    "values": [
+     4858,
+     5528,
+     6387
+    ],
+    "median": 5528,
+    "range": [
+     4858,
+     6387
+    ]
+   },
+   "gen_wall_num": {
+    "values": [
+     3402,
+     4057,
+     4556
+    ],
+    "median": 4057,
+    "range": [
+     3402,
+     4556
+    ]
+   },
+   "generation_calls": {
+    "values": [
+     11,
+     11,
+     11
+    ],
+    "median": 11,
+    "range": [
+     11,
+     11
+    ]
+   },
+   "executed_s_num": {
+    "values": [
+     2.15,
+     2.2,
+     2.22
+    ],
+    "median": 2.2,
+    "range": [
+     2.15,
+     2.22
+    ]
+   },
+   "post_body_bytes": {
+    "values": [
+     941,
+     941,
+     941
+    ],
+    "median": 941,
+    "range": [
+     941,
+     941
+    ]
+   },
+   "surface_out_bytes": {
+    "values": [
+     20045,
+     20045,
+     20056
+    ],
+    "median": 20045,
+    "range": [
+     20045,
+     20056
+    ]
+   },
+   "authoring_out_bytes": {
+    "values": [
+     5686,
+     5686,
+     5686
+    ],
+    "median": 5686,
+    "range": [
+     5686,
+     5686
+    ]
+   },
+   "induced_corrections": {
+    "values": [
+     1,
+     1,
+     1
+    ],
+    "median": 1,
+    "range": [
+     1,
+     1
+    ]
+   },
+   "natural_corrections_num": {
+    "values": [
+     0,
+     0,
+     0
+    ],
+    "median": 0,
+    "range": [
+     0,
+     0
+    ]
+   },
+   "failed_generations": {
+    "values": [
+     0,
+     0,
+     0
+    ],
+    "median": 0,
+    "range": [
+     0,
+     0
+    ]
+   }
+  },
+  "accepted": {
+   "A": "3/3",
+   "B": "3/3"
+  },
+  "sampling_executed": {
+   "A": "3/3",
+   "B": "3/3"
+  }
+ },
+ "aggregates_warm_only_excluding_cold_seq1": {
+  "note": "seq 1 (p1A) carries the one-time model load (executed 18.08s vs 2.14-2.28s warm); medians below drop seq 1 from both routes' view (B has no cold leg by construction of AB order)",
+  "A_total_step_wall_ms": {
+   "values": [
+    5737,
+    7309
+   ],
+   "median": 6523.0,
+   "range": [
+    5737,
+    7309
+   ]
+  },
+  "A_generation_wall_ms": {
+   "values": [
+    3490,
+    5036
+   ],
+   "median": 4263.0,
+   "range": [
+    3490,
+    5036
+   ]
+  },
+  "B_total_step_wall_ms": {
+   "values": [
+    4858,
+    5528,
+    6387
+   ],
+   "median": 5528,
+   "range": [
+    4858,
+    6387
+   ]
+  }
+ },
+ "recommendation": {
+  "quality_equivalent": true,
+  "basis": "acceptance 3/3 on both routes under identical criteria (incl. real sampling execution); no leg failed generation; induced correction applied on every leg of both routes",
+  "counts": "A: 8 surface calls, 5 authoring actions (0 file emissions), 1 verdict refusal (the induced seed plan), authoring wall median 2237 ms (range 2210-2340), authoring stdout median 10301 bytes. B: 6 surface calls, 6 authoring actions (3 prompt-validate calls + 3 file emissions), 2 verdict refusals (blank probe + induced dangling-link v1), authoring wall median 1461 ms (range 1445-1821), authoring stdout median 5686 bytes. Generation legs are equivalent (median 11 posts+polls both; post bodies 936 vs 941 reconstructed bytes).",
+  "verdict": "CONDITIONED: recommend the typed route A for agent authoring when refusal-avoidance and action economy matter (fewest authoring actions 5 vs 6 and fewest verdict refusals 1 vs 2 at equal quality), under two conditions: (1) its three discovery calls (doctor/catalog/describe) are amortized across a session of intentions rather than paid per image \u2014 a single-image session pays them in full and B is then cheaper on calls (6 vs 8) and authoring wall (median 1461 vs 2237 ms); (2) the mechanized journey is accepted as a proxy \u2014 real LLM authoring cost (tokens, reasoning, discovery reading) is NOT_RUN and could reorder the routes. On pure mechanized wall/calls for one isolated image, B (raw) measured cheaper; on actions/refusals, A (typed) measured cheaper. No route dominates.",
+  "token_hypothesis": "the 50% token-reduction claim remains an unmeasured hypothesis (tokens NOT_RUN); stdout/post bytes above are not tokens and must not be read as evidence for or against it"
+ },
+ "limits": [
+  "n=3 pairs, descriptive only: medians/ranges over 3 values, no inferential claim",
+  "authoring is mechanized by this script's templates, not an LLM or a human: it prices surface calls, emissions, refusals and process latency, not reasoning or token spend",
+  "cold effect: seq 1 includes the one-time model load for the whole run (18.08s executed); it lands on whichever route runs first (A in pair 1); warm-only aggregates are reported beside the all-attempts ones",
+  "B's blank-probe refusal is classified discovery (a probe the agent writes before knowing the graph shape), not a correction; A's seed refusal is the single induced correction. Verdict refusals total: A 1, B 2",
+  "discovery surfaces in A (doctor/catalog/describe) were paid fresh per attempt by design (paired comparability); in session use they amortize \u2014 see recommendation conditions; this hire cost is counted, not hidden, in surface_calls",
+  "valid artifacts from SAI-251/SAI-257 were not reused: every leg generated fresh bytes in a fresh store (AC3 reuse honored by exclusion, and stated here rather than silently opportunistic)",
+  "one server start and one binary build for the recorded run (plus one defective-harness run counted as infrastructure, see budget)"
+ ],
+ "reproduction": {
+  "command": "bash scripts/certify-authoring-effort.sh [--real DIR] [--binary PATH] [--cache DIR] [--port N]  (binary must be built once from the current tree into <real>/runs-sai259/saiakera-bin; server stopped by the script's trap)",
+  "summary_only": "bash scripts/certify-authoring-effort.sh --summary-only regenerates summary.json from the recorded raw attempt/step files (verified: attempts and routes identical to the live run's summary)",
+  "raw_outputs": "<real>/runs-sai259/ (outside the repo): summary.json, results.txt, timings.txt, attempt-p*.txt, steps-p*.txt, run-*.json, plan-p*.json, raw-p*.json, raw-v1-p*B.json, blank-p*B.json, prov-*.json, ffprobe-*.json, p*.png, server.log, vram-samples.txt, run1-defective/ (preserved first run)"
+ },
+ "criteria_attribution": {
+  "AC1": "3 paired attempts per route (pairs 1-3, seeds 25901-25903, orders AB/BA/AB), identical intention/quality criteria/budget; authoring+discovery+correction steps counted per leg in attempts[].steps \u2014 PASS by recorded legs",
+  "AC2": "medians/ranges per route for surface calls, authoring actions, authoring/generation/total elapsed, induced+natural corrections, failed generations, acceptance; tokens NOT_RUN with cause and the 50% claim kept as hypothesis; payload/stdout bytes under their own names \u2014 PASS as reporting, tokens explicitly NOT_RUN",
+  "AC3": "recommendation made only because quality is equivalent (3/3 both routes, same criteria); valid prior artifacts deliberately not reused (fresh generation per leg, stated in limits); no setup hidden (discovery calls counted per attempt; one server start/one build declared in budget) \u2014 PASS conditioned as written",
+  "DoD1": "this file + <real>/runs-sai259 raw outputs (outside repo, digests inline per attempt)",
+  "DoD2": "no src/ changes; only scripts/certify-authoring-effort.sh (new) and this evidence file"
+ }
+}
