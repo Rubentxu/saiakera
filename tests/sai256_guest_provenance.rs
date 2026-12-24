@@ -44,12 +44,8 @@
 #![cfg(feature = "opensandbox")]
 
 use saiakera::codemode::{
-    CodeModeGrant, CodeModeSpec, MISSING_GRANT, MediaBinding, MediaExecutor, cleanup_confirmed,
-    run_code_mode,
+    CodeModeSpec, MISSING_GRANT, MediaBinding, cleanup_confirmed, run_code_mode,
 };
-use saiakera::jobs::JobError;
-use saiakera::media_provenance::{fixed_artifact_digest, inspect_granted_artifact};
-use saiakera::procedural::{OrreryParams, ParameterValues};
 use saiakera::sandbox::{
     OpenSandboxConfig, SANDBOX_NOT_RUN, SandboxError, confirm_gone, count_sessions,
 };
@@ -57,6 +53,10 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+#[allow(dead_code)]
+mod common;
+use common::{mock_executor, orrery_grant};
 
 /// Live tests share one server: session-count assertions are
 /// only meaningful when tests run one at a time.
@@ -71,28 +71,7 @@ const ARTIFACT_BYTES: &[u8] = include_bytes!("../evidence/sai225-comfy-real.png"
 const ARTIFACT_DIGEST: &str = "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881";
 
 fn evidence(phase: &str, value: Value) {
-    let mut obj = serde_json::Map::new();
-    obj.insert("phase".into(), Value::String(phase.into()));
-    if let Value::Object(map) = value {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    eprintln!("SAI256_EVIDENCE {}", Value::Object(obj));
-}
-
-fn tmpdir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "sai256-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+    common::evidence("SAI256_EVIDENCE", phase, value);
 }
 
 /// Copies the committed SAI-225 artifact beside the
@@ -100,42 +79,11 @@ fn tmpdir(name: &str) -> PathBuf {
 /// facts (the SAI-247 derivation). Returns (artifact,
 /// receipt, digest).
 fn staged_artifact(dir: &Path) -> (PathBuf, PathBuf, String) {
-    let artifact = dir.join("artifact.png");
-    std::fs::write(&artifact, ARTIFACT_BYTES).expect("artifact copy");
-    let digest = fixed_artifact_digest(&artifact).expect("fixed digest");
-    assert_eq!(digest, ARTIFACT_DIGEST, "committed SAI-225 artifact");
-    let receipt = dir.join("receipt.json");
-    std::fs::write(
-        &receipt,
-        serde_json::to_vec(&json!({
-            "job_id": "job-5b6dba5a9108c3ec09b62ebf5a350bea",
-            "backend": "comfy-image-v1",
-            "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
-            "prompt_id": "972693fe-9377-4798-8fdc-28fc7cad9346",
-            "client_id": "c131452f4514516ed4fb79e56c6a497011e1e30b58d000996317b8e7bcd594c7",
-            "endpoint": "http://127.0.0.1:8188",
-            "server_version": "0.49.3",
-            "seed": 42,
-            "steps": 12,
-            "cfg": 7.0,
-            "prompt_text": "a red cube on a table, soft studio light",
-            "negative_text": "blurry, deformed",
-            "model_name": "v1-5-pruned-emaonly.safetensors",
-            "duration_ms": 7392,
-            "blake3_hex": digest,
-            "size_bytes": ARTIFACT_BYTES.len(),
-            "adopted_existing": false,
-        }))
-        .expect("receipt json"),
-    )
-    .expect("receipt copy");
-    (artifact, receipt, digest)
+    common::staged_artifact(dir, ARTIFACT_BYTES, ARTIFACT_DIGEST)
 }
 
 fn library_summary(artifact: &Path, receipt: &Path, digest: &str) -> Value {
-    inspect_granted_artifact(Some(digest), artifact, Some(receipt), digest, None)
-        .expect("library granted inspection")
-        .bounded_value()
+    common::library_summary(artifact, receipt, digest)
 }
 
 /// Canonical JSON for cross-surface digest comparison
@@ -232,27 +180,6 @@ fn require_live() -> Option<OpenSandboxConfig> {
     }
 }
 
-fn orrery_grant() -> CodeModeGrant {
-    let resolved = OrreryParams::resolve(&ParameterValues::new()).unwrap();
-    let plan = resolved.expand(7).unwrap();
-    CodeModeGrant::new(plan.document, plan.subject, plan.seed)
-}
-
-/// The executor of this harness: records every call and
-/// always refuses. Provenance dispatch must never invoke
-/// it (asserted below); the broker and guest under test
-/// are the real ones.
-fn mock_executor(calls: Arc<AtomicUsize>) -> MediaExecutor {
-    Arc::new(move |_plan, _key, _authorized, _ctx| {
-        calls.fetch_add(1, Ordering::SeqCst);
-        Err(JobError {
-            code: "mock_executor_not_invoked_expected",
-            message: "MOCK executor: provenance must never execute plans".to_string(),
-            path: None,
-        })
-    })
-}
-
 const GRANTED_SNIPPET: &str = r#"
 import { sai, BrokerError } from "./sdk.ts";
 const disc = await sai.discover();
@@ -327,7 +254,7 @@ console.log("SAI158_RESULT:" + JSON.stringify({
 #[test]
 fn sai256_guest_provenance_certification() {
     let _live = live_guard();
-    let dir = tmpdir("guest");
+    let dir = common::tmpdir("sai256", "guest");
     let (artifact, receipt, digest) = staged_artifact(&dir);
     let artifact_hash_before = file_blake3(&artifact);
     let receipt_hash_before = file_blake3(&receipt);

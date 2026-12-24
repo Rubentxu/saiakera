@@ -22,7 +22,6 @@
 
 #![cfg(feature = "opensandbox")]
 
-use saiakera::budget::Amount;
 use saiakera::codemode::{
     cleanup_confirmed, run_code_mode, BrokerCore, CodeModeGrant, CodeModeSpec, MediaBinding,
     MediaExecutor, MEDIA_DETAIL_PREFIX, MEDIA_NOT_CONFIGURED, MISSING_GRANT, UNKNOWN_FIELD,
@@ -31,35 +30,29 @@ use saiakera::codemode::{
 use saiakera::jobs::{JobGrant, JobStore};
 use saiakera::media_comfy::{ComfyCatalogSnapshot, ComfyConfig};
 use saiakera::media_recipe::{execute_recipe_plan, portrait_recipe, ComfyRecipePlan};
-use saiakera::operation::{OperationContext, OperationRegistry};
-use saiakera::procedural::{OrreryParams, ParameterValues};
+use saiakera::operation::OperationContext;
 use saiakera::sandbox::{
     confirm_gone, count_sessions, CleanupState, OpenSandboxConfig, SandboxError, SANDBOX_NOT_RUN,
 };
 use serde_json::{json, Value};
-use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+
+#[allow(dead_code)]
+mod common;
+use common::{
+    TOKEN, frames, orrery_grant, read_request, respond, respond_json,
+};
 
 const PINNED_CATALOG: &str = include_str!("../sdk/typescript/fixtures/comfy-object-info.json");
 const DATE: &str = "2026-12-23";
 const EXPIRES: &str = "2026-12-31";
 const PROMPT: &str = "portrait of a lighthouse keeper at dawn";
 const MODEL: &str = "pinned.safetensors";
-const TOKEN: &str = "test-token-0123456789abcdef";
-
 fn evidence(phase: &str, value: Value) {
-    let mut obj = serde_json::Map::new();
-    obj.insert("phase".into(), Value::String(phase.into()));
-    if let Value::Object(map) = value {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    eprintln!("SAI237_EVIDENCE {}", Value::Object(obj));
+    common::evidence("SAI237_EVIDENCE", phase, value);
 }
 
 fn pinned_document() -> Value {
@@ -70,23 +63,8 @@ fn pinned_snapshot() -> ComfyCatalogSnapshot {
     ComfyCatalogSnapshot::from_object_info(&pinned_document()).expect("pinned snapshot")
 }
 
-fn frames(value: u64) -> Amount {
-    Amount {
-        amount_value: value,
-        unit: "frames".to_string(),
-    }
-}
-
 fn mock_image() -> Vec<u8> {
-    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut counter = 0u32;
-    while bytes.len() < 1024 {
-        let block = blake3::hash(format!("sai237-mock-image:{counter}").as_bytes());
-        bytes.extend_from_slice(block.as_bytes());
-        counter += 1;
-    }
-    bytes.truncate(1024);
-    bytes
+    common::mock_image("sai237")
 }
 
 /// Deterministic fake ComfyUI (the SAI-225/231 shape): real
@@ -103,63 +81,6 @@ struct MockState {
 struct MockServer {
     state: Arc<MockState>,
     endpoint: String,
-}
-
-fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
-    let reason = if status == 200 { "OK" } else { "Error" };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
-}
-
-fn respond_json(stream: &mut TcpStream, status: u16, value: &Value) {
-    respond(stream, status, &serde_json::to_vec(value).expect("mock json"));
-}
-
-fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
-    let mut buffer: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let head_end = loop {
-        if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => {
-                buffer.extend_from_slice(&chunk[..n]);
-                if buffer.len() > 128 * 1024 {
-                    return None;
-                }
-            }
-        }
-    };
-    let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
-    let mut lines = head.lines();
-    let first = lines.next().unwrap_or_default().to_string();
-    let mut parts = first.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_string();
-    let path = parts.next().unwrap_or_default().to_string();
-    let mut length = 0usize;
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = buffer[head_end + 4..].to_vec();
-    while body.len() < length {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-        }
-    }
-    body.truncate(length);
-    Some((method, path, body))
 }
 
 fn handle(stream: &mut TcpStream, state: &MockState) {
@@ -241,16 +162,6 @@ fn start_server() -> MockServer {
     }
 }
 
-static SEQ: AtomicUsize = AtomicUsize::new(0);
-
-fn tmpdir(name: &str) -> PathBuf {
-    let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("sai237-{name}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
 /// The bound host executor: the SAI-231 recipe execution over
 /// a fresh job store in `dir`, against the fake endpoint.
 /// `exec_calls` counts how often the broker actually ran it,
@@ -260,7 +171,7 @@ fn make_binding(
     endpoint: &str,
     exec_calls: Arc<AtomicUsize>,
 ) -> MediaBinding {
-    let dir = tmpdir(name);
+    let dir = common::tmpdir("sai237", name);
     let store = Arc::new(
         JobStore::open(dir.join("jobs"), "project-sai237", frames(1000)).expect("open job store"),
     );
@@ -302,20 +213,12 @@ fn make_binding(
     MediaBinding::new(pinned_snapshot()).with_executor(executor)
 }
 
-fn orrery_grant() -> CodeModeGrant {
-    let resolved = OrreryParams::resolve(&ParameterValues::new()).unwrap();
-    let plan = resolved.expand(7).unwrap();
-    CodeModeGrant::new(plan.document, plan.subject, plan.seed)
-}
-
 fn media_grant(binding: MediaBinding) -> CodeModeGrant {
     orrery_grant().with_media_binding(binding)
 }
 
 fn core_with(grant: CodeModeGrant) -> Arc<BrokerCore> {
-    let registry = OperationRegistry::new();
-    BrokerCore::new(grant, TOKEN.to_string(), "op-parent-sai237".to_string(), &registry)
-        .expect("core")
+    common::core_with(grant, "op-parent-sai237")
 }
 
 struct Client {

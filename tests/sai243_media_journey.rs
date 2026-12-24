@@ -35,7 +35,6 @@
 //! `nvidia-smi` VRAM sampler peak observed during the MOCK
 //! legs (expected idle: the fake generates nothing).
 
-use saiakera::budget::Amount;
 use saiakera::jobs::{JobGrant, JobState, JobStore, OUTCOME_UNKNOWN, verify_receipt};
 use saiakera::media_comfy::{
     ComfyCatalogSnapshot, ComfyConfig, ComfyImageMaterial, ImageParams, submit_and_execute,
@@ -55,12 +54,15 @@ use saiakera::rehearsal_exchange::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[allow(dead_code)]
+mod common;
+use common::{frames, read_request, respond, respond_json};
 
 const PINNED_CATALOG: &str = include_str!("../sdk/typescript/fixtures/comfy-object-info.json");
 const DATE: &str = "2026-12-23";
@@ -111,15 +113,7 @@ fn raw_graph() -> Value {
 }
 
 fn mock_image() -> Vec<u8> {
-    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut counter = 0u32;
-    while bytes.len() < 1024 {
-        let block = blake3::hash(format!("sai243-mock-image:{counter}").as_bytes());
-        bytes.extend_from_slice(block.as_bytes());
-        counter += 1;
-    }
-    bytes.truncate(1024);
-    bytes
+    common::mock_image("sai243")
 }
 
 struct PromptRec {
@@ -155,63 +149,6 @@ impl MockServer {
     fn last_graph(&self) -> Value {
         self.state.last_graph.lock().expect("graph lock").clone()
     }
-}
-
-fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
-    let reason = if status == 200 { "OK" } else { "Error" };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
-}
-
-fn respond_json(stream: &mut TcpStream, status: u16, value: &Value) {
-    respond(stream, status, &serde_json::to_vec(value).expect("mock json"));
-}
-
-fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
-    let mut buffer: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let head_end = loop {
-        if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => {
-                buffer.extend_from_slice(&chunk[..n]);
-                if buffer.len() > 128 * 1024 {
-                    return None;
-                }
-            }
-        }
-    };
-    let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
-    let mut lines = head.lines();
-    let first = lines.next().unwrap_or_default().to_string();
-    let mut parts = first.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_string();
-    let path = parts.next().unwrap_or_default().to_string();
-    let mut length = 0usize;
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = buffer[head_end + 4..].to_vec();
-    while body.len() < length {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-        }
-    }
-    body.truncate(length);
-    Some((method, path, body))
 }
 
 fn entry_for(id: &str, rec: &PromptRec, warm: bool) -> Value {
@@ -388,24 +325,6 @@ fn start_server() -> MockServer {
     }
 }
 
-static SEQ: AtomicUsize = AtomicUsize::new(0);
-
-fn tmpdir(name: &str) -> PathBuf {
-    let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let dir =
-        std::env::temp_dir().join(format!("sai243-{name}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
-fn frames(value: u64) -> Amount {
-    Amount {
-        amount_value: value,
-        unit: "frames".to_string(),
-    }
-}
-
 fn comfy_config(endpoint: &str) -> ComfyConfig {
     ComfyConfig::with_timeouts(
         endpoint,
@@ -547,7 +466,7 @@ fn run_material(
     server: &MockServer,
     material: &ComfyImageMaterial,
 ) -> RunRecord {
-    let dir = tmpdir(&format!("{surface}-{run}"));
+    let dir = common::tmpdir("sai243", &format!("{surface}-{run}"));
     let store = JobStore::open(dir.join("jobs"), "project-sai243", frames(1000))
         .expect("open job store");
     let ctx = OperationContext::with_default_budget();
@@ -602,7 +521,7 @@ fn run_recipe_surface(
     let descriptor = portrait_recipe();
     let plan = compile_recipe_plan(&descriptor, &request, Some(snapshot), None)
         .expect("recipe plan compiles");
-    let dir = tmpdir(&format!("{surface}-{run}"));
+    let dir = common::tmpdir("sai243", &format!("{surface}-{run}"));
     let store = JobStore::open(dir.join("jobs"), "project-sai243", frames(1000))
         .expect("open job store");
     let ctx = OperationContext::with_default_budget();
@@ -926,7 +845,7 @@ fn media_journey_three_surfaces_retry_cache_and_conditioned_shot() {
     let post_server = start_server();
     post_server.state.fail_next_post.store(1, Ordering::SeqCst);
     let post_error = {
-        let dir = tmpdir("post-failure");
+        let dir = common::tmpdir("sai243", "post-failure");
         let store = JobStore::open(dir.join("jobs"), "project-sai243", frames(1000))
             .expect("open job store");
         let ctx = OperationContext::with_default_budget();
@@ -1035,7 +954,7 @@ fn media_journey_three_surfaces_retry_cache_and_conditioned_shot() {
     assert_eq!(candidate.shot, sample.shot);
     assert!(candidate.receipt.evidence_scope.contains("comfy-mock-fixture"));
 
-    let cand_dir = tmpdir("candidates");
+    let cand_dir = common::tmpdir("sai243", "candidates");
     let cand_store = cand_dir.join("store");
     let stored_id = store_candidate(&cand_store, &candidate).expect("candidate stores inertly");
     assert_eq!(stored_id, candidate.candidate_id);

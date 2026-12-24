@@ -1,0 +1,152 @@
+{
+  "schema": "saiakera.sai268-shared-fixtures-evidence.v1",
+  "task": "SAI-268 (DT-09) - Reduce repeated test preparation in the media/provenance/provider suites with minimal shared fixtures",
+  "date": "2026-12-24",
+  "base_revision": "80c668306bfda04ada3c93bcea43d798f80a27db",
+  "branch": "feat/sai-268 (worktree saiakera/.worktrees/sai-268, CPU only, no push)",
+  "summary": "The duplicated preparation of sai243_media_journey, sai247_provenance_surfaces, sai255_multi_candidate, sai256_guest_provenance and sai237_media_codemode now lives once in tests/common/mod.rs (265 lines). Test bodies and assertions are untouched except for the two helper-internal asserts that moved verbatim into the shared module (digest check in staged_artifact, ok check in Client::discover). No production code, no scripts/gates.sh, no certification script was changed. Test count 12 -> 12, all suites green before and after. Warm direct-binary medians: 5.12 s before, 5.04 s after (ranges overlap; no causal speedup claimed); both are far under the 60 s focused-feedback objective, which the base already met. No GPU generation was added: sai243 stays on the MOCK fake, and the sai237/sai256 live guest legs remain NOT_RUN without an endpoint, exactly as at base.",
+  "shared_fixture": {
+    "path": "tests/common/mod.rs",
+    "lines": 265,
+    "mechanism": "Each includer declares #[allow(dead_code)] mod common; (standard tests/ submodule layout; no common test module existed before). Items are pub within the includer binary only; nothing is exported from the saiakera crate.",
+    "items": [
+      "tmpdir(prefix, name)",
+      "frames(value)",
+      "evidence(prefix, phase, value)",
+      "respond / respond_json / read_request (fake-ComfyUI HTTP plumbing)",
+      "mock_image(label)",
+      "staged_artifact(dir, artifact_bytes, expected_digest)",
+      "library_summary(artifact, receipt, digest)",
+      "TOKEN (cfg opensandbox)",
+      "Client { new, call, discover } (cfg opensandbox)",
+      "orrery_grant() (cfg opensandbox)",
+      "mock_executor(calls) (cfg opensandbox)",
+      "core_with(grant, parent) (cfg opensandbox)"
+    ]
+  },
+  "inventory_substituted": [
+    {
+      "preparation": "tmpdir(name) temp-dir creation",
+      "suites_before": ["sai243_media_journey", "sai247_provenance_surfaces", "sai255_multi_candidate", "sai256_guest_provenance", "sai237_media_codemode"],
+      "now": "common::tmpdir(prefix, name) called directly at the former call sites (prefix is the suite's own literal, e.g. \"sai247\")",
+      "parameterization": "dir name is now {prefix}-{name}-{pid}-{nanos}-{counter}; the counter (present in sai243/sai237, absent in the nanos variants) now guarantees uniqueness in all variants. No assertion reads a temp-dir name; sai247's codemode leg asserts host paths are absent from the wire over the fixed shared staging path, which is untouched."
+    },
+    {
+      "preparation": "frames(value) Amount helper",
+      "suites_before": ["sai243_media_journey", "sai237_media_codemode"],
+      "now": "common::frames via use; call sites unchanged"
+    },
+    {
+      "preparation": "evidence(phase, value) evidence-line printer",
+      "suites_before": ["sai247_provenance_surfaces", "sai255_multi_candidate", "sai256_guest_provenance", "sai237_media_codemode"],
+      "now": "common::evidence(prefix, phase, value) behind each suite's unchanged local evidence(phase, value) wrapper; printed prefixes (SAI247_EVIDENCE etc.) identical"
+    },
+    {
+      "preparation": "Fake-ComfyUI HTTP plumbing: respond, respond_json, read_request",
+      "suites_before": ["sai243_media_journey", "sai237_media_codemode"],
+      "now": "common::{respond, respond_json, read_request} via use; bodies were byte-identical between the two suites (verified by body hash before the move)",
+      "not_moved": "MockState, PromptRec, handle(), entry_for(), start_server() stay local: routing, failure injection (history 500s, POST failure), route counts and warm-cache synthesis are suite-specific"
+    },
+    {
+      "preparation": "mock_image() deterministic 1024-byte payload",
+      "suites_before": ["sai243_media_journey", "sai237_media_codemode"],
+      "now": "common::mock_image(label) behind each suite's unchanged local mock_image() wrapper; label reproduces the exact per-suite seed literal (\"sai243-mock-image:{counter}\"), so payload bytes and sai243's assert_eq!(bytes, mock_image()) lines are literally unchanged"
+    },
+    {
+      "preparation": "Broker harness: Client (call/discover), orrery_grant(), mock_executor(), core_with() and the TOKEN literal",
+      "suites_before": ["sai247_provenance_surfaces", "sai255_multi_candidate", "sai256_guest_provenance (orrery/mock only)", "sai237_media_codemode (orrery/core only)"],
+      "now": "common::{Client, orrery_grant, mock_executor, TOKEN} via use in sai247/sai255 (bodies byte-identical); core_with(grant, parent) in common behind each suite's unchanged local core_with(grant) wrapper carrying its own \"op-parent-saiNNN\" literal; sai256 imports orrery_grant/mock_executor",
+      "not_moved": "sai237 keeps its own Client: it is a superset (raw/raw_token/prepare using the suite MODEL and per-call tokens). sai256 has no TOKEN/Client: its guest token rides CodeModeSpec/env, untouched."
+    },
+    {
+      "preparation": "staged_artifact(): SAI-225 artifact copy + derived generation receipt",
+      "suites_before": ["sai247_provenance_surfaces", "sai256_guest_provenance"],
+      "now": "common::staged_artifact(dir, bytes, expected_digest) behind each suite's unchanged local wrapper; bodies (including the receipt literal and the assert message) were byte-identical; the expected digest stays the suite's own ARTIFACT_DIGEST constant"
+    },
+    {
+      "preparation": "library_summary(): fixed-artifact granted inspection",
+      "suites_before": ["sai247_provenance_surfaces", "sai256_guest_provenance"],
+      "now": "common::library_summary behind each suite's unchanged local wrapper (the two bodies differed only in formatting)",
+      "not_moved": "sai255's library_summary is the multi-candidate seam (inspect_granted_candidate) and its stage()/receipt_a()/receipt_b() staging differs; both stay local"
+    }
+  ],
+  "checked_not_touched": [
+    {
+      "suite": "tests/sai226_provider_lifecycle.rs",
+      "finding": "Provider suite with no shared preparation against the references: scripted in-memory FakeMediaAdapter tables and one inline temp root in the FFmpeg-stub test (line 398); no tmpdir helper, no broker harness, no fake HTTP server."
+    },
+    {
+      "suite": "tests/sai248_provider_invariants.rs",
+      "finding": "Pure capability-diff data (observed()/desired builders local to the invariant); no temp dirs, stores, grants or servers."
+    },
+    {
+      "suite": "other fake-ComfyUI suites (sai225, sai228, sai229, sai231, sai236, sai240, sai250)",
+      "finding": "They repeat the same respond/read_request pattern, but they are outside the SAI-268 reference set; left untouched to keep the fixture minimal and the blast radius at the named suites. Candidate follow-up, not done here."
+    },
+    {
+      "suite": "deterministic shared staging paths (sai247-codemode-shared, sai255-codemode-shared)",
+      "finding": "Left local and unchanged: the report seal binds the inspected reference string, so these fixed absolute paths are part of the suites' evidence method, not disposable temp dirs."
+    }
+  ],
+  "counts": {
+    "method": "#[test] attributes and assert! macros counted on base (git show 80c6683) vs after; runtime counts from cargo test / direct binary runs",
+    "tests": {
+      "before": {"sai243_media_journey": 1, "sai247_provenance_surfaces": 3, "sai255_multi_candidate": 3, "sai256_guest_provenance": 1, "sai237_media_codemode": 4, "total": 12},
+      "after": {"sai243_media_journey": 1, "sai247_provenance_surfaces": 3, "sai255_multi_candidate": 3, "sai256_guest_provenance": 1, "sai237_media_codemode": 4, "total": 12}
+    },
+    "assert_macros_static": {
+      "before_in_suites": 289,
+      "after_in_suites": 285,
+      "after_in_common": 2,
+      "after_total_texts": 287,
+      "note": "Static texts drop by 2 because two duplicated helper asserts are now single-sourced in common and compiled into every includer binary: staged_artifact's digest assert (was in sai247+sai256) and Client::discover's ok assert (was in sai247+sai255). Diff audit (git diff -U0) confirms these are the only removed assert lines besides 3 doc-comment lines mentioning 'asserted'; every test-body assertion line is unchanged. Runtime assertion execution is identical: the same 12 tests pass before and after."
+    },
+    "lines": {
+      "before_suites_total": 3827,
+      "after_suites_total": 3378,
+      "common_mod_rs": 265,
+      "note": "Suites shed 449 lines net into the 265-line shared module (501 deletions / 52 insertions across the five suites)."
+    }
+  },
+  "timing": {
+    "objective_s": 60,
+    "cargo_command": "cargo test --release --locked --features opensandbox --test sai243_media_journey --test sai247_provenance_surfaces --test sai255_multi_candidate --test sai256_guest_provenance --test sai237_media_codemode",
+    "warmup": "cargo test --release --locked --features opensandbox --test <same five> --no-run at base (Finished in 3m03s including the one-time lib compile for this worktree path in the shared cargo target)",
+    "cargo_attempts_before": {
+      "runs_s": [355.88, 139.95, 5.11],
+      "note": "NOT a warm median: runs 1-2 show 'Blocking waiting for file lock on build directory' plus a full lib recompile (5m51s / 2m14s Finished) because the parallel SAI-262/SAI-267 worktrees share the same cargo target dir and evict each other's saiakera lib unit. Run 3 is clean-warm (Finished in 0.16s, total 5.11s). Recorded for transparency; excluded from the warm comparison below."
+    },
+    "cargo_after_run": "Same cargo command after the refactor: PASS 12/12. Wall time dominated again by shared-target lock wait + lib recompile (Finished in 7m01s); suite execution time inside was ~5s. Not a warm measurement.",
+    "warm_direct_binary_protocol": {
+      "description": "Warm focused feedback measured by executing the five already-built release test binaries sequentially (no cargo compile/lock in the measurement): for each run, the five suite binaries in fixed order sai243, sai247, sai255, sai256, sai237 from the shared target (after: copies taken into $TMPDIR immediately after the green cargo run, sha256 recorded). Same protocol and order before/after, own worktree, same session.",
+      "before_runs_s": [4.75, 5.15, 5.12],
+      "before_median_s": 5.12,
+      "before_range_s": [4.75, 5.15],
+      "after_runs_s": [4.91, 5.04, 6.09],
+      "after_median_s": 5.04,
+      "after_range_s": [4.91, 6.09],
+      "median_delta_s": -0.08,
+      "interpretation": "Ranges overlap and the median delta (-0.08s, ~-1.6%) is well inside the dispersion, so no causal speedup is claimed: a pure test-preparation move cannot change these suites' runtime, which is dominated by sai237's fake-poll waits (~3.8-4.2s of ~5s) and sai243's poll sleeps. Both medians are ~12x under the 60s objective, which the base already met warm."
+    }
+  },
+  "suites_executed": [
+    {"suite": "sai243_media_journey", "before": "1 passed", "after": "1 passed"},
+    {"suite": "sai247_provenance_surfaces", "before": "3 passed", "after": "3 passed"},
+    {"suite": "sai255_multi_candidate", "before": "3 passed", "after": "3 passed"},
+    {"suite": "sai256_guest_provenance", "before": "1 passed (host leg; guest NOT_RUN inside the suite without endpoint)", "after": "1 passed (same)"},
+    {"suite": "sai237_media_codemode", "before": "4 passed (live guest leg asserts NOT_RUN diagnosis without endpoint)", "after": "4 passed (same)"}
+  ],
+  "gates_and_hygiene": {
+    "gates_sh": "Untouched: git diff for scripts/gates.sh (and all of src/) is empty. No certification/gate script was shrunk (SAI-249 lesson); coverage is preserved (12 tests, assertions intact).",
+    "impact_selection": "./scripts/gates.sh impact --base 80c6683 -> IMPACT-RESULT class=unknown lanes=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk,vector. tests/common/mod.rs classifies unknown (full lane set) exactly like the test paths it serves, so impact routing works unchanged and conservatively.",
+    "clippy": "Targeted: cargo clippy --locked --features opensandbox --test <five suites> exits 0 with zero warnings in tests/common/mod.rs and in sai247/sai255/sai256/sai237; sai243 keeps 10 pre-existing warnings in untouched code (doc-list indentation lines 10-18, record_from_outcome argument count) and the lib keeps 38 pre-existing warnings. With -D warnings the lib fails at base under this toolchain (rustc/clippy 1.99), so that form is NOT_RUN as a pass claim; fixing it would require production edits, which this task forbids.",
+    "fmt": "NOT_RUN as a gate: cargo fmt -- --check already fails at base on pre-existing files under this toolchain (gates.sh g0 runs it with '|| true' per its SAI-084/095 note). No reformatting was applied, to avoid unrelated churn in the touched suites.",
+    "gpu": "No GPU generation added. sai243 legs remain MOCK against the loopback fake (server_version 0.49.3-mock-fixture asserted in-suite); sai237 ac4 and sai256 guest legs print/assert NOT_RUN without SAI237_/SAI256_ endpoint env, identical to base."
+  },
+  "limits": [
+    "Warm timing is direct-binary execution time, not full cargo-test wall time, because parallel worktrees sharing one cargo target intermittently force lib recompiles and lock waits into consecutive cargo runs (observed and recorded above). The clean cargo run at base (5.11s total, Finished 0.16s) corroborates the direct-binary scale.",
+    "The refactor does not make these suites faster; it only removes duplicated preparation (501 suite lines deleted). Any future warm-feedback gain would have to come from sai237/sai243 poll waits, which are product-behaviour sleeps, not fixture preparation.",
+    "Other suites repeating the fake-ComfyUI plumbing (sai225/228/229/231/236/240/250) and tmpdir pattern (23 test files) were deliberately left for a follow-up to keep this change minimal and reviewable.",
+    "Full gates (g0/g2/g3, all lanes) were NOT_RUN: impact routing selects the full lane set for this change and running it is the integrator's gate step; the five touched suites plus targeted clippy and impact classification were run here. The fmt prong and clippy -D warnings are red at base under the current toolchain for pre-existing, untouched code."
+  ]
+}

@@ -30,101 +30,40 @@
 
 #![cfg(feature = "opensandbox")]
 
-use saiakera::codemode::{
-    BrokerCore, CodeModeGrant, MediaBinding, MediaExecutor, MISSING_GRANT,
-};
+use saiakera::codemode::{BrokerCore, CodeModeGrant, MediaBinding, MISSING_GRANT};
 use saiakera::discovery::{describe_operation, topic_value, DiscoveryGrant};
-use saiakera::jobs::JobError;
-use saiakera::media_provenance::{fixed_artifact_digest, inspect_granted_artifact};
-use saiakera::operation::OperationRegistry;
-use saiakera::procedural::{OrreryParams, ParameterValues};
+use saiakera::media_provenance::fixed_artifact_digest;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[allow(dead_code)]
+mod common;
+use common::{Client, mock_executor, orrery_grant};
+
 const ARTIFACT_BYTES: &[u8] = include_bytes!("../evidence/sai225-comfy-real.png");
 const ARTIFACT_DIGEST: &str =
     "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881";
-const TOKEN: &str = "test-token-0123456789abcdef";
-
 fn evidence(phase: &str, value: Value) {
-    let mut obj = serde_json::Map::new();
-    obj.insert("phase".into(), Value::String(phase.into()));
-    if let Value::Object(map) = value {
-        for (k, v) in map {
-            obj.insert(k, v);
-        }
-    }
-    eprintln!("SAI247_EVIDENCE {}", Value::Object(obj));
-}
-
-fn tmpdir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "sai247-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+    common::evidence("SAI247_EVIDENCE", phase, value);
 }
 
 /// Copies the committed artifact into `dir` beside the
 /// generation receipt derived from the SAI-225 evidence
 /// facts, and returns (artifact, receipt, digest).
 fn staged_artifact(dir: &Path) -> (PathBuf, PathBuf, String) {
-    let artifact = dir.join("artifact.png");
-    std::fs::write(&artifact, ARTIFACT_BYTES).expect("artifact copy");
-    let digest = fixed_artifact_digest(&artifact).expect("fixed digest");
-    assert_eq!(digest, ARTIFACT_DIGEST, "committed SAI-225 artifact");
-    let receipt = dir.join("receipt.json");
-    std::fs::write(
-        &receipt,
-        serde_json::to_vec(&json!({
-            "job_id": "job-5b6dba5a9108c3ec09b62ebf5a350bea",
-            "backend": "comfy-image-v1",
-            "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
-            "prompt_id": "972693fe-9377-4798-8fdc-28fc7cad9346",
-            "client_id": "c131452f4514516ed4fb79e56c6a497011e1e30b58d000996317b8e7bcd594c7",
-            "endpoint": "http://127.0.0.1:8188",
-            "server_version": "0.49.3",
-            "seed": 42,
-            "steps": 12,
-            "cfg": 7.0,
-            "prompt_text": "a red cube on a table, soft studio light",
-            "negative_text": "blurry, deformed",
-            "model_name": "v1-5-pruned-emaonly.safetensors",
-            "duration_ms": 7392,
-            "blake3_hex": digest,
-            "size_bytes": ARTIFACT_BYTES.len(),
-            "adopted_existing": false,
-        }))
-        .expect("receipt json"),
-    )
-    .expect("receipt copy");
-    (artifact, receipt, digest)
+    common::staged_artifact(dir, ARTIFACT_BYTES, ARTIFACT_DIGEST)
 }
 
 fn library_summary(artifact: &Path, receipt: &Path, digest: &str) -> Value {
-    inspect_granted_artifact(
-        Some(digest),
-        artifact,
-        Some(receipt),
-        digest,
-        None,
-    )
-    .expect("library granted inspection")
-    .bounded_value()
+    common::library_summary(artifact, receipt, digest)
 }
 
 #[test]
 fn sai247_cli_summary_matches_library_and_full_report() {
-    let dir = tmpdir("cli");
+    let dir = common::tmpdir("sai247", "cli");
     let (artifact, receipt, digest) = staged_artifact(&dir);
     let binary = env!("CARGO_BIN_EXE_saiakera");
     let run = |extra: &[&str]| {
@@ -173,63 +112,8 @@ fn sai247_discovery_announces_only_when_fixed() {
     assert_eq!(entry["provenance_digest"], json!(digest));
 }
 
-struct Client {
-    core: Arc<BrokerCore>,
-    seq: u64,
-    revision: String,
-}
-
-impl Client {
-    fn new(core: Arc<BrokerCore>) -> Self {
-        Client {
-            core,
-            seq: 0,
-            revision: String::new(),
-        }
-    }
-    fn call(&mut self, func: &str, args: Value) -> Value {
-        self.seq += 1;
-        let envelope = json!({
-            "v": 1, "seq": self.seq, "nonce": format!("nonce-{}", self.seq),
-            "fn": func, "revision": self.revision.clone(), "args": args,
-        });
-        let body = serde_json::to_vec(&envelope).unwrap();
-        let (_, value) = self.core.handle(Some(TOKEN), &body);
-        value
-    }
-    fn discover(&mut self) -> Value {
-        let value = self.call("discover", json!({}));
-        assert_eq!(value["ok"], true, "discover: {value}");
-        self.revision = value["result"]["revision"].as_str().unwrap().to_string();
-        value
-    }
-}
-
-fn orrery_grant() -> CodeModeGrant {
-    let resolved = OrreryParams::resolve(&ParameterValues::new()).unwrap();
-    let plan = resolved.expand(7).unwrap();
-    CodeModeGrant::new(plan.document, plan.subject, plan.seed)
-}
-
-/// The MOCK executor of this harness: it records every
-/// call and always refuses. Provenance dispatch must
-/// never invoke it (asserted below); the operation and
-/// the grant under test are the real broker ones.
-fn mock_executor(calls: Arc<AtomicUsize>) -> MediaExecutor {
-    Arc::new(move |_plan, _key, _authorized, _ctx| {
-        calls.fetch_add(1, Ordering::SeqCst);
-        Err(JobError {
-            code: "mock_executor_not_invoked_expected",
-            message: "MOCK executor: provenance must never execute plans".to_string(),
-            path: None,
-        })
-    })
-}
-
 fn core_with(grant: CodeModeGrant) -> Arc<BrokerCore> {
-    let registry = OperationRegistry::new();
-    BrokerCore::new(grant, TOKEN.to_string(), "op-parent-sai247".to_string(), &registry)
-        .expect("core")
+    common::core_with(grant, "op-parent-sai247")
 }
 
 /// Deterministic staging path for the Code Mode leg:
