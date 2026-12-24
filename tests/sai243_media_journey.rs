@@ -1091,9 +1091,9 @@ fn media_journey_three_surfaces_retry_cache_and_conditioned_shot() {
     .expect("provenance inspection seals");
     assert!(!report.cinematically_approved(), "provenance never approves");
     assert_eq!(
-        report.generation.artifact_digest_matches_inspected.status, "measured"
+        report.generation.artifact_digest_matches_inspected.status(), "measured"
     );
-    assert_eq!(report.generation.artifact_digest_matches_inspected.value, Some(true));
+    assert_eq!(report.generation.artifact_digest_matches_inspected.value().cloned(), Some(true));
 
     // Director promotion: a stale revision refuses and changes
     // nothing; only the pack's own revision promotes.
@@ -1183,9 +1183,9 @@ fn media_journey_three_surfaces_retry_cache_and_conditioned_shot() {
             "provenance": {
                 "report_digest": report.report_digest,
                 "cinematically_approved": report.cinematically_approved(),
-                "artifact_digest_matches_inspected_status": report.generation.artifact_digest_matches_inspected.status,
-                "artifact_digest_matches_inspected": report.generation.artifact_digest_matches_inspected.value,
-                "server_version_declared": report.generation.server_version.value,
+                "artifact_digest_matches_inspected_status": report.generation.artifact_digest_matches_inspected.status(),
+                "artifact_digest_matches_inspected": report.generation.artifact_digest_matches_inspected.value(),
+                "server_version_declared": report.generation.server_version.value(),
                 "origin_refs": report.generation.origin_refs,
             },
             "promotion": {

@@ -264,12 +264,10 @@ fn bound_attributed_json(
     field: &str,
     truncated: &mut Vec<String>,
 ) -> Attributed<Value> {
-    match &attributed.value {
-        Some(value) => Attributed {
-            status: attributed.status.clone(),
-            value: Some(bounded_json_scalar(value, field, truncated)),
-            source: attributed.source.clone(),
-        },
+    match attributed.value() {
+        Some(value) => attributed
+            .clone()
+            .with_value(bounded_json_scalar(value, field, truncated)),
         None => attributed.clone(),
     }
 }
@@ -279,17 +277,13 @@ fn bound_attributed_text(
     field: &str,
     truncated: &mut Vec<String>,
 ) -> Attributed<String> {
-    match &attributed.value {
-        Some(value) => Attributed {
-            status: attributed.status.clone(),
-            value: Some(bounded_text(
-                value,
-                PROVENANCE_SURFACE_TEXT_CHARS,
-                truncated,
-                field,
-            )),
-            source: attributed.source.clone(),
-        },
+    match attributed.value() {
+        Some(value) => attributed.clone().with_value(bounded_text(
+            value,
+            PROVENANCE_SURFACE_TEXT_CHARS,
+            truncated,
+            field,
+        )),
         None => attributed.clone(),
     }
 }
@@ -414,10 +408,10 @@ mod tests {
         let summary = report.surface_summary();
         assert_eq!(summary.schema, PROVENANCE_SURFACE_SCHEMA);
         assert_eq!(
-            summary.artifact_digest.value.as_deref(),
+            summary.artifact_digest.value().map(|v| v.as_str()),
             Some(digest.as_str())
         );
-        assert_eq!(summary.artifact_digest.status, STATUS_MEASURED);
+        assert_eq!(summary.artifact_digest.status(), STATUS_MEASURED);
         assert!(!summary.cinematic_approval);
         assert!(!summary.bitwise_deterministic_claim);
         assert_eq!(summary.report_digest, report.report_digest);
@@ -429,7 +423,7 @@ mod tests {
         assert!(
             summary
                 .prompt_text
-                .value
+                .value()
                 .as_deref()
                 .is_some_and(|text| text.chars().count() <= PROVENANCE_SURFACE_TEXT_CHARS)
         );

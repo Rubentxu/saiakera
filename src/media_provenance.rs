@@ -156,6 +156,18 @@
 //! remains available beside the store references.
 //! [`inspect_granted_reference`] is the one dispatch the
 //! granted surfaces call.
+//!
+//! **Typed evidence states (SAI-266).** Each attributed
+//! field is the typed [`Attributed`] state declaring
+//! how its value is known (`Declared` / `Measured` /
+//! `ObservedHistorical` with value and source, or
+//! `Unknown` with only the reason), so incoherent
+//! combinations are unrepresentable in memory and
+//! refused when historical wire forms deserialize. The
+//! published JSON and schema are byte-identical to the
+//! pre-SAI-266 shape; sealed historical reports keep
+//! validating, and no CLI, MCP, Code Mode or SDK surface
+//! changes.
 
 mod inspection;
 mod presentation;

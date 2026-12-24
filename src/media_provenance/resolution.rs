@@ -294,7 +294,7 @@ fn inspect_pinned_digest(
                 e
             }
         })?;
-    let measured = report.artifact_digest.value.clone().unwrap_or_default();
+    let measured = report.artifact_digest.value().cloned().unwrap_or_default();
     if measured != pinned_digest {
         return Err(ProvenanceError::new(
             PROV_STALE_REFERENCE,
@@ -878,8 +878,11 @@ mod tests {
             Some(&digest),
         )
         .unwrap();
-        assert_eq!(ok.artifact_digest.value.as_deref(), Some(digest.as_str()));
-        assert_eq!(ok.job_id.value.as_deref(), Some("job-abc123"));
+        assert_eq!(
+            ok.artifact_digest.value().map(|v| v.as_str()),
+            Some(digest.as_str())
+        );
+        assert_eq!(ok.job_id.value().map(|v| v.as_str()), Some("job-abc123"));
         // Foreign: another digest, and a path-like reference.
         let foreign_digest = "0".repeat(64);
         for foreign in [foreign_digest.as_str(), "artifact.png", "/tmp/artifact.png"] {
@@ -977,17 +980,17 @@ mod tests {
         let summary_a = inspect_granted_candidate(&candidates, &digest_a, Some(&digest_a)).unwrap();
         let summary_b = inspect_granted_candidate(&candidates, &digest_b, None).unwrap();
         assert_eq!(
-            summary_a.artifact_digest.value.as_deref(),
+            summary_a.artifact_digest.value().map(|v| v.as_str()),
             Some(digest_a.as_str())
         );
         assert_eq!(
-            summary_b.artifact_digest.value.as_deref(),
+            summary_b.artifact_digest.value().map(|v| v.as_str()),
             Some(digest_b.as_str())
         );
-        assert_eq!(summary_a.job_id.value.as_deref(), Some("job-a"));
-        assert_eq!(summary_b.job_id.value.as_deref(), Some("job-b"));
-        assert_eq!(summary_a.seed.value, Some(serde_json::json!(42)));
-        assert_eq!(summary_b.seed.value, Some(serde_json::json!(7)));
+        assert_eq!(summary_a.job_id.value().map(|v| v.as_str()), Some("job-a"));
+        assert_eq!(summary_b.job_id.value().map(|v| v.as_str()), Some("job-b"));
+        assert_eq!(summary_a.seed.value().cloned(), Some(serde_json::json!(42)));
+        assert_eq!(summary_b.seed.value().cloned(), Some(serde_json::json!(7)));
         assert!(!summary_a.cinematic_approval);
         assert!(!summary_b.cinematic_approval);
         // The multi-candidate seam delegates per candidate:
@@ -1153,25 +1156,31 @@ mod tests {
         let summary1 =
             inspect_granted_reference(&stores, &format!("job:{job1}:{digest1}"), None).unwrap();
         assert_eq!(
-            summary1.artifact_digest.value.as_deref(),
+            summary1.artifact_digest.value().map(|v| v.as_str()),
             Some(digest1.as_str())
         );
-        assert_eq!(summary1.job_id.value.as_deref(), Some(job1.as_str()));
         assert_eq!(
-            summary1.backend.value.as_deref(),
+            summary1.job_id.value().map(|v| v.as_str()),
+            Some(job1.as_str())
+        );
+        assert_eq!(
+            summary1.backend.value().map(|v| v.as_str()),
             Some(crate::jobs::FAKE_BACKEND)
         );
-        assert_eq!(summary1.artifact_digest_matches_inspected.value, Some(true));
+        assert_eq!(
+            summary1.artifact_digest_matches_inspected.value().cloned(),
+            Some(true)
+        );
         // Facts a job publication never carried stay unknown.
-        assert_eq!(summary1.prompt_text.status, STATUS_UNKNOWN);
-        assert_eq!(summary1.seed.status, STATUS_UNKNOWN);
+        assert_eq!(summary1.prompt_text.status(), STATUS_UNKNOWN);
+        assert_eq!(summary1.seed.status(), STATUS_UNKNOWN);
         assert!(!summary1.cinematic_approval);
         // A second job produced later in the same session too.
         let (job2, digest2) = produce(73, "sai255-mid-2");
         assert_ne!(job1, job2);
         let summary2 = inspect_job_reference(&store, &grant, today, &job2, &digest2, None).unwrap();
         assert_eq!(
-            summary2.artifact_digest.value.as_deref(),
+            summary2.artifact_digest.value().map(|v| v.as_str()),
             Some(digest2.as_str())
         );
         // Stale: digest in the reference disagrees with the handle.

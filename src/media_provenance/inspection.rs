@@ -137,47 +137,78 @@ impl Serialize for ProvenanceError {
 /// Result of a provenance operation.
 pub type ProvenanceResult<T> = Result<T, ProvenanceError>;
 
-/// One attributed field: its value when known, the
-/// [`STATUS_DECLARED`] / [`STATUS_MEASURED`] /
-/// [`STATUS_OBSERVED_HISTORICAL`] /
-/// [`STATUS_UNKNOWN`] attribution, and the source that
-/// produced it (`inspected_artifact_bytes`,
+/// One attributed field (SAI-266): a typed evidence
+/// state, not a free `status`/`value`/`source` triple.
+/// Each known state carries the value together with the
+/// source that produced it (`inspected_artifact_bytes`,
 /// `embedded_png:prompt`, `generation_receipt`,
 /// `runtime_lock:models`, `provision_receipt:checkpoints`,
-/// `installed_model_bytes`, `caller_override`,
-/// `not_provided`, ...). An `unknown` field always
-/// carries `value: null` and the reason in `source`; a
-/// known field always carries a value. The serialized
-/// field set (`status`/`value`/`source`) is unchanged by
-/// SAI-246: `observed_historical` extends the status
-/// vocabulary additively, so legacy consumers reading
-/// `value`/`source` keep working unchanged.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Attributed<T> {
-    /// `declared`, `measured`, `observed_historical` or
-    /// `unknown`.
-    pub status: String,
-    /// The field value; `null` exactly when `unknown`.
-    pub value: Option<T>,
-    /// Where the value came from, or why it is unknown.
-    pub source: String,
+/// `installed_model_bytes`, `caller_override`, ...); the
+/// `Unknown` state carries only the reason, published in
+/// `source`. Incoherent combinations — `measured`
+/// without a measured value, `unknown` with a verified
+/// value, an unlisted status word — are unrepresentable
+/// by construction in memory and refused on
+/// deserialization. The serialized field set
+/// (`status`/`value`/`source`, in that order) is
+/// byte-identical to the pre-SAI-266 shape: `unknown`
+/// serializes `value: null`, known states serialize
+/// their value, and `observed_historical` (SAI-246)
+/// keeps its additive status word, so legacy consumers
+/// and sealed historical reports keep working unchanged.
+/// A resealed flip between two known states carrying a
+/// value and a source remains undetectable (the limit
+/// declared since SAI-246): the seal covers the bytes,
+/// and both states are well-formed evidence.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Attributed<T> {
+    /// Taken verbatim from the artifact or a supplied
+    /// receipt: stated, not verified here.
+    Declared {
+        /// The declared value.
+        value: T,
+        /// Where it was declared.
+        source: String,
+    },
+    /// Recomputed or verified during this inspection
+    /// over the inspected bytes.
+    Measured {
+        /// The measured value.
+        value: T,
+        /// What was measured.
+        source: String,
+    },
+    /// Observed earlier by a supplied lock or
+    /// provisioning receipt and republished here
+    /// without recomputation (SAI-246; lock environment
+    /// fields since SAI-254). Never a fresh measurement
+    /// of the installed bytes or environment.
+    ObservedHistorical {
+        /// The historically observed value.
+        value: T,
+        /// The capturing evidence.
+        source: String,
+    },
+    /// Absent or not verifiable in this inspection;
+    /// never invented.
+    Unknown {
+        /// Why the field is unknown.
+        reason: String,
+    },
 }
 impl<T> Attributed<T> {
     /// A field taken verbatim from the artifact or a
     /// supplied receipt.
     pub fn declared(value: T, source: impl Into<String>) -> Self {
-        Self {
-            status: STATUS_DECLARED.to_string(),
-            value: Some(value),
+        Self::Declared {
+            value,
             source: source.into(),
         }
     }
     /// A field recomputed or verified in this inspection.
     pub fn measured(value: T, source: impl Into<String>) -> Self {
-        Self {
-            status: STATUS_MEASURED.to_string(),
-            value: Some(value),
+        Self::Measured {
+            value,
             source: source.into(),
         }
     }
@@ -187,27 +218,164 @@ impl<T> Attributed<T> {
     /// since SAI-254). Never presented as a fresh
     /// measurement of the installed bytes or environment.
     pub fn observed_historical(value: T, source: impl Into<String>) -> Self {
-        Self {
-            status: STATUS_OBSERVED_HISTORICAL.to_string(),
-            value: Some(value),
+        Self::ObservedHistorical {
+            value,
             source: source.into(),
         }
     }
     /// A field absent or not verifiable; `source` says why.
     pub fn unknown(source: impl Into<String>) -> Self {
-        Self {
-            status: STATUS_UNKNOWN.to_string(),
-            value: None,
-            source: source.into(),
+        Self::Unknown {
+            reason: source.into(),
+        }
+    }
+    /// The attribution word: [`STATUS_DECLARED`],
+    /// [`STATUS_MEASURED`],
+    /// [`STATUS_OBSERVED_HISTORICAL`] or
+    /// [`STATUS_UNKNOWN`].
+    pub fn status(&self) -> &'static str {
+        match self {
+            Self::Declared { .. } => STATUS_DECLARED,
+            Self::Measured { .. } => STATUS_MEASURED,
+            Self::ObservedHistorical { .. } => STATUS_OBSERVED_HISTORICAL,
+            Self::Unknown { .. } => STATUS_UNKNOWN,
+        }
+    }
+    /// Where the value came from, or why it is unknown.
+    pub fn source(&self) -> &str {
+        match self {
+            Self::Declared { source, .. }
+            | Self::Measured { source, .. }
+            | Self::ObservedHistorical { source, .. } => source,
+            Self::Unknown { reason } => reason,
+        }
+    }
+    /// The value; `None` exactly when `unknown`.
+    pub fn value(&self) -> Option<&T> {
+        match self {
+            Self::Declared { value, .. }
+            | Self::Measured { value, .. }
+            | Self::ObservedHistorical { value, .. } => Some(value),
+            Self::Unknown { .. } => None,
         }
     }
     /// Whether the field resolved to a value.
     pub fn is_known(&self) -> bool {
-        self.value.is_some()
+        self.value().is_some()
     }
     /// The value, when known.
     pub fn as_ref(&self) -> Option<&T> {
-        self.value.as_ref()
+        self.value()
+    }
+    /// The same evidence state carrying a new value
+    /// (presentation bounding, SAI-247); `Unknown` has
+    /// no value to replace and stays `Unknown`.
+    pub(crate) fn with_value<U>(self, value: U) -> Attributed<U> {
+        match self {
+            Self::Declared { source, .. } => Attributed::Declared { value, source },
+            Self::Measured { source, .. } => Attributed::Measured { value, source },
+            Self::ObservedHistorical { source, .. } => {
+                Attributed::ObservedHistorical { value, source }
+            }
+            Self::Unknown { reason } => Attributed::Unknown { reason },
+        }
+    }
+}
+impl<T: Serialize> Serialize for Attributed<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("status", self.status())?;
+        map.serialize_entry("value", &self.value())?;
+        map.serialize_entry("source", self.source())?;
+        map.end()
+    }
+}
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Attributed<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            status: String,
+            value: Value,
+            source: String,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.status.as_str() {
+            STATUS_DECLARED => Ok(Attributed::Declared {
+                value: T::deserialize(raw.value).map_err(serde::de::Error::custom)?,
+                source: raw.source,
+            }),
+            STATUS_MEASURED => Ok(Attributed::Measured {
+                value: T::deserialize(raw.value).map_err(serde::de::Error::custom)?,
+                source: raw.source,
+            }),
+            STATUS_OBSERVED_HISTORICAL => Ok(Attributed::ObservedHistorical {
+                value: T::deserialize(raw.value).map_err(serde::de::Error::custom)?,
+                source: raw.source,
+            }),
+            STATUS_UNKNOWN => {
+                if raw.value != Value::Null {
+                    return Err(serde::de::Error::custom(
+                        "unknown attribution must carry a null value",
+                    ));
+                }
+                Ok(Attributed::Unknown { reason: raw.source })
+            }
+            other => Err(serde::de::Error::custom(format!(
+                "unknown attribution status `{other}`"
+            ))),
+        }
+    }
+}
+
+/// Schema mirror of the pre-SAI-266 wire shape: the
+/// `JsonSchema` derived for this struct is, field for
+/// field and word for word, the schema the old
+/// `Attributed` struct published, so the generated
+/// schemas and the TypeScript SDK types do not churn
+/// (AC2/AC3). Only the schema is mirrored; typed
+/// evidence itself lives in [`Attributed`].
+mod wire {
+    use schemars::JsonSchema;
+
+    /// One attributed field: its value when known, the
+    /// [`STATUS_DECLARED`] / [`STATUS_MEASURED`] /
+    /// [`STATUS_OBSERVED_HISTORICAL`] /
+    /// [`STATUS_UNKNOWN`] attribution, and the source that
+    /// produced it (`inspected_artifact_bytes`,
+    /// `embedded_png:prompt`, `generation_receipt`,
+    /// `runtime_lock:models`, `provision_receipt:checkpoints`,
+    /// `installed_model_bytes`, `caller_override`,
+    /// `not_provided`, ...). An `unknown` field always
+    /// carries `value: null` and the reason in `source`; a
+    /// known field always carries a value. The serialized
+    /// field set (`status`/`value`/`source`) is unchanged by
+    /// SAI-246: `observed_historical` extends the status
+    /// vocabulary additively, so legacy consumers reading
+    /// `value`/`source` keep working unchanged.
+    #[derive(JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    pub struct Attributed<T> {
+        /// `declared`, `measured`, `observed_historical` or
+        /// `unknown`.
+        pub status: String,
+        /// The field value; `null` exactly when `unknown`.
+        pub value: Option<T>,
+        /// Where the value came from, or why it is unknown.
+        pub source: String,
+    }
+    impl<T> Attributed<T> {
+        pub(crate) const NAME: &str = "Attributed";
+    }
+}
+impl<T: JsonSchema> JsonSchema for Attributed<T> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed(wire::Attributed::<T>::NAME)
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        wire::Attributed::<T>::json_schema(generator)
     }
 }
 
@@ -1317,7 +1485,7 @@ impl ProvenanceReport {
         let mut fields: Vec<(&str, &str, bool)> = Vec::new();
         macro_rules! field {
             ($name:expr, $attr:expr) => {
-                fields.push(($name, &$attr.status, $attr.value.is_some()))
+                fields.push(($name, $attr.status(), $attr.value().is_some()))
             };
         }
         field!("artifact_digest", self.artifact_digest);
@@ -2079,7 +2247,7 @@ fn collect_unknowns(report: &ProvenanceReport) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     macro_rules! check {
         ($name:expr, $attr:expr) => {
-            if $attr.status == STATUS_UNKNOWN {
+            if $attr.status() == STATUS_UNKNOWN {
                 out.push($name.to_string());
             }
         };
@@ -2229,59 +2397,79 @@ mod tests {
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs_with(receipt)).unwrap();
         report.validate().unwrap();
         // Measured identity of the inspected bytes.
-        assert_eq!(report.artifact_digest.status, STATUS_MEASURED);
+        assert_eq!(report.artifact_digest.status(), STATUS_MEASURED);
         assert_eq!(
-            report.artifact_digest.value.as_deref(),
+            report.artifact_digest.value().map(|v| v.as_str()),
             Some(digest.as_str())
         );
-        assert_eq!(report.artifact_bytes.value, Some(bytes.len() as u64));
-        assert_eq!(report.width_px.value, Some(512));
-        assert_eq!(report.height_px.value, Some(384));
-        // Requested (receipt) vs effective (embedded) stay distinct.
-        assert_eq!(report.generation.requested_workflow.status, STATUS_DECLARED);
         assert_eq!(
-            report.generation.requested_workflow.source,
+            report.artifact_bytes.value().cloned(),
+            Some(bytes.len() as u64)
+        );
+        assert_eq!(report.width_px.value().cloned(), Some(512));
+        assert_eq!(report.height_px.value().cloned(), Some(384));
+        // Requested (receipt) vs effective (embedded) stay distinct.
+        assert_eq!(
+            report.generation.requested_workflow.status(),
+            STATUS_DECLARED
+        );
+        assert_eq!(
+            report.generation.requested_workflow.source(),
             "generation_receipt"
         );
         assert_eq!(
-            report.generation.effective_workflow.source,
+            report.generation.effective_workflow.source(),
             "embedded_png:prompt"
         );
         assert_eq!(
-            report.generation.workflow_digest_requested.value.as_deref(),
+            report
+                .generation
+                .workflow_digest_requested
+                .value()
+                .map(|v| v.as_str()),
             Some("d".repeat(64).as_str())
         );
         assert_eq!(
-            report.generation.server_version.value.as_deref(),
+            report.generation.server_version.value().map(|v| v.as_str()),
             Some("0.49.3")
         );
         // Receipt seed resolves generation; exact embedded seed stays in the graph.
-        assert_eq!(report.generation.seed.value, Some(serde_json::json!(42)));
-        let graph = report.embedded.prompt_graph.value.clone().unwrap();
+        assert_eq!(
+            report.generation.seed.value().cloned(),
+            Some(serde_json::json!(42))
+        );
+        let graph = report.embedded.prompt_graph.value().clone().unwrap();
         assert_eq!(
             graph["3"]["inputs"]["seed"],
             serde_json::json!(18446744073709551615u64)
         );
         assert_eq!(
-            report.generation.model_name.value.as_deref(),
+            report.generation.model_name.value().map(|v| v.as_str()),
             Some("model.safetensors")
         );
         assert_eq!(
-            report.generation.prompt_text.value.as_deref(),
+            report.generation.prompt_text.value().map(|v| v.as_str()),
             Some("a red cube")
         );
         // Reported measurements + measured agreements.
-        assert_eq!(report.generation.duration_ms.value, Some(7392));
-        assert_eq!(report.generation.poll_count.value, Some(31));
+        assert_eq!(report.generation.duration_ms.value().cloned(), Some(7392));
+        assert_eq!(report.generation.poll_count.value().cloned(), Some(31));
         assert_eq!(
-            report.generation.artifact_digest_matches_inspected.status,
+            report.generation.artifact_digest_matches_inspected.status(),
             STATUS_MEASURED
         );
         assert_eq!(
-            report.generation.artifact_digest_matches_inspected.value,
+            report
+                .generation
+                .artifact_digest_matches_inspected
+                .value()
+                .cloned(),
             Some(true)
         );
-        assert_eq!(report.generation.size_matches_inspected.value, Some(true));
+        assert_eq!(
+            report.generation.size_matches_inspected.value().cloned(),
+            Some(true)
+        );
         assert!(
             report
                 .generation
@@ -2308,17 +2496,23 @@ mod tests {
             &inputs_with(receipt_fixture(&digest, 0)),
         )
         .unwrap();
-        assert_eq!(report.embedded.status.value.as_deref(), Some("recovered"));
+        assert_eq!(
+            report.embedded.status.value().map(|v| v.as_str()),
+            Some("recovered")
+        );
         assert_eq!(report.embedded.keywords, vec!["prompt".to_string()]);
-        assert_eq!(report.embedded.prompt_graph_digest.status, STATUS_MEASURED);
-        assert!(report.embedded.prompt_graph_digest.value.unwrap().len() == 64);
+        assert_eq!(
+            report.embedded.prompt_graph_digest.status(),
+            STATUS_MEASURED
+        );
+        assert!(report.embedded.prompt_graph_digest.value().unwrap().len() == 64);
         // Receipt preserved beside the recovered metadata.
         assert_eq!(
-            report.generation.job_id.value.as_deref(),
+            report.generation.job_id.value().map(|v| v.as_str()),
             Some("job-abc123")
         );
         assert_eq!(
-            report.generation.server_version.source,
+            report.generation.server_version.source(),
             "generation_receipt"
         );
         // zTXt recovery: zlib payload produced offline (python zlib.compress
@@ -2363,41 +2557,51 @@ mod tests {
         inputs.runtime_lock = Some(lock_fixture("declared", "unknown"));
         let report = inspect_artifact_bytes("stripped.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
-        assert_eq!(report.embedded.status.status, STATUS_UNKNOWN);
+        assert_eq!(report.embedded.status.status(), STATUS_UNKNOWN);
         assert!(
             report
                 .embedded
                 .status
-                .source
+                .source()
                 .contains("no_prompt_or_workflow")
         );
-        assert_eq!(report.embedded.prompt_graph.status, STATUS_UNKNOWN);
-        assert_eq!(report.generation.effective_workflow.status, STATUS_UNKNOWN);
-        // The independent receipt still recovers its own facts.
-        assert_eq!(report.generation.seed.value, Some(serde_json::json!(42)));
+        assert_eq!(report.embedded.prompt_graph.status(), STATUS_UNKNOWN);
         assert_eq!(
-            report.generation.server_version.value.as_deref(),
+            report.generation.effective_workflow.status(),
+            STATUS_UNKNOWN
+        );
+        // The independent receipt still recovers its own facts.
+        assert_eq!(
+            report.generation.seed.value().cloned(),
+            Some(serde_json::json!(42))
+        );
+        assert_eq!(
+            report.generation.server_version.value().map(|v| v.as_str()),
             Some("0.49.3")
         );
         assert_eq!(
-            report.generation.artifact_digest_matches_inspected.value,
+            report
+                .generation
+                .artifact_digest_matches_inspected
+                .value()
+                .cloned(),
             Some(true)
         );
         // Unknown model hash is explicit, never invented.
-        assert_eq!(report.generation.model_digest.status, STATUS_UNKNOWN);
-        assert_eq!(report.generation.model_digest.value, None);
+        assert_eq!(report.generation.model_digest.status(), STATUS_UNKNOWN);
+        assert_eq!(report.generation.model_digest.value(), None);
         assert!(
             report
                 .generation
                 .model_digest
-                .source
+                .source()
                 .contains("runtime_lock:models:absent_at_capture")
         );
         assert!(
             report
                 .generation
                 .model_digest
-                .source
+                .source()
                 .contains("not an observed hash")
         );
         assert!(
@@ -2534,16 +2738,23 @@ mod tests {
         // Lock linkage: declared by the lock, matched measured vs receipt.
         assert!(report.runtime.present);
         assert_eq!(
-            report.runtime.lock_digest.value.as_deref(),
+            report.runtime.lock_digest.value().map(|v| v.as_str()),
             Some("a".repeat(64).as_str())
         );
-        assert_eq!(report.runtime.lock_digest_matches_receipt.value, Some(true));
         assert_eq!(
-            report.runtime.lock_digest_matches_receipt.status,
+            report.runtime.lock_digest_matches_receipt.value().cloned(),
+            Some(true)
+        );
+        assert_eq!(
+            report.runtime.lock_digest_matches_receipt.status(),
             STATUS_MEASURED
         );
         assert_eq!(
-            report.runtime.native_lock_digest.value.as_deref(),
+            report
+                .runtime
+                .native_lock_digest
+                .value()
+                .map(|v| v.as_str()),
             Some("b".repeat(64).as_str())
         );
         // Lock-observed model digest wins as a historical
@@ -2551,15 +2762,15 @@ mod tests {
         // the provision checkpoint disagrees (9s vs 7s), so
         // the conflict and its digest stay visible in source.
         assert_eq!(
-            report.generation.model_digest.status,
+            report.generation.model_digest.status(),
             STATUS_OBSERVED_HISTORICAL
         );
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some("7".repeat(64).as_str())
         );
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             format!(
                 "runtime_lock:models:conflicts_provision_receipt:checkpoints:{}",
                 "9".repeat(64)
@@ -2568,26 +2779,37 @@ mod tests {
         // Environment provenance distinguished per field:
         // platform was observed at lock capture, so it is a
         // historical observation (SAI-254), never measured.
-        assert_eq!(report.runtime.platform.status, STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(report.runtime.platform.status(), STATUS_OBSERVED_HISTORICAL);
         assert_eq!(
-            report.runtime.platform.value.as_deref(),
+            report.runtime.platform.value().map(|v| v.as_str()),
             Some("linux-x86_64-gnu")
         );
         assert_eq!(
-            report.runtime.platform.source,
+            report.runtime.platform.source(),
             "runtime_lock:environment.platform"
         );
-        assert_eq!(report.runtime.python.status, STATUS_DECLARED);
-        assert_eq!(report.runtime.torch.status, STATUS_UNKNOWN);
+        assert_eq!(report.runtime.python.status(), STATUS_DECLARED);
+        assert_eq!(report.runtime.torch.status(), STATUS_UNKNOWN);
         assert!(report.unknowns.contains(&"runtime.torch".to_string()));
         // Provision linkage declared by its receipt.
         assert!(report.runtime.provision.present);
         assert_eq!(
-            report.runtime.provision.instance_id.value.as_deref(),
+            report
+                .runtime
+                .provision
+                .instance_id
+                .value()
+                .map(|v| v.as_str()),
             Some("instance-1")
         );
-        assert_eq!(report.runtime.provision.instance_id.status, STATUS_DECLARED);
-        assert_eq!(report.runtime.provision.staged_bytes.value, Some(12345));
+        assert_eq!(
+            report.runtime.provision.instance_id.status(),
+            STATUS_DECLARED
+        );
+        assert_eq!(
+            report.runtime.provision.staged_bytes.value().cloned(),
+            Some(12345)
+        );
         // Origin refs carry the linkage.
         assert!(
             report
@@ -2646,10 +2868,10 @@ mod tests {
         )
         .unwrap();
         report.validate().unwrap();
-        assert_eq!(report.artifact_format.status, STATUS_UNKNOWN);
-        assert_eq!(report.width_px.status, STATUS_UNKNOWN);
-        assert_eq!(report.embedded.status.status, STATUS_UNKNOWN);
-        assert!(report.embedded.status.source.contains("not_a_png"));
+        assert_eq!(report.artifact_format.status(), STATUS_UNKNOWN);
+        assert_eq!(report.width_px.status(), STATUS_UNKNOWN);
+        assert_eq!(report.embedded.status.status(), STATUS_UNKNOWN);
+        assert!(report.embedded.status.source().contains("not_a_png"));
         let big = vec![0u8; MAX_ARTIFACT_BYTES + 1];
         let err =
             inspect_artifact_bytes("big.png", &big, &InspectionInputs::default()).unwrap_err();
@@ -2684,10 +2906,13 @@ mod tests {
         let mut inputs = inputs_with(receipt_with_model_digest(&"e".repeat(64)));
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
-        assert_eq!(report.generation.model_digest.status, STATUS_DECLARED);
-        assert_eq!(report.generation.model_digest.source, "generation_receipt");
+        assert_eq!(report.generation.model_digest.status(), STATUS_DECLARED);
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.source(),
+            "generation_receipt"
+        );
+        assert_eq!(
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some("e".repeat(64).as_str())
         );
         assert!(
@@ -2702,10 +2927,10 @@ mod tests {
             ..InspectionInputs::default()
         };
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
-        assert_eq!(report.generation.model_digest.status, STATUS_DECLARED);
-        assert_eq!(report.generation.model_digest.source, "caller_override");
+        assert_eq!(report.generation.model_digest.status(), STATUS_DECLARED);
+        assert_eq!(report.generation.model_digest.source(), "caller_override");
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some("f".repeat(64).as_str())
         );
     }
@@ -2725,12 +2950,15 @@ mod tests {
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
         assert_eq!(
-            report.generation.model_digest.status,
+            report.generation.model_digest.status(),
             STATUS_OBSERVED_HISTORICAL
         );
-        assert_eq!(report.generation.model_digest.source, "runtime_lock:models");
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.source(),
+            "runtime_lock:models"
+        );
+        assert_eq!(
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some("7".repeat(64).as_str())
         );
         // Provision alone is historical too, under its source.
@@ -2738,15 +2966,15 @@ mod tests {
         inputs.provision_receipt = Some(provision_fixture());
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         assert_eq!(
-            report.generation.model_digest.status,
+            report.generation.model_digest.status(),
             STATUS_OBSERVED_HISTORICAL
         );
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             "provision_receipt:checkpoints"
         );
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some("9".repeat(64).as_str())
         );
     }
@@ -2762,13 +2990,13 @@ mod tests {
         inputs.runtime_lock = Some(lock_fixture("declared", "unknown"));
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
-        assert_eq!(report.generation.model_digest.status, STATUS_DECLARED);
+        assert_eq!(report.generation.model_digest.status(), STATUS_DECLARED);
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             "generation_receipt:runtime_lock:models:absent_at_capture"
         );
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some("e".repeat(64).as_str())
         );
     }
@@ -2787,13 +3015,13 @@ mod tests {
         inputs.installed_model_path = Some(installed.clone());
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
-        assert_eq!(report.generation.model_digest.status, STATUS_MEASURED);
+        assert_eq!(report.generation.model_digest.status(), STATUS_MEASURED);
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             "installed_model_bytes:matches_runtime_lock:models"
         );
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some(fresh_hex.as_str())
         );
         // Changed since the lock: the fresh digest publishes
@@ -2803,16 +3031,16 @@ mod tests {
         inputs.installed_model_path = Some(installed.clone());
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
-        assert_eq!(report.generation.model_digest.status, STATUS_MEASURED);
+        assert_eq!(report.generation.model_digest.status(), STATUS_MEASURED);
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             format!(
                 "installed_model_bytes:changed_since_runtime_lock:models:{}",
                 "7".repeat(64)
             )
         );
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some(fresh_hex.as_str())
         );
         // Fresh bytes with no historical evidence: plain
@@ -2820,9 +3048,9 @@ mod tests {
         let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
         inputs.installed_model_path = Some(installed);
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
-        assert_eq!(report.generation.model_digest.status, STATUS_MEASURED);
+        assert_eq!(report.generation.model_digest.status(), STATUS_MEASURED);
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             "installed_model_bytes"
         );
         let _ = fs::remove_file(std::env::temp_dir().join(format!(
@@ -2849,26 +3077,26 @@ mod tests {
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
         assert_eq!(
-            report.generation.model_digest.status,
+            report.generation.model_digest.status(),
             STATUS_OBSERVED_HISTORICAL
         );
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             "runtime_lock:models:installed_model_bytes:absent"
         );
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some("7".repeat(64).as_str())
         );
         let mut inputs = inputs_with(receipt_with_model_digest(&"e".repeat(64)));
         inputs.installed_model_path = Some(missing);
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
-        assert_eq!(report.generation.model_digest.status, STATUS_UNKNOWN);
+        assert_eq!(report.generation.model_digest.status(), STATUS_UNKNOWN);
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             "installed_model_bytes:absent_or_unreadable"
         );
-        assert_eq!(report.generation.model_digest.value, None);
+        assert_eq!(report.generation.model_digest.value(), None);
     }
 
     #[test]
@@ -2886,9 +3114,9 @@ mod tests {
         inputs.provision_receipt = Some(provision);
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
-        assert_eq!(report.generation.model_digest.status, STATUS_UNKNOWN);
+        assert_eq!(report.generation.model_digest.status(), STATUS_UNKNOWN);
         assert_eq!(
-            report.generation.model_digest.source,
+            report.generation.model_digest.source(),
             "no_runtime_lock_model_no_provision_checkpoint_no_receipt_digest"
         );
         assert!(
@@ -2909,20 +3137,20 @@ mod tests {
         inputs.runtime_lock = Some(lock_fixture("observed", &"7".repeat(64)));
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         assert_eq!(
-            report.generation.model_digest.status,
+            report.generation.model_digest.status(),
             STATUS_OBSERVED_HISTORICAL
         );
-        // Resealed unknown-with-value is refused.
-        let mut tampered = report.clone();
-        tampered.generation.model_digest.status = STATUS_UNKNOWN.to_string();
-        tampered.unknowns = Vec::new();
-        tampered.report_digest = tampered.compute_digest();
-        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
-        // Resealed observed_historical-without-value is refused.
-        let mut tampered = report.clone();
-        tampered.generation.model_digest.value = None;
-        tampered.report_digest = tampered.compute_digest();
-        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
+        // Resealed unknown-with-value is refused (SAI-266):
+        // the typed state cannot hold it, so the tampered
+        // wire form no longer deserializes into a report.
+        let mut wire = serde_json::to_value(&report).unwrap();
+        wire["generation"]["model_digest"]["status"] = Value::String(STATUS_UNKNOWN.to_string());
+        assert!(serde_json::from_value::<ProvenanceReport>(wire).is_err());
+        // Resealed observed_historical-without-value is
+        // refused the same way.
+        let mut wire = serde_json::to_value(&report).unwrap();
+        wire["generation"]["model_digest"]["value"] = Value::Null;
+        assert!(serde_json::from_value::<ProvenanceReport>(wire).is_err());
         // A valid digest or report still implies neither
         // cinematic approval nor bitwise reproducibility.
         let mut tampered = report.clone();
@@ -2941,16 +3169,16 @@ mod tests {
         // `declared` stays declared and absent/`unknown`
         // stays unknown. The serialized shape is unchanged.
         let observed = lock_env("3.12.15", "observed", "python");
-        assert_eq!(observed.status, STATUS_OBSERVED_HISTORICAL);
-        assert_eq!(observed.value.as_deref(), Some("3.12.15"));
-        assert_eq!(observed.source, "runtime_lock:environment.python");
+        assert_eq!(observed.status(), STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(observed.value().map(|v| v.as_str()), Some("3.12.15"));
+        assert_eq!(observed.source(), "runtime_lock:environment.python");
         let observed_torch = lock_env("2.14.1+cu126", "observed", "torch");
-        assert_eq!(observed_torch.status, STATUS_OBSERVED_HISTORICAL);
-        assert_eq!(observed_torch.source, "runtime_lock:environment.torch");
+        assert_eq!(observed_torch.status(), STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(observed_torch.source(), "runtime_lock:environment.torch");
         let declared = lock_env("3.12.15", "declared", "python");
-        assert_eq!(declared.status, STATUS_DECLARED);
-        assert_eq!(declared.value.as_deref(), Some("3.12.15"));
-        assert_eq!(declared.source, "runtime_lock:environment.python");
+        assert_eq!(declared.status(), STATUS_DECLARED);
+        assert_eq!(declared.value().map(|v| v.as_str()), Some("3.12.15"));
+        assert_eq!(declared.source(), "runtime_lock:environment.python");
         for (value, word, field) in [
             ("2.14.1", "unknown", "torch"),
             ("unknown", "observed", "torch"),
@@ -2958,10 +3186,10 @@ mod tests {
             ("  ", "observed", "platform"),
         ] {
             let absent = lock_env(value, word, field);
-            assert_eq!(absent.status, STATUS_UNKNOWN, "{field} {word}");
-            assert_eq!(absent.value, None, "{field} {word}");
+            assert_eq!(absent.status(), STATUS_UNKNOWN, "{field} {word}");
+            assert_eq!(absent.value(), None, "{field} {word}");
             assert_eq!(
-                absent.source,
+                absent.source(),
                 format!("runtime_lock:environment.{field}:unknown")
             );
         }
@@ -2999,11 +3227,11 @@ mod tests {
             (&report.runtime.python, "3.12.15"),
             (&report.runtime.torch, "2.14.1+cu126"),
         ] {
-            assert_eq!(field.status, STATUS_OBSERVED_HISTORICAL);
-            assert_eq!(field.value.as_deref(), Some(value));
+            assert_eq!(field.status(), STATUS_OBSERVED_HISTORICAL);
+            assert_eq!(field.value().map(|v| v.as_str()), Some(value));
         }
         assert_eq!(
-            report.runtime.torch.source,
+            report.runtime.torch.source(),
             "runtime_lock:environment.torch"
         );
         for name in ["runtime.platform", "runtime.python", "runtime.torch"] {
@@ -3011,28 +3239,27 @@ mod tests {
         }
         // Fresh measurement stays reserved to this
         // inspection; the SAI-246 model scope is unchanged.
-        assert_eq!(report.artifact_digest.status, STATUS_MEASURED);
+        assert_eq!(report.artifact_digest.status(), STATUS_MEASURED);
         assert_eq!(
-            report.generation.model_digest.status,
+            report.generation.model_digest.status(),
             STATUS_OBSERVED_HISTORICAL
         );
         // Resealed value/attribution inconsistencies on the
-        // new historical use are still refused.
-        let mut tampered = report.clone();
-        tampered.runtime.platform.value = None;
-        tampered.report_digest = tampered.compute_digest();
-        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
-        let mut tampered = report.clone();
-        tampered.runtime.python.status = STATUS_UNKNOWN.to_string();
-        tampered.report_digest = tampered.compute_digest();
-        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
+        // new historical use are still refused (SAI-266):
+        // at the typed deserialization boundary.
+        let mut wire = serde_json::to_value(&report).unwrap();
+        wire["runtime"]["platform"]["value"] = Value::Null;
+        assert!(serde_json::from_value::<ProvenanceReport>(wire).is_err());
+        let mut wire = serde_json::to_value(&report).unwrap();
+        wire["runtime"]["python"]["status"] = Value::String(STATUS_UNKNOWN.to_string());
+        assert!(serde_json::from_value::<ProvenanceReport>(wire).is_err());
         // The bounded surface summary (CLI --summary, MCP,
         // Code Mode, SDK) clones each status verbatim: the
         // historical model digest is not promoted to fresh.
         let summary = report.surface_summary();
         assert_eq!(summary.model_digest, report.generation.model_digest);
-        assert_eq!(summary.model_digest.status, STATUS_OBSERVED_HISTORICAL);
-        assert_eq!(summary.artifact_digest.status, STATUS_MEASURED);
+        assert_eq!(summary.model_digest.status(), STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(summary.artifact_digest.status(), STATUS_MEASURED);
         let bounded = summary.bounded_value();
         assert_eq!(bounded["model_digest"]["status"], "observed_historical");
         assert_eq!(bounded["artifact_digest"]["status"], "measured");
@@ -3049,23 +3276,171 @@ mod tests {
         inputs.runtime_lock = Some(lock_fixture("observed", &"7".repeat(64)));
         let report = inspect_artifact_bytes("in-memory.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
-        assert_eq!(report.artifact_digest.status, STATUS_MEASURED);
-        assert_eq!(report.generation.seed.status, STATUS_DECLARED);
+        assert_eq!(report.artifact_digest.status(), STATUS_MEASURED);
+        assert_eq!(report.generation.seed.status(), STATUS_DECLARED);
         assert_eq!(
-            report.generation.model_digest.status,
+            report.generation.model_digest.status(),
             STATUS_OBSERVED_HISTORICAL
         );
         assert_eq!(
-            report.generation.model_digest.value.as_deref(),
+            report.generation.model_digest.value().map(|v| v.as_str()),
             Some("7".repeat(64).as_str())
         );
         assert_eq!(
-            report.runtime.lock_digest_matches_receipt.status,
+            report.runtime.lock_digest_matches_receipt.status(),
             STATUS_MEASURED
         );
-        assert_eq!(report.runtime.lock_digest_matches_receipt.value, Some(true));
-        assert_eq!(report.runtime.platform.status, STATUS_OBSERVED_HISTORICAL);
-        assert_eq!(report.runtime.provision.instance_id.status, STATUS_UNKNOWN);
-        assert_eq!(report.embedded.prompt_graph.status, STATUS_DECLARED);
+        assert_eq!(
+            report.runtime.lock_digest_matches_receipt.value().cloned(),
+            Some(true)
+        );
+        assert_eq!(report.runtime.platform.status(), STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(
+            report.runtime.provision.instance_id.status(),
+            STATUS_UNKNOWN
+        );
+        assert_eq!(report.embedded.prompt_graph.status(), STATUS_DECLARED);
+    }
+    const SAI266_SCHEMA_STRING: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Attributed","description":"One attributed field: its value when known, the\n[`STATUS_DECLARED`] / [`STATUS_MEASURED`] /\n[`STATUS_OBSERVED_HISTORICAL`] /\n[`STATUS_UNKNOWN`] attribution, and the source that\nproduced it (`inspected_artifact_bytes`,\n`embedded_png:prompt`, `generation_receipt`,\n`runtime_lock:models`, `provision_receipt:checkpoints`,\n`installed_model_bytes`, `caller_override`,\n`not_provided`, ...). An `unknown` field always\ncarries `value: null` and the reason in `source`; a\nknown field always carries a value. The serialized\nfield set (`status`/`value`/`source`) is unchanged by\nSAI-246: `observed_historical` extends the status\nvocabulary additively, so legacy consumers reading\n`value`/`source` keep working unchanged.","type":"object","properties":{"source":{"description":"Where the value came from, or why it is unknown.","type":"string"},"status":{"description":"`declared`, `measured`, `observed_historical` or\n`unknown`.","type":"string"},"value":{"description":"The field value; `null` exactly when `unknown`.","type":["string","null"]}},"additionalProperties":false,"required":["status","source"]}"##;
+
+    #[test]
+    fn sai266_typed_states_serialize_byte_identically() {
+        // AC2: the typed states emit exactly the pre-SAI-266
+        // wire strings {status,value,source}, field for field.
+        let cases: Vec<String> = vec![
+            serde_json::to_string(&Attributed::declared(
+                "model.safetensors",
+                "generation_receipt",
+            ))
+            .unwrap(),
+            serde_json::to_string(&Attributed::measured("abc123", "inspected_artifact_bytes"))
+                .unwrap(),
+            serde_json::to_string(&Attributed::observed_historical(
+                "d".repeat(64),
+                "runtime_lock:models",
+            ))
+            .unwrap(),
+            serde_json::to_string(&Attributed::<String>::unknown(
+                "generation_receipt:not_provided",
+            ))
+            .unwrap(),
+            serde_json::to_string(&Attributed::measured(7392u64, "generation_receipt")).unwrap(),
+            serde_json::to_string(&Attributed::declared(true, "caller")).unwrap(),
+            serde_json::to_string(&Attributed::declared(
+                serde_json::json!(42),
+                "generation_receipt",
+            ))
+            .unwrap(),
+            serde_json::to_string(&Attributed::declared(
+                serde_json::json!({"a": 1}),
+                "embedded_png:prompt",
+            ))
+            .unwrap(),
+            serde_json::to_string(&Attributed::declared(
+                vec!["6".to_string(), "7".to_string()],
+                "generation_receipt",
+            ))
+            .unwrap(),
+            serde_json::to_string(&Attributed::<Value>::unknown(
+                "embedded_png:no_prompt_keyword",
+            ))
+            .unwrap(),
+        ];
+        assert_eq!(
+            cases,
+            vec![
+                r#"{"status":"declared","value":"model.safetensors","source":"generation_receipt"}"#,
+                r#"{"status":"measured","value":"abc123","source":"inspected_artifact_bytes"}"#,
+                r#"{"status":"observed_historical","value":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","source":"runtime_lock:models"}"#,
+                r#"{"status":"unknown","value":null,"source":"generation_receipt:not_provided"}"#,
+                r#"{"status":"measured","value":7392,"source":"generation_receipt"}"#,
+                r#"{"status":"declared","value":true,"source":"caller"}"#,
+                r#"{"status":"declared","value":42,"source":"generation_receipt"}"#,
+                r#"{"status":"declared","value":{"a":1},"source":"embedded_png:prompt"}"#,
+                r#"{"status":"declared","value":["6","7"],"source":"generation_receipt"}"#,
+                r#"{"status":"unknown","value":null,"source":"embedded_png:no_prompt_keyword"}"#,
+            ]
+        );
+        // Each golden also round-trips: historical wire
+        // forms deserialize to the same typed state and
+        // re-serialize to the same bytes.
+        for wire in [
+            r#"{"status":"declared","value":"model.safetensors","source":"generation_receipt"}"#,
+            r#"{"status":"measured","value":"abc123","source":"inspected_artifact_bytes"}"#,
+            r#"{"status":"observed_historical","value":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","source":"runtime_lock:models"}"#,
+            r#"{"status":"unknown","value":null,"source":"generation_receipt:not_provided"}"#,
+        ] {
+            let back: Attributed<String> = serde_json::from_str(wire).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn sai266_incoherent_wire_forms_are_refused() {
+        // AC1 matrix: measured/declared/observed without a
+        // value, unknown with a value, unlisted status
+        // words, a missing value field and unknown fields
+        // are all refused at deserialization; the typed
+        // constructors cannot express them in memory.
+        for wire in [
+            r#"{"status":"measured","value":null,"source":"x"}"#,
+            r#"{"status":"declared","value":null,"source":"x"}"#,
+            r#"{"status":"observed_historical","value":null,"source":"x"}"#,
+            r#"{"status":"unknown","value":"v","source":"x"}"#,
+            r#"{"status":"verified","value":"v","source":"x"}"#,
+            r#"{"status":"measured","source":"x"}"#,
+            r#"{"status":"measured","value":"v","source":"x","extra":1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Attributed<String>>(wire).is_err(),
+                "refused: {wire}"
+            );
+        }
+        let unknown: Attributed<String> =
+            serde_json::from_str(r#"{"status":"unknown","value":null,"source":"why"}"#).unwrap();
+        assert_eq!(unknown.status(), STATUS_UNKNOWN);
+        assert_eq!(unknown.value(), None);
+        assert_eq!(unknown.source(), "why");
+        assert!(matches!(unknown, Attributed::Unknown { .. }));
+        assert!(matches!(
+            Attributed::measured("v", "s"),
+            Attributed::Measured { .. }
+        ));
+        assert!(matches!(
+            Attributed::declared("v", "s"),
+            Attributed::Declared { .. }
+        ));
+        assert!(matches!(
+            Attributed::observed_historical("v", "s"),
+            Attributed::ObservedHistorical { .. }
+        ));
+    }
+
+    #[test]
+    fn sai266_report_round_trip_is_byte_identical_and_valid() {
+        // AC2 at report scale: a sealed report built from
+        // the shared fixtures serializes, deserializes,
+        // revalidates and re-serializes to the same bytes.
+        let bytes = png_with_texts(&[("prompt", &prompt_graph_json())], 512, 384);
+        let digest = blake3_hex(&bytes);
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.runtime_lock = Some(lock_fixture("observed", &"7".repeat(64)));
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        let wire = serde_json::to_string(&report).unwrap();
+        let back: ProvenanceReport = serde_json::from_str(&wire).unwrap();
+        back.validate().unwrap();
+        assert_eq!(back, report);
+        assert_eq!(serde_json::to_string(&back).unwrap(), wire);
+    }
+
+    #[test]
+    fn sai266_json_schema_matches_the_pre_typed_shape() {
+        // AC3: the published schema for Attributed<String>
+        // is exactly the pre-SAI-266 derived schema, so
+        // generated schemas and SDK types do not churn.
+        let expected: Value = serde_json::from_str(SAI266_SCHEMA_STRING).unwrap();
+        let actual = serde_json::to_value(schemars::schema_for!(Attributed<String>)).unwrap();
+        assert_eq!(actual, expected);
     }
 }

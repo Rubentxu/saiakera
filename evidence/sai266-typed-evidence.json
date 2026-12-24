@@ -1,0 +1,108 @@
+{
+  "task": "SAI-266 (DT-07) — Model evidence states as typed internals with compatible JSON",
+  "repo": "saiakera",
+  "base": "origin/main 5b125a7 (refactor(media): split provenance resolution/inspection/presentation (SAI-265))",
+  "branch": "feat/sai-266",
+  "design": {
+    "type": "pub enum Attributed<T> in src/media_provenance/inspection.rs (was pub struct {status:String, value:Option<T>, source:String} with public fields)",
+    "variants": {
+      "Declared": "{ value: T, source: String } — taken verbatim from artifact or a supplied receipt",
+      "Measured": "{ value: T, source: String } — recomputed/verified during this inspection over the inspected bytes (artifact digest/size/dimensions, receipt agreements, fresh installed-model digest)",
+      "ObservedHistorical": "{ value: T, source: String } — observed at runtime-lock/provision capture, republished without recomputation (SAI-246 model digests and lock env, SAI-254)",
+      "Unknown": "{ reason: String } — absent/not verifiable; published in the wire `source` field, never carries a value"
+    },
+    "constructors_unchanged": "Attributed::declared(value, source), ::measured(value, source), ::observed_historical(value, source), ::unknown(source) keep their signatures; all production call sites compile unchanged",
+    "accessors": "status() -> &'static str (STATUS_* words), source() -> &str (reason for Unknown), value() -> Option<&T>, is_known(), as_ref() kept; pub(crate) with_value() for SAI-247 presentation bounding",
+    "serde": "Manual Serialize emits a 3-entry map in the exact historical order status,value,source (Unknown -> value:null). Manual Deserialize reads a deny_unknown_fields raw {status,value,source} and refuses incoherent wire forms (see matrix). Historical sealed reports deserialize with the same semantics and validate() still runs as the seal/frontier check.",
+    "json_schema": "Manual JsonSchema delegates to a private wire mirror (mod wire::Attributed) carrying the verbatim pre-SAI-266 doc comments and field order, so schemars output (title, descriptions, required=[status,source], additionalProperties=false, value null-union) is identical; generated schemas and TypeScript SDK types do not churn. Golden-tested byte-for-byte at Value level for Attributed<String> (sai266_json_schema_matches_the_pre_typed_shape) and string-compared for String/Value/u64 in the baseline probe diff.",
+    "validate": "ProvenanceReport::validate() retained unchanged in semantics (schema, approval/bitwise flags, digest seal, visual vocabulary, attribution consistency as defense-in-depth); its attribution leg is now unreachable by construction/deserialization."
+  },
+  "goldens_byte_identical": {
+    "method": "Temporary probe test (tests/zz_sai266_probe.rs, deleted before commit) printed serde_json::to_string for every state/type, schemars::schema_for!(Attributed<String|Value|u64>), a full ProvenanceReport JSON + report_digest and the ProvenanceSurfaceSummary JSON over fixed in-memory fixtures, before the refactor (baseline capture) and after. diff of the two captures (excluding the DESER probe lines) was empty: IDENTICAL.",
+    "report_digest_probe_fixture": "165a634f908ddf6ac121c69d682e5b23eaa32044aacf72d56b66425790c277df (identical before and after)",
+    "per_state": [
+      "{\"status\":\"declared\",\"value\":\"model.safetensors\",\"source\":\"generation_receipt\"}",
+      "{\"status\":\"measured\",\"value\":\"abc123\",\"source\":\"inspected_artifact_bytes\"}",
+      "{\"status\":\"observed_historical\",\"value\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"source\":\"runtime_lock:models\"}",
+      "{\"status\":\"unknown\",\"value\":null,\"source\":\"generation_receipt:not_provided\"}",
+      "{\"status\":\"measured\",\"value\":7392,\"source\":\"generation_receipt\"}",
+      "{\"status\":\"declared\",\"value\":true,\"source\":\"caller\"}",
+      "{\"status\":\"declared\",\"value\":42,\"source\":\"generation_receipt\"}",
+      "{\"status\":\"declared\",\"value\":{\"a\":1},\"source\":\"embedded_png:prompt\"}",
+      "{\"status\":\"declared\",\"value\":[\"6\",\"7\"],\"source\":\"generation_receipt\"}",
+      "{\"status\":\"unknown\",\"value\":null,\"source\":\"embedded_png:no_prompt_keyword\"}"
+    ],
+    "committed_tests": [
+      "sai266_typed_states_serialize_byte_identically (inspection.rs tests) — the 10 strings above plus wire round-trips",
+      "sai266_report_round_trip_is_byte_identical_and_valid — full report over shared fixtures serializes/deserializes/revalidates/re-serializes byte-identically",
+      "sai266_json_schema_matches_the_pre_typed_shape — Attributed<String> schema equals the captured pre-change schema"
+    ]
+  },
+  "incoherence_matrix": {
+    "before": {
+      "measured+null": "Ok (deserialized; only validate() could refuse)",
+      "declared+null": "Ok",
+      "unknown+value": "Ok",
+      "status=verified+value": "Ok",
+      "unknown+null": "Ok"
+    },
+    "after": {
+      "measured+null": "Err (invalid type: null, expected a string / T)",
+      "declared+null": "Err",
+      "observed_historical+null": "Err (committed matrix test)",
+      "unknown+value": "Err (unknown attribution must carry a null value)",
+      "status=verified+value": "Err (unknown attribution status `verified`)",
+      "missing value field": "Err (committed matrix test)",
+      "extra field": "Err (deny_unknown_fields preserved, committed matrix test)",
+      "unknown+null": "Ok, Unknown{reason} (unchanged)"
+    },
+    "by_construction": "In memory, Measured/Declared/ObservedHistorical cannot exist without a value and Unknown cannot carry one; there is no status string to flip. Committed test sai266_incoherent_wire_forms_are_refused matches each constructor to its variant."
+  },
+  "commands_and_counts": [
+    {
+      "command": "cargo test --release --locked --lib media_provenance",
+      "before": "22 passed; 0 failed",
+      "after": "26 passed; 0 failed (22 original + 4 new SAI-266 tests)"
+    },
+    {
+      "command": "cargo test --release --locked --test sai247_provenance_surfaces --test sai255_multi_candidate --test sai243_media_journey",
+      "before": "sai243 1 passed; sai247 3 passed; sai255 3 passed (7 total)",
+      "after": "identical: sai243 1; sai247 3; sai255 3 (expectations unchanged)"
+    },
+    {
+      "command": "cargo test --release --locked --test sai256_guest_provenance",
+      "before": "not in baseline battery",
+      "after": "1 passed"
+    },
+    {
+      "command": "cargo test --release --locked --lib (full library suite)",
+      "after": "969 passed; 1 failed; 1 ignored (971 total = 967 baseline + 4 new). The single failure, cinematic_catalog::tests::folder_rejects_symlink_escape (io_error vs path_out_of_scope), was re-run on the clean base with this change stashed and fails identically there (0 passed; 1 failed): pre-existing, unrelated to provenance."
+    },
+    {
+      "command": "cargo build --release --locked",
+      "after": "ok, no warnings/errors in output"
+    },
+    {
+      "command": "cargo test --release --locked --no-run (compile all targets)",
+      "after": "first pass completed printing zero error lines; a confirmatory pipefail rerun timed out at the 300s tool cap and was terminated (NOT_RUN as an exit-status proof). Targeted compiles of lib + sai243/sai247/sai255/sai256 all pass."
+    }
+  ],
+  "migrated_call_sites": {
+    "production": "src/media_provenance/inspection.rs (validate/collect_unknowns accessors; constructors untouched), src/media_provenance/presentation.rs (2 struct literals -> with_value bounding), src/media_provenance/resolution.rs (1 value access). No CLI/MCP/CodeMode/SDK source changes.",
+    "tests": "In-crate unit tests migrated mechanically from fields to accessors (asserted values unchanged). tests/sai243_media_journey.rs: 5 accesses -> status()/value() (same asserted values and same JSON object content). sai247/sai255/sai256 test files needed no edits (they read JSON/bounded values).",
+    "tamper_tests_retargeted": "sai246_resealed_tampered_model_attribution_is_refused and the sai254 reseal legs previously mutated pub fields in memory and asserted validate() -> PROV_REPORT_INVALID. Those states are now unrepresentable, so the legs tamper the serialized wire form and assert deserialization refusal; the bitwise-flip leg still goes through validate(). Intent preserved, boundary strengthened."
+  },
+  "limits": [
+    "A resealed flip between two known states that both carry a value+source (e.g. declared<->measured with the same value/source strings) remains undetectable — the SAI-246 declared limit, unchanged by SAI-266. The seal covers the published bytes; both states are well-formed evidence.",
+    "validate()'s attribution-consistency leg is defense-in-depth only after SAI-266 (unreachable from typed construction and from deserialization, which refuses first). It is kept so a future internal constructor cannot silently bypass the frontier.",
+    "Rust-level API change by design: Attributed's public fields are gone, replaced by accessors status()/source()/value(). The JSON wire, JSON Schema, CLI, MCP, Code Mode and TypeScript SDK surfaces are byte-identical (AC2/AC3 as specified: model internal, surfaces tested unchanged). External Rust consumers of saiakera::media_provenance::Attributed fields would need the accessor migration; none exist in this repo outside the migrated sites."
+  ],
+  "files_changed": [
+    "src/media_provenance/inspection.rs",
+    "src/media_provenance/presentation.rs",
+    "src/media_provenance/resolution.rs",
+    "src/media_provenance.rs (module doc only)",
+    "tests/sai243_media_journey.rs (5 accessor call sites)",
+    "evidence/sai266-typed-evidence.json (this file)"
+  ]
+}
