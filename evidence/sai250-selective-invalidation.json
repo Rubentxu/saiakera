@@ -1,0 +1,395 @@
+{
+ "schema": "saiakera.sai250-evidence.v1",
+ "task": "SAI-250 (A07, OPCIONAL) — Verify selective invalidation across creative package changes",
+ "base": "24bde4b (origin/main)",
+ "branch": "feat/sai-250 (worktree ../.worktrees/sai-250), single commit, no push",
+ "mode": "MOCK en todas las piernas de ejecucion: falso ComfyUI determinista en loopback (server_version 0.49.3-mock-sai250, asertado en el test) + DeterministicFakeExecutor (backend deterministic-fake-mock en cada recibo). Sin servidor real, sin GPU, sin bytes de modelo: el runtime sai244-real no se toco (no hizo falta ninguna generacion real para contar). Sin claim de determinismo de pixeles: cache_claim es siempre la palabra verbatim del falso ([6,7]) o unknown, nunca una afirmacion de cache propia.",
+ "entry_condition_review": "SAI-236 (tests/sai236_variation.rs) ya prueba derivacion inmutable, cache reportada por el servidor y afinidad dentro del seam Comfy; SAI-238 (rehearsal_exchange) prueba pack/candidato/promocion en solitario; SAI-240 (tests/sai240_package.rs) prueba el paquete creativo en solitario. Esta entrega no duplica esas suites: fija la MATRIZ cruzada (un cambio por celda sobre una intencion base que cruza los tres seams) que ninguna de las tres fijaba.",
+ "finding_f1": {
+  "cell": 4,
+  "severity": "invalidacion incorrecta: output dependiente stale promovible",
+  "pre_fix_probe": "Sonda temporal (tests/sai250_probe.rs, ejecutada y retirada antes del fix): SAI250_PROBE eye0=[0.0, 1.0, 8.0] eye2=[0.0, 2.0, 8.0] pose_eq=true revision_eq=true pack_digest_eq=true cand2_eq=false promo_old_against_new=Ok(37c5139d...). Cambiar solo el ojo de la camara de la toma A no movia ni la revision del film (hasha el montaje solo, film.rs) ni el pack_digest (sellaba solo la palabra de modo de camara): el candidato condicionado bajo la camara vieja promocionaba limpio contra el pack nuevo.",
+  "fix": "ConditioningShot gana camera_digest (Blake3 de la camara declarada: endpoints, modo, path y orbita; id y nota excluidos) sellado en el pack_digest; validate_digest rechaza packs sin el digest (invalid_pack, re-exportar). El seam de promocion no cambia: la comparacion pack_digest existente ahora si cubre la camara. Sin tocar revision del film ni pose.",
+  "regression_tests": [
+   "src/rehearsal_exchange.rs::tests::sai250_camera_only_change_stales_the_old_candidate_not_the_pose",
+   "tests/sai250_invalidation.rs cell 4 (ambas direcciones stale_revision + re-condicionado promociona)"
+  ],
+  "post_fix": "pack_digest_changed=true (shot A), shot_b_camera_digest_changed=false, pose/source_revision intactos, old->new y new->old stale_revision, aprobacion byte-identica tras los rechazos."
+ },
+ "observed_matrix": {
+  "backend_labels": {
+   "candidate_backend": "deterministic-fake-mock",
+   "fake_comfyui_server_version": "0.49.3-mock-sai250",
+   "mode": "MOCK fake backend on loopback; no real ComfyUI/GPU/model ran; no pixel-determinism claim"
+  },
+  "base": {
+   "approved_digest_after_base": "f233b690e9fe7cd96e8b353c2c17edf652c977c3cf6cccfbcc1b564e09d5f26c",
+   "artifact_digest": "a69ab3b68b9cf03ffcd44888b40958a7c72130b4f8bfc5e87d9613df4de30781",
+   "candidate_digest": "1a0f6fc540c590b387ef55b25a2e1733f5f8e99cdf7e542872298649caacc18b",
+   "candidate_id": "703a9a64438b7c609aaa8673fc06213e811356cd737eafdb260eaa0ccff7729d",
+   "client_id": "94ef71d7e1d15d326d29140977f920a79f2670d4784772c4a4f9ee8ba2ab926e",
+   "counters_after_base": {
+    "executor_calls": 1,
+    "jobs": 1,
+    "posts": 1
+   },
+   "material_fingerprint": "52cd56c8848f4f5143455c1650c799db2c01f6872dff525bdcf34041dc4db556",
+   "model": "v1-5-pruned-emaonly.safetensors",
+   "pack_digest": "ff3701f9dc21ae83133596aa46e6f4ac69c417d3f1badad4b06db989edc1c5d9",
+   "pose_digest": "a1129ddd9286b1b605d4e2aa89b7713e034c38245d7f3a0143d424b535661934",
+   "prompt": "portrait of a lighthouse keeper at dawn",
+   "seed": 42,
+   "shot_a_camera_digest": "08d1663622ca7b8b0cbfc625b4902f2de41a58606aa3671979b52919b18a8ba9",
+   "source_revision": "67f75277edf1202c59d47260a0d582ad964c700da05b083279bf875c57a09812",
+   "variation_id": "ae330243a7b9646660d11c572cb82fc4bc210ff821a94f677dcecf42aa39e242",
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+  },
+  "cell4_digests": {
+   "candidate2_digest": "a96eee6dc3362191cb9eb8ed20508d5a57fe17d14433a1e62caaa9dd58fa3e83",
+   "candidate2_id": "56503260167a299eb7cf8c8c25f0f65755da8208c57c42ef4f0a55d494debc59",
+   "pack_digest_after_camera": "8fdafcf6771df51507c888fc510a0b832c84e0a09269547b3558ad982f0a2609",
+   "shot_a_camera_digest_after": "8f56b868813ee942af11cbb83c750538583fe809e49eafca9d36219bfaaa9f15"
+  },
+  "cells": [
+   {
+    "approved_digest_changed_by_promotion": false,
+    "cache_claim": "reported_by_server",
+    "change": "seed 42->43 only",
+    "client_id_changed": true,
+    "executor_calls_delta": 0,
+    "expected": "generation invalidated (new job+POST, new client_id); pack digest, pose, material fingerprint and model lock untouched; candidate still promotable",
+    "jobs_delta": 1,
+    "material_fingerprint_changed": false,
+    "model_bytes_touched": 0,
+    "model_lock_file_changed": false,
+    "pack_digest_changed": false,
+    "pose_digest_changed": false,
+    "posts_delta": 1,
+    "promotion_attempts": 1,
+    "promotion_promoted": true,
+    "server_reported_cached_nodes": [
+     "6",
+     "7"
+    ],
+    "variation_id_changed": true,
+    "workflow_digest_changed": false
+   },
+   {
+    "approved_digest_changed_by_promotion": false,
+    "bound_ckpt": "sai250-other-checkpoint.safetensors",
+    "cache_claim": "reported_by_server",
+    "change": "checkpoint only (recipe/material model)",
+    "client_id_changed": true,
+    "executor_calls_delta": 0,
+    "expected": "generation invalidated (new job+POST naming the new checkpoint, new fingerprint/client_id); model<->lock binding refuses the new identity (snapshot compile comfy_model_missing; package load comfy_package_invalid_request at preview_request_file.model); pack/pose untouched; old model never replayed as the new one",
+    "jobs_delta": 1,
+    "lock_expected_blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+    "lock_expected_size_bytes": 4265146304,
+    "lock_pinned_model": "v1-5-pruned-emaonly.safetensors",
+    "material_fingerprint_changed": true,
+    "model_bytes_note": "fake backend: no install/download/copy of checkpoint bytes in any leg; the lock leg reads only the small JSON package (digests), never weights",
+    "model_bytes_touched": 0,
+    "pack_digest_changed": false,
+    "package_load_refusal": "comfy_package_invalid_request",
+    "package_load_refusal_path": "preview_request_file.model",
+    "pose_digest_changed": false,
+    "posts_delta": 1,
+    "promotion_attempts": 1,
+    "promotion_promoted": true,
+    "server_reported_cached_nodes": [
+     "6",
+     "7"
+    ],
+    "snapshot_compile_posts_delta": 0,
+    "snapshot_compile_refusal": "comfy_model_missing",
+    "workflow_template_digest_changed": false
+   },
+   {
+    "bound_prompt": "portrait of a lighthouse keeper at dusk",
+    "cache_claim": "reported_by_server",
+    "change": "caption/prompt text only",
+    "client_id_changed": true,
+    "executor_calls_delta": 0,
+    "expected": "prompt/generation invalidated (new job+POST with the new text, new fingerprint/client_id); conditioning pack and pose reused byte-identically; candidate still promotable (its seal binds frame/pose, not the executor prompt — the prompt enters through the recipe/material leg)",
+    "jobs_delta": 1,
+    "material_fingerprint_changed": true,
+    "model_bytes_touched": 0,
+    "pack_digest_changed": false,
+    "params_changed": false,
+    "pose_digest_changed": false,
+    "posts_delta": 1,
+    "promotion_attempts": 1,
+    "promotion_promoted": true,
+    "server_reported_cached_nodes": [
+     "6",
+     "7"
+    ],
+    "workflow_template_digest_changed": false
+   },
+   {
+    "approved_digest_changed_after_refusals": false,
+    "approved_digest_changed_after_repromotion": true,
+    "artifact_digest_changed": true,
+    "camera_mode_changed": false,
+    "candidate_id_changed": true,
+    "change": "camera eye of shot A only ([0,1,8]->[0,2,8]); mode word unchanged",
+    "executor_calls_delta": 1,
+    "expected": "candidate under the old camera stale against the new pack (stale_revision, approval byte-identical); geometry reused (source_revision, shot table and pose_digest identical); Media generation untouched (0 POSTs: camera is not prompt material); re-conditioned candidate promotes",
+    "eye_after": [
+     0.0,
+     2.0,
+     8.0
+    ],
+    "eye_before": [
+     0.0,
+     1.0,
+     8.0
+    ],
+    "jobs_delta": 0,
+    "model_bytes_touched": 0,
+    "new_candidate_vs_old_pack": {
+     "code": "stale_revision",
+     "promoted": false
+    },
+    "old_candidate_vs_new_pack": {
+     "code": "stale_revision",
+     "promoted": false
+    },
+    "pack_digest_changed": true,
+    "pose_digest_changed": false,
+    "posts_delta": 0,
+    "pre_fix_probe": "before the SAI-250 fix this cell observed pack_digest_changed=false and promotion of the old candidate against the new pack Ok (stale promotable) — see evidence/sai250-selective-invalidation.json finding F1",
+    "reconditioned_vs_current_pack": {
+     "code": null,
+     "promoted": true
+    },
+    "shot_a_camera_digest_changed": true,
+    "shot_b_camera_digest_changed": false,
+    "source_revision_changed": false
+   },
+   {
+    "approved_digest_changed_by_promotion": false,
+    "candidate_record_changed": false,
+    "candidate_store_file_changed": false,
+    "change": "none (second identical run of the current intention)",
+    "executor_calls_delta": 1,
+    "expected": "total adoption: 0 new POSTs and 0 new jobs on the Media leg; candidate re-derivation is one pure executor call (no Saiakera-owned cache) yielding the identical sealed record; store file and approval byte-identical",
+    "jobs_delta": 0,
+    "media_replay_created": false,
+    "media_replay_rendered": false,
+    "model_bytes_touched": 0,
+    "pack_digest_changed": false,
+    "posts_delta": 0,
+    "promotion_attempts": 1,
+    "promotion_promoted": true
+   }
+  ],
+  "final_counters": {
+   "executor_calls": 3,
+   "jobs": 4,
+   "posts": 4
+  },
+  "lock": {
+   "model_lock_file_blake3_after": "102ce636dcf73d637e586c63cd7cf6fa4886156c4c7f8c0189d0b2c3b200fe81",
+   "model_lock_file_blake3_before": "102ce636dcf73d637e586c63cd7cf6fa4886156c4c7f8c0189d0b2c3b200fe81",
+   "pinned_blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+   "pinned_model": "v1-5-pruned-emaonly.safetensors",
+   "pinned_size_bytes": 4265146304,
+   "profile_digest": "96e72fc7a5ce4c36eb1d1ebdf9dd461b6919bb62b15b9e53524039bf6275e6ca"
+  },
+  "schema": "saiakera.sai250-matrix.v1"
+ },
+ "cells": [
+  {
+   "id": 1,
+   "change": "seed 42->43 only",
+   "expected": "generation invalidated (new job+POST, new client_id); pack digest, pose, material fingerprint and model lock untouched; candidate still promotable",
+   "observed": {
+    "posts_delta": 1,
+    "jobs_delta": 1,
+    "executor_calls_delta": 0,
+    "client_id_changed": true,
+    "pack_digest_changed": false,
+    "pose_digest_changed": false,
+    "model_lock_file_changed": false,
+    "server_reported_cached_nodes": [
+     "6",
+     "7"
+    ],
+    "cache_claim": "reported_by_server",
+    "promotion_promoted": true,
+    "model_bytes_touched": 0
+   },
+   "verdict": "PASS — generacion invalidada (1 POST/1 job con client_id nuevo pese a que el falso reporta nodos 6,7 cacheados: el cache es del servidor, no reutilizacion Saiakera); pack, pose, fingerprint y lock reutilizados sin recompilar nada."
+  },
+  {
+   "id": 2,
+   "change": "checkpoint only (recipe/material model)",
+   "expected": "generation invalidated (new job+POST naming the new checkpoint, new fingerprint/client_id); model<->lock binding refuses the new identity (snapshot compile comfy_model_missing; package load comfy_package_invalid_request at preview_request_file.model); pack/pose untouched; old model never replayed as the new one",
+   "observed": {
+    "posts_delta": 1,
+    "jobs_delta": 1,
+    "executor_calls_delta": 0,
+    "client_id_changed": true,
+    "material_fingerprint_changed": true,
+    "workflow_template_digest_changed": false,
+    "bound_ckpt": "sai250-other-checkpoint.safetensors",
+    "lock_pinned_model": "v1-5-pruned-emaonly.safetensors",
+    "snapshot_compile_refusal": "comfy_model_missing",
+    "package_load_refusal": "comfy_package_invalid_request",
+    "package_load_refusal_path": "preview_request_file.model",
+    "pack_digest_changed": false,
+    "pose_digest_changed": false,
+    "promotion_promoted": true,
+    "model_bytes_touched": 0
+   },
+   "verdict": "PASS — la identidad nueva ejecuta como job nuevo nombrando el checkpoint nuevo (nunca replay del viejo: client_id y fingerprint distintos, grafo posteado con ckpt_name nuevo); la ligadura modelo<->lock rechaza en los dos seams (snapshot viejo: comfy_model_missing con 0 POSTs en compilar; paquete mutado con pin re-derivado: comfy_package_invalid_request en preview_request_file.model). Frontera documentada: el sello Director no lleva modelo, por eso su promocion no se ve afectada."
+  },
+  {
+   "id": 3,
+   "change": "caption/prompt text only",
+   "expected": "prompt/generation invalidated (new job+POST with the new text, new fingerprint/client_id); conditioning pack and pose reused byte-identically; candidate still promotable (its seal binds frame/pose, not the executor prompt — the prompt enters through the recipe/material leg)",
+   "observed": {
+    "posts_delta": 1,
+    "jobs_delta": 1,
+    "executor_calls_delta": 0,
+    "client_id_changed": true,
+    "material_fingerprint_changed": true,
+    "params_changed": false,
+    "bound_prompt": "portrait of a lighthouse keeper at dusk",
+    "pack_digest_changed": false,
+    "pose_digest_changed": false,
+    "promotion_promoted": true,
+    "model_bytes_touched": 0
+   },
+   "verdict": "PASS — prompt/generacion invalidados (1 POST con el texto nuevo en el nodo 6); pack y pose reutilizados byte-identicos (el caption entra por la pata Media/receta, no por el pack Director); candidato sigue promocionable."
+  },
+  {
+   "id": 4,
+   "change": "camera eye of shot A only ([0,1,8]->[0,2,8]); mode word unchanged",
+   "expected": "candidate under the old camera stale against the new pack (stale_revision, approval byte-identical); geometry reused (source_revision, shot table and pose_digest identical); Media generation untouched (0 POSTs: camera is not prompt material); re-conditioned candidate promotes",
+   "observed": {
+    "posts_delta": 0,
+    "jobs_delta": 0,
+    "executor_calls_delta": 1,
+    "source_revision_changed": false,
+    "pack_digest_changed": true,
+    "shot_a_camera_digest_changed": true,
+    "shot_b_camera_digest_changed": false,
+    "camera_mode_changed": false,
+    "pose_digest_changed": false,
+    "eye_before": [
+     0.0,
+     1.0,
+     8.0
+    ],
+    "eye_after": [
+     0.0,
+     2.0,
+     8.0
+    ],
+    "candidate_id_changed": true,
+    "old_candidate_vs_new_pack": {
+     "code": "stale_revision",
+     "promoted": false
+    },
+    "new_candidate_vs_old_pack": {
+     "code": "stale_revision",
+     "promoted": false
+    },
+    "reconditioned_vs_current_pack": {
+     "code": null,
+     "promoted": true
+    },
+    "approved_digest_changed_after_refusals": false,
+    "model_bytes_touched": 0
+   },
+   "verdict": "PASS tras el fix F1 (antes: stale promovible, ver finding_f1). Geometria/fisica reutilizadas: source_revision, tabla de tomas y pose_digest identicos; solo cambia el digest de camara de la toma A y con el el pack. Generacion Media intacta (0 POSTs: la camara no es material de prompt)."
+  },
+  {
+   "id": 5,
+   "change": "none (second identical run of the current intention)",
+   "expected": "total adoption: 0 new POSTs and 0 new jobs on the Media leg; candidate re-derivation is one pure executor call (no Saiakera-owned cache) yielding the identical sealed record; store file and approval byte-identical",
+   "observed": {
+    "posts_delta": 0,
+    "jobs_delta": 0,
+    "executor_calls_delta": 1,
+    "media_replay_created": false,
+    "media_replay_rendered": false,
+    "pack_digest_changed": false,
+    "candidate_record_changed": false,
+    "candidate_store_file_changed": false,
+    "promotion_promoted": true,
+    "approved_digest_changed_by_promotion": false,
+    "model_bytes_touched": 0
+   },
+   "verdict": "PASS — adopcion total en la pata Media (replay del job store: created=false, rendered=false, 0 POSTs nuevos). En la pata Director la re-derivacion cuesta 1 llamada al ejecutor puro por construccion (Saiakera no posee cache de candidatos): el registro sellado, su fichero en el store y la aprobacion quedan byte-identicos."
+  }
+ ],
+ "acceptance": [
+  {
+   "id": "AC1",
+   "status": "PASS (mock leg)",
+   "evidence": "Celdas 1-4: semilla, identidad de modelo, caption y camara cambiados independientemente desde la misma intencion base; efecto esperado documentado antes de correr (campo expected por celda, fijado en el test) y contadores reales observados (posts/jobs/executor/promociones por celda)."
+  },
+  {
+   "id": "AC2",
+   "status": "PASS (mock leg, con fix F1)",
+   "evidence": "Reutilizacion sin cambios cuando es valido: pose_digest/source_revision/tabla de tomas (celda 4), pack_digest y pose (celdas 1-3), hash del fichero model-lock identico antes/despues de toda la matriz (102ce636...), 0 bytes de modelo tocados en todas las celdas (ninguna pata instala/descarga/copia pesos; el falso solo recibe el nombre del checkpoint en el grafo). Stale no promovible: celda 4 en ambas direcciones (stale_revision con aprobacion intacta) y celda 2 (comfy_model_missing / comfy_package_invalid_request)."
+  },
+  {
+   "id": "AC3",
+   "status": "PASS (mock leg) / NOT_RUN (real)",
+   "evidence": "Matriz completa contra el falso etiquetado MOCK (0.49.3-mock-sai250 + deterministic-fake-mock asertados). Sin claim de determinismo de pixeles: los bytes del falso Comfy son siempre los mismos por construccion del mock y solo se cuentan POSTs/ejecuciones; cache_claim=reported_by_server reproduce la palabra del falso ([6,7]) sin promocionarla a hit propio. Pierna real NOT_RUN declarada abajo: ninguna celda la necesitaba para contar (el catalogo del falso lista ambos checkpoints y el lock se ejerce por digests JSON)."
+  }
+ ],
+ "commands": [
+  {
+   "command": "cargo test --locked --test sai250_probe -- --nocapture (sonda pre-fix, retirada)",
+   "result": "PASS con el hallazgo: pack_digest_eq=true y promocion vieja contra pack nuevo Ok (F1)"
+  },
+  {
+   "command": "cargo test --locked --test sai250_invalidation -- --nocapture (SAI250_OUT=<tmp>/matrix.json)",
+   "result": "PASS 1/1; matriz observada embebida arriba (posts/jobs/executor finales 4/4/3)"
+  },
+  {
+   "command": "cargo test --locked --lib rehearsal_exchange",
+   "result": "PASS 6/6 (incl. regresion sai250_camera_only_change_stales_the_old_candidate_not_the_pose)"
+  },
+  {
+   "command": "cargo test --locked --test sai236_variation --test sai240_package --test sai250_invalidation",
+   "result": "PASS 6/6 + 2/2 + 1/1"
+  },
+  {
+   "command": "cargo test --locked --lib media_package",
+   "result": "PASS 6/6"
+  },
+  {
+   "command": "cargo test --locked --lib media_comfy",
+   "result": "PASS 25/25"
+  },
+  {
+   "command": "cargo test --locked --test sai243_media_journey",
+   "result": "PASS 1/1 (el journey condicionado sigue verde con el nuevo campo del pack)"
+  },
+  {
+   "command": "cargo clippy --locked --all-targets (filtrado a tocados)",
+   "result": "PASS sin warnings en lo tocado (sai250/rehearsal_exchange); warnings preexistentes en otros modulos intactos"
+  },
+  {
+   "command": "rustfmt --edition 2024 solo en archivos tocados",
+   "result": "Aplicado a tests/sai250_invalidation.rs y src/rehearsal_exchange.rs; revertida una viñeta de formato ajena (CANDIDATE_SCOPE) para mantener el diff minimo"
+  }
+ ],
+ "not_run": [
+  "Pierna real (ComfyUI/GPU): NOT_RUN — no se arranco el servidor sai244-real ni ninguna generacion real; ninguna celda la necesitaba para contar POSTs/ejecuciones/adopcion, y el coste/riesgo no compraba evidencia sobre invalidacion selectiva. El runtime quedo intacto y parado.",
+  "Bytes reales de modelo: NOT_RUN a proposito — la pata de lock se ejerce por digests (nombre, Blake3 pinneado 2da04f4a..., tamano 4265146304) sin leer pesos; model_bytes_touched=0 cuenta instalación/descarga/copia en los seams ejercidos, no el consumo interno de VRAM de un servidor real.",
+  "Suite completa del repo: NOT_RUN en este slice; corridas focales listadas arriba PASS."
+ ],
+ "limits": [
+  "El sello del candidato Director (pack/frame/pose/artefacto) no lleva prompt ni modelo: caption y checkpoint son bindings de la pata Media (receta/material/lock) y su invalidacion se observa alli; promocionar el candidato tras cambiarlos sigue siendo valido en el seam Director. Documentado en las celdas 2-3 en vez de ocultado.",
+  "Cambio de formato aditivo: ConditioningShot.camera_digest lleva serde default; un pack exportado antes del fix (sin el campo) rechaza en validate_digest con invalid_pack (fail-closed: re-exportar) y un candidato sellado bajo un pack pre-fix queda stale contra packs nuevos. Los pack_digest de la evidencia SAI-238 (historica) no se re-derivan con el algoritmo nuevo; exportaciones frescas son consistentes entre si.",
+  "La nota de guion de la camara (ShotCamera.note) queda fuera del camera_digest a proposito: documenta la eleccion y nunca altera veredictos; cambiar solo la nota no invalida nada.",
+  "executor_calls_delta=1 en la celda 5 es la re-derivacion pura del ejecutor falso (sin cache de candidatos en Saiakera, por diseno SAI-236/238): la adopcion total se mide en el JobStore (0 POSTs/0 jobs), no en llamadas a una funcion pura del proceso."
+ ]
+}

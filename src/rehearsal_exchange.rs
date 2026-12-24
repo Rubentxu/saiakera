@@ -13,9 +13,15 @@
 //!    `film.revision()`) — the integer timebase the
 //!    rehearsal encodes at, the render dimensions, the
 //!    coordinate conventions the samples use, and one row
-//!    per montage shot. Export is pure derivation: it
-//!    draws nothing, encodes nothing and needs no Python,
-//!    no models and no Media runtime (AC5).
+//!    per montage shot carrying the declared camera mode
+//!    and a digest of the declared shot camera (SAI-250):
+//!    a camera-only change moves the pack digest — and
+//!    with it every candidate conditioned under the old
+//!    pack goes stale at promotion — while the film
+//!    revision and the sampled pose stay put. Export is
+//!    pure derivation: it draws nothing, encodes nothing
+//!    and needs no Python, no models and no Media runtime
+//!    (AC5).
 //! 2. **Production (Media side).** [`condition_sample`]
 //!    resolves one montage frame of the existing rehearsal
 //!    through the public `PreparedRehearsal` sampler
@@ -270,6 +276,19 @@ pub struct ConditioningShot {
     pub world_end: u32,
     /// Declared camera mode (`fixed`, `travelling`, ...).
     pub camera_mode: String,
+    /// Blake3 of the canonical declared shot camera
+    /// (camera endpoints, mode, path and authored orbit;
+    /// the shot id and the script-translation note are
+    /// excluded — the note documents the choice and never
+    /// alters a verdict). The film revision hashes the
+    /// montage alone, so without this digest a camera-only
+    /// change would leave the pack digest — and every
+    /// candidate conditioned under it — apparently current
+    /// (SAI-250). Empty only on a pack predating the
+    /// binding, which [`ConditioningPack::validate_digest`]
+    /// refuses rather than promoting under.
+    #[serde(default)]
+    pub camera_digest: String,
 }
 
 /// Typed conditioning pack exported from one rehearsal
@@ -333,6 +352,21 @@ impl ConditioningPack {
                 Some("timebase"),
             ));
         }
+        // A shot without its declared-camera digest predates
+        // the SAI-250 binding (or was hand-made): its pack
+        // digest cannot be trusted to move when the camera
+        // moves, so refuse it whole instead of letting a
+        // stale-viewpoint candidate promote under it.
+        if let Some(row) = self.shots.iter().find(|row| row.camera_digest.is_empty()) {
+            return Err(ExchangeError::new(
+                INVALID_PACK,
+                format!(
+                    "shot `{}` carries no declared-camera digest; re-export the pack from the rehearsal",
+                    row.shot
+                ),
+                Some("shots.camera_digest"),
+            ));
+        }
         if self.compute_digest() != self.pack_digest {
             return Err(ExchangeError::new(
                 PACK_DIGEST_MISMATCH,
@@ -374,17 +408,24 @@ pub fn export_conditioning_pack(doc: &Rehearsal) -> ExchangeResult<ConditioningP
         .film
         .shots
         .iter()
-        .map(|shot| ConditioningShot {
-            shot: shot.id.to_string(),
-            montage_start: shot.start,
-            montage_end: shot.end,
-            world_origin: shot.world_origin,
-            world_end: shot.world_interval().end,
-            camera_mode: doc
-                .cameras
-                .iter()
-                .find(|cam| cam.id == shot.id)
-                .map_or_else(String::new, |cam| cam.camera.mode.name().to_string()),
+        .map(|shot| {
+            let shot_camera = doc.cameras.iter().find(|cam| cam.id == shot.id);
+            ConditioningShot {
+                shot: shot.id.to_string(),
+                montage_start: shot.start,
+                montage_end: shot.end,
+                world_origin: shot.world_origin,
+                world_end: shot.world_interval().end,
+                camera_mode: shot_camera
+                    .map_or_else(String::new, |cam| cam.camera.mode.name().to_string()),
+                camera_digest: shot_camera.map_or_else(String::new, |cam| {
+                    digest_of(&serde_json::json!({
+                        "camera": cam.camera,
+                        "path": cam.path,
+                        "orbit": cam.orbit,
+                    }))
+                }),
+            }
         })
         .collect();
     let mut pack = ConditioningPack {
@@ -1502,6 +1543,11 @@ mod tests {
         assert_eq!(pack.shots[1].montage_end, 8);
         assert_eq!(pack.shots[1].world_origin, 4);
         assert!(!pack.shots[1].camera_mode.is_empty());
+        // SAI-250: every shot carries the digest of its
+        // declared camera; the two identical declarations
+        // in `mini` content-address to the same digest.
+        assert!(is_hex64(&pack.shots[0].camera_digest));
+        assert_eq!(pack.shots[0].camera_digest, pack.shots[1].camera_digest);
         pack.validate_digest().unwrap();
         // Round-trip: serializing and re-reading changes nothing.
         let bytes = serde_json::to_vec(&pack).unwrap();
@@ -1663,6 +1709,72 @@ mod tests {
             promote_candidate(&store, &pack, &"0".repeat(64), &pack.source_revision).unwrap_err();
         assert_eq!(err.code, CANDIDATE_NOT_FOUND);
         assert_eq!(approved_digest(&store).unwrap(), intact);
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn sai250_camera_only_change_stales_the_old_candidate_not_the_pose() {
+        // Regression (SAI-250 matrix cell 4): moving only
+        // shot A's camera eye leaves the film revision and
+        // the sampled pose untouched, but moves that shot's
+        // camera digest and therefore the pack digest — so
+        // the candidate conditioned under the old camera
+        // refuses as stale against the new pack (before the
+        // fix it promoted: the pack sealed only the mode
+        // word, and the film revision excludes cameras),
+        // while a candidate re-conditioned from the new
+        // pack promotes cleanly.
+        let doc = mini();
+        let (pack, candidate) = fake_candidate(&doc, 3);
+        let store = temp_store("sai250-camera");
+        store_candidate(&store, &candidate).unwrap();
+        promote_candidate(
+            &store,
+            &pack,
+            &candidate.candidate_id,
+            &pack.source_revision,
+        )
+        .unwrap();
+        let intact = approved_digest(&store).unwrap();
+
+        let mut moved = mini();
+        moved.cameras[0].camera.eye = [0.0, 2.0, 8.0];
+        let pack2 = export_conditioning_pack(&moved).unwrap();
+        assert_eq!(pack2.source_revision, pack.source_revision);
+        assert_ne!(pack2.pack_digest, pack.pack_digest);
+        assert_ne!(pack2.shots[0].camera_digest, pack.shots[0].camera_digest);
+        assert_eq!(pack2.shots[1].camera_digest, pack.shots[1].camera_digest);
+        assert_eq!(pack2.shots[0].camera_mode, pack.shots[0].camera_mode);
+        let sample2 = condition_sample(&moved, 3).unwrap();
+        assert_eq!(sample2.pose_digest, candidate.pose_digest);
+        assert_eq!(sample2.eye, [0.0, 2.0, 8.0]);
+
+        let err = promote_candidate(
+            &store,
+            &pack2,
+            &candidate.candidate_id,
+            &pack2.source_revision,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, STALE_REVISION);
+        assert_eq!(approved_digest(&store).unwrap(), intact);
+
+        let request2 = conditioned_request(&pack2, &sample2).unwrap();
+        let candidate2 = produce_candidate(&pack2, &request2, &DeterministicFakeExecutor).unwrap();
+        assert_ne!(candidate2.candidate_id, candidate.candidate_id);
+        store_candidate(&store, &candidate2).unwrap();
+        let receipt = promote_candidate(
+            &store,
+            &pack2,
+            &candidate2.candidate_id,
+            &pack2.source_revision,
+        )
+        .unwrap();
+        assert_eq!(receipt.candidate_id, candidate2.candidate_id);
+        assert_eq!(
+            approved_candidate(&store).unwrap().unwrap().candidate_id,
+            candidate2.candidate_id
+        );
         let _ = fs::remove_dir_all(&store);
     }
 

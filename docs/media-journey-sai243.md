@@ -145,7 +145,10 @@ existente (`examples/el-paso-ensayo.json`, 960 frames a 24 fps) y condiciona un
 frame concreto. En el harness:
 
 1. `export_conditioning_pack` exporta el *pack* de condicionamiento (reloj, tomas,
-   dimensiones 576x324, revisión origen, digest sellado).
+   dimensiones 576x324, revisión origen, digest sellado). Cada toma lleva además
+   el digest de su cámara declarada (SAI-250): un cambio solo de cámara mueve el
+   `pack_digest` —y vuelve `stale_revision` al candidato condicionado bajo la
+   cámara vieja— sin mover la revisión del film ni la pose muestreada.
 2. `condition_sample(doc, 10)` resuelve el frame de montaje 10 → toma `S01`,
    frame local 10, pose y cámara efectivas.
 3. `conditioned_recipe_request` mapea eso a una petición de receta: las dimensiones
