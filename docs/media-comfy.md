@@ -51,10 +51,10 @@ Identity binding (no ledger schema change):
 | --- | --- |
 | workflow template bytes | `base_revision` (full digest) + backend `wf-` prefix |
 | prompt/negative/model/cfg | backend `mt-` fingerprint + sidecar |
-| seed/steps/width/height | shared input (`frame/count/fps/end_cm`) + input digest |
+| seed/steps/width/height | shared input (seed field + `count/fps/end_cm`; `frame` stays cinematic) + input digest |
 | endpoint | sidecar only (not identity: a moved server is explicit) |
 
-V1 limit: the shared input caps the seed at `0..=65535`.
+V1 limit: the shared input's generative seed field caps the seed at `0..=65535` (SAI-252; the cinematic `frame` clock carries no seed meaning on the evolved route — inputs written before the field existed keep the legacy reading `seed <- frame` in this backend only).
 
 ## Failure semantics (the point of the slice)
 
@@ -123,9 +123,10 @@ Seed precision is layered honestly: graph-level `INT`
 values are exact `u64` JSON numbers (a `2^64 - 1` seed
 validates digit for digit, and the SDK builder serializes
 bigint seeds as raw tokens), but job submission still binds
-the seed through the shared input whose v1 clock caps it at
-`0..=65535`. A larger seed therefore validates here and is
-refused at submission — declared, not rounded.
+the seed through the shared input's own seed field, which
+caps it at `0..=65535` in v1 (SAI-252). A larger seed therefore
+validates here and is refused at submission with a seed-named
+diagnostic — declared, not rounded.
 
 ## Blueprint import and composition (SAI-229)
 

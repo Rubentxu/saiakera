@@ -20,21 +20,28 @@
 // holding the double 9007199254740992 must say so with
 // `9007199254740992n` if that exact value is what they mean.
 //
-// Two seed contracts coexist, and SAI-245 keeps them distinct:
+// Two seed contracts coexist, and SAI-245/SAI-252 keep them
+// distinct:
 //
 // - Graph authoring (`Seed`, below): exact u64. A composed
 //   graph preserves every digit (`workflowJson()` emits the
 //   raw decimal token), so 2^53+1 and 2^64-1 author and
 //   validate exactly.
 // - Execution (`ExecutableSeed`): the v1 job input carries
-//   the seed through its shared view clock (`frame`), capped
-//   at 0..=65535 on every execution surface (job submission,
-//   recipe compile/run). `assertExecutableSeed` refuses
-//   anything beyond that bound whole — never truncated, never
+//   the seed in its own generative field (SAI-252), separate
+//   from the cinematic `frame` clock, capped at 0..=65535 on
+//   every execution surface (job submission, recipe
+//   compile/run). The bound itself is unchanged from SAI-245;
+//   only its owner moved, from the borrowed frame clock to
+//   the seed field. `assertExecutableSeed` refuses anything
+//   beyond that bound whole — never truncated, never
 //   rounded — with the stable `seed_out_of_range` code, before
 //   any transport run or other effect. The execution-bound
 //   client seams (`comfySubmitImage`, `comfyRecipePlan`) call
-//   it up front; graph builders never do.
+//   it up front; graph builders never do. On the Rust side the
+//   field is the nominal `ExecutableSeed` type in `jobs.rs`;
+//   here it is a branded `bigint` (SAI-252), so a plain `Seed`
+//   does not type-check where an `ExecutableSeed` is expected.
 
 import { SaiakeraError, SaiakeraInputError } from "./errors.js";
 
@@ -44,22 +51,29 @@ const U64_MAX = (1n << 64n) - 1n;
 export type Seed = bigint;
 
 /**
- * Largest seed the v1 executable job input accepts. The same
- * bound Rust declares for the shared input (`frame` in the v1
- * view clock, 0..=65535; recipe descriptor input "0..65535 in
- * v1"). Graph authoring is not capped by it — see the header.
+ * Largest seed the v1 executable job input accepts. The bound
+ * is declared by the seed's own field (SAI-252: Rust
+ * `ExecutableSeed::MAX`, recipe descriptor input "0..65535 in
+ * v1, generative seed field") — never by the cinematic
+ * `frame` clock, which means nothing generative on the
+ * evolved route. Graph authoring is not capped by it — see
+ * the header.
  */
 export const EXECUTABLE_SEED_MAX: bigint = 65535n;
 
+declare const executableSeedBrand: unique symbol;
+
 /**
  * A `Seed` already proven inside the v1 executable range
- * 0..=65535. The name carries the contract; the runtime value
- * stays a plain bigint so existing v1 consumers holding a
- * `Seed` remain compatible — construct through
- * `executableSeed`/`assertExecutableSeed` to earn the type,
- * and the execution-bound client methods re-check regardless.
+ * 0..=65535. This is a genuinely nominal (branded) type
+ * (SAI-252): a plain `Seed` is **not** assignable to it, so
+ * the compiler keeps an unvalidated seed apart from one that
+ * passed `executableSeed`/`assertExecutableSeed`. The runtime
+ * value stays the same bigint, so existing v1 consumers
+ * holding a `Seed` keep working — the execution-bound client
+ * methods accept a `Seed` and re-check it regardless.
  */
-export type ExecutableSeed = Seed;
+export type ExecutableSeed = Seed & { readonly [executableSeedBrand]: "ExecutableSeed" };
 
 /**
  * Refuse, whole and before any effect, every seed the v1
@@ -76,11 +90,11 @@ export function assertExecutableSeed(seed: Seed): ExecutableSeed {
   if (seed > EXECUTABLE_SEED_MAX) {
     throw new SaiakeraInputError(
       "seed_out_of_range",
-      `seed ${seed.toString(10)} exceeds the v1 executable range 0..=65535 (shared job input); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=65535 — nothing was sent`,
+      `seed ${seed.toString(10)} exceeds the v1 executable range 0..=65535 (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=65535 — nothing was sent`,
       "seed",
     );
   }
-  return seed;
+  return seed as ExecutableSeed;
 }
 
 /** Validate a seed for execution and return it as `ExecutableSeed`. */

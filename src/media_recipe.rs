@@ -368,7 +368,7 @@ pub fn portrait_recipe() -> MediaRecipeDescriptor {
             field("prompt", "string", None, true, Some("short semantic request; at most 8192 bytes")),
             field("negative_prompt", "string", None, false, Some("at most 8192 bytes; empty by default")),
             field("model", "string", None, true, Some("checkpoint filename the server catalogs")),
-            field("seed", "integer", None, false, Some("0..65535 in v1; default 42")),
+            field("seed", "integer", None, false, Some("0..65535 in v1, generative seed field; default 42")),
             field("steps", "integer", None, false, Some("1..65535; default 20")),
             field("cfg", "number", None, false, Some("finite, 0..100; default 7.0")),
             field("width", "integer", Some("px"), false, Some("16..8192; default 512")),
@@ -614,7 +614,7 @@ pub struct ComfyRecipeRequest {
     /// Checkpoint filename the template loads.
     #[serde(default)]
     pub model: String,
-    /// KSampler seed (`0..=65535` in v1).
+    /// KSampler seed (`0..=65535` in v1, generative seed field).
     #[serde(default = "default_seed")]
     pub seed: u32,
     /// Sampling steps (`1..=65535`).

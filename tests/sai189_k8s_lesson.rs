@@ -1057,12 +1057,14 @@ fn sai197_lesson_identity_binds_pod_cues_and_font() {
         base_revision: "rev-generic".into(),
         backend: saiakera::jobs::FAKE_BACKEND.into(),
         input: saiakera::jobs::RenderInput {
+            seed: None,
             frame: 0,
             count: 10,
             fps: 24,
             end_cm: 0,
         },
         input_digest: saiakera::jobs::input_digest(&saiakera::jobs::RenderInput {
+            seed: None,
             frame: 0,
             count: 10,
             fps: 24,
@@ -1223,6 +1225,7 @@ fn encode_lesson_movie(brief: &LessonBrief, fonts: FontSet, dest: &Path) {
     let bytes = backend
         .render(
             &saiakera::jobs::RenderInput {
+                seed: None,
                 frame: 0,
                 count: lesson::FRAMES,
                 fps: 24,

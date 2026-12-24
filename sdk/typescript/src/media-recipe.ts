@@ -73,7 +73,7 @@ export interface MediaRecipeRequestInput {
   model: string;
   /** Negative prompt text; default empty. */
   negativePrompt?: string;
-  /** KSampler seed, 0..=65535 in v1; default 42. */
+  /** KSampler seed, 0..=65535 in v1 (generative seed field); default 42. */
   seed?: number;
   /** Sampling steps; default 20. */
   steps?: number;
@@ -118,7 +118,7 @@ export function assertExecutableRecipeSeed(seed: number | undefined): void {
   if (!Number.isSafeInteger(seed) || seed < 0 || seed > 65535) {
     throw new SaiakeraInputError(
       "comfy_recipe_invalid_request",
-      "recipe parameters are invalid: seed must fit 0..=65535 (v1 job input)",
+      "recipe parameters are invalid: seed must fit 0..=65535 (v1 generative seed field)",
     );
   }
 }

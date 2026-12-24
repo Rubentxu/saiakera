@@ -1265,6 +1265,7 @@ pub fn animatic_intention(
             .max(1)
     };
     let input = RenderInput {
+        seed: None,
         frame: 0,
         count: manifest.output_frames,
         fps: nominal_fps,

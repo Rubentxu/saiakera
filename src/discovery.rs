@@ -2549,6 +2549,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
             input("fps", "integer", None, true, Some(">= 1")),
             input("end_cm", "integer", Some("cm"), true, Some("0..65535")),
             input(
+                "seed",
+                "integer",
+                None,
+                false,
+                Some("0..65535 in v1 (generative seed field, media route; omitted on cinematic and legacy media inputs)"),
+            ),
+            input(
                 "quota",
                 "string AMOUNT:UNIT",
                 None,
@@ -3811,7 +3818,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
                 true,
                 Some("checkpoint filename; refused with comfy_model_missing when an observed snapshot does not catalog it"),
             ),
-            input("seed", "integer", None, false, Some("0..65535 in v1; default 42")),
+            input("seed", "integer", None, false, Some("0..65535 in v1, generative seed field; default 42")),
             input("steps", "integer", None, false, Some("1..65535; default 20")),
             input("cfg", "number", None, false, Some("finite, 0..100; default 7.0")),
             input("width", "integer", Some("px"), false, Some("16..8192; default 512")),

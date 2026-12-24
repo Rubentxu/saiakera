@@ -1,0 +1,112 @@
+{
+  "schema": "saiakera.sai252-evidence.v1",
+  "task": "SAI-252 (B01) — Separate generative seeds from cinematic frames in the job contract",
+  "base_revision": "07c54d2 (origin/main at branch start)",
+  "branch": "feat/sai-252 (isolated worktree .worktrees/sai-252), one commit, no push, CPU only (no GPU, no ComfyUI server)",
+  "date": "2026-12-24",
+  "design": {
+    "chosen_seam": "RenderInput gains its own generative field: `seed: Option<ExecutableSeed>` (serde default, omitted on the wire when None). The cinematic fields (frame/count/fps/end_cm) are untouched: frame stays the 0..=65535 view clock for rehearsal/film/cpu/fake routes. Only the media backend reads a seed, through `RenderInput::generative_seed()`: dedicated field when present, legacy `seed <- frame` when absent (inputs written before SAI-252). `ImageParams::to_input` now writes frame=0 (neutral clock origin) + seed field; `from_input` reads the field first. `input_digest` includes the seed key only when present, so cinematic and legacy digests are byte-identical to v1 and stored intentions/resumes keep verifying.",
+    "bound_rationale": "The v1 executable bound stays 0..=65535 (SAI-245 declared limit in discovery, recipe descriptor, CLI and TS). SAI-252 separates ownership, it does not widen: the bound now belongs to the seed field (`ExecutableSeed::MAX`, path `.seed`), not to the borrowed frame clock. Widening to u64 would have silently flipped documented lodged expectations (recipe descriptor '0..65535 in v1', CLI refusals, sai228 big-seed submission refusal) beyond this task's separation purpose; a later widening is a one-line MAX change now that the field is separate. Exact u64 remains graph authoring/validation, unchanged.",
+    "nominal_types": "Rust: `jobs::ExecutableSeed(pub u64)` is a real distinct type with a fallible `new()` constructor (stable invalid_intencion refusal) and `get()`; the u64 storage lets over-bound wire values (65536, 2^53+1, u64::MAX) reach validation whole and refuse with exact digits instead of an opaque deserialization cap. Its published JSON Schema is inlined as the u16-bounded integer (the CameraRigDef pattern in cinematic_composition.rs), so generated TS stays `seed?: number | null` with no def-name collision. TS: `ExecutableSeed = Seed & { readonly [brand]: \"ExecutableSeed\" }` in seed.ts (the brands.ts pattern); a plain Seed no longer type-checks as one, proven by the @ts-expect-error line in fixtures/positive.ts passing tsc -p tsconfig.check.json. Runtime values are unchanged bigints, and execution-bound client methods still accept a plain Seed and re-check it, so existing consumers compile as before (SAI-245 seam preserved).",
+    "surfaces": "CLI: `job submit` admits [--seed=N] (allowlist + exact-bound parse refusal `job submit --seed must fit 0..=65535 (v1 generative seed field)`); `media image`/`media recipe plan --seed` keep their parse-time refusal with the owner renamed from '(v1 job input)' to '(v1 generative seed field)'. MCP: `saiakera_job_submit` gains optional integer `seed` 0..=65535. Discovery: job-submit lists the seed input; recipe seed wording gains 'generative seed field'. Recipe plans are unchanged in shape (plan-level seed u32, workflow seed binding identical); compile/run now flow through the evolved to_input/from_input.",
+    "compatibility": "Additive only: old JSON without `seed` reads (serde default); old stored store intentions verify (digest unchanged when absent); cinematic JobViews serialize exactly as before (skip_serializing_if None); generated.ts gains one optional field in the three RenderInput interfaces. New media submissions bind a different input_digest than their legacy encoding of the same seed (frame 0 + seed key) — resume of a legacy job uses its stored intention verbatim, so no stored job changes identity."
+  },
+  "frontier_matrix": {
+    "values": ["0", "65535", "65536", "9007199254740993 (2^53+1)", "18446744073709551615 (u64::MAX)"],
+    "routes": [
+      {
+        "route": "Rust job input wire + validate (jobs.rs): legacy (no seed key) and evolved (seed field)",
+        "0": "PASS evolved seed=0 validates, generative_seed()=0; legacy frame=0 reads 0",
+        "65535": "PASS evolved frame=24 + seed=65535 validates and round-trips; legacy frame=65535 reads 65535 with the exact pre-field digest",
+        "65536": "PASS refuse invalid_intencion path intencion.input.seed, exact message; legacy frame=65536 refuses at frame clock / media params",
+        "2^53+1": "PASS refuse whole at validate/new(): message carries 9007199254740993 verbatim, never ...992",
+        "u64::MAX": "PASS refuse whole, exact digits in message",
+        "evidence": "jobs::tests::seed_field_is_separate_from_frame_with_legacy_reading + seed_field_refuses_over_bound_values_whole"
+      },
+      {
+        "route": "Rust media mapping ImageParams::to_input/from_input (incl. recipe params())",
+        "0": "PASS binds seed 0 in the seed field (frame=0), round-trips",
+        "65535": "PASS frame=24 + seed=65535 reads back seed 65535 exactly (frame independence); legacy frame=42/no-field reads 42",
+        "65536": "PASS refuse invalid_intencion comfy.params seed-named message (validate and from_input, evolved and legacy)",
+        "2^53+1": "PASS refuse whole in from_input with exact digits (past-u32 wire leg)",
+        "u64::MAX": "PASS refuse whole in from_input with exact digits",
+        "evidence": "media_comfy::tests::image_params_enforce_the_v1_executable_seed_bound (SAI-252 legs), params_roundtrip_through_the_shared_input, media_recipe::tests::compile_enforces_the_v1_executable_seed_bound"
+      },
+      {
+        "route": "Rust CLI parse (release binary probes): media image --seed / media recipe plan --seed / job submit --seed",
+        "0": "PASS recipe plan compiles seed=0 workflow seed 0 (binary probe)",
+        "65535": "PASS recipe plan seed=65535 exact; job submit --frame=24 --seed=65535 accepted, view input {frame:24, seed:65535}, runs to complete",
+        "65536": "PASS refuse usage_error 'must fit 0..=65535 (v1 generative seed field)' on all three surfaces, before store/server contact",
+        "2^53+1": "PASS refuse same stable usage_error (media image, recipe plan probes)",
+        "u64::MAX": "PASS refuse same stable usage_error (recipe probe); sai228 mock-server test proves 0 posts",
+        "evidence": "binary probes quoted in delivery report; tests/sai228_workflow.rs::big_seed_validates_but_v1_job_submission_refuses_without_posting"
+      },
+      {
+        "route": "TS typed execution: assertExecutableSeed / comfySubmitImage / comfyRecipePlan / submitJob (sdk.test.mjs)",
+        "0": "PASS accept, sent exactly",
+        "65535": "PASS accept; submitJob sends --frame=24 and --seed=65535 independently, view reads seed back beside frame",
+        "65536": "PASS refuse seed_out_of_range (submit) / comfy_recipe_invalid_request (recipe), zero transport runs counted",
+        "2^53+1": "PASS refuse seed_out_of_range whole (bigint leg); recipe number leg refuses as the rounded unsafe double, never narrowed",
+        "u64::MAX": "PASS refuse seed_out_of_range, zero transport runs",
+        "evidence": "'executable seed bound refuses before effects while graph seeds stay exact (SAI-245)' + 'job seed field is separate from frame on the wire (SAI-252)'"
+      },
+      {
+        "route": "Exact graph authoring/validation (unchanged): TS textToImageGraph/workflowJson, Rust validate_prompt",
+        "0": "PASS exact token 0",
+        "65535": "PASS exact token 65535",
+        "65536": "PASS exact (authoring/validation only)",
+        "2^53+1": "PASS exact token 9007199254740993",
+        "u64::MAX": "PASS exact token 18446744073709551615 digit-for-digit",
+        "evidence": "same SAI-245 TS test graph legs + media_comfy::tests::prompt_u64_seed_is_preserved_digit_for_digit"
+      }
+    ]
+  },
+  "acceptance_criteria": {
+    "AC1_v1_compatible_exact_preserved": "PASS — legacy wire (no seed key) reads with seed <- frame in the media backend only and byte-identical digests; all five frontier values exercised on every applicable route (matrix above); cinematic routes keep frame semantics (seed: None literals, CpuRenderer untouched).",
+    "AC2_limits_before_effects_no_truncation_frame_pure": "PASS — bounds published and refused before effects on every authoring surface: Rust ExecutableSeed::new + RenderInput::validate (path .seed) + ImageParams::validate, CLI parse usage_error, TS seed_out_of_range/comfy_recipe_invalid_request with zero transport runs asserted. No truncation/rounding: u64 storage + exact-digit messages tested at 2^53+1 and u64::MAX. Evolved frame carries no generative meaning: to_input writes frame=0; frame=24+seed=65535 proven in Rust unit, CLI binary probe, and TS wire test.",
+    "AC3_nominal_executable_seed_cpu_contract_tests": "PASS — Rust ExecutableSeed is a distinct nominal type; TS ExecutableSeed is branded (plain Seed assignment fails typecheck, pinned by @ts-expect-error in fixtures/positive.ts under tsc -p tsconfig.check.json). All verification on CPU; no GPU/server touched.",
+    "DoD1_evidence_per_criterion": "PASS — this file: per-route frontier matrix, test names, commands and counts below.",
+    "DoD2_public_contracts_in_english": "PASS — seed.ts header/JSDoc, client.ts (JobRenderInput, submitJob, comfy docs), media-recipe.ts, media-workflow.ts, sdk README seed paragraph, docs/media-comfy.md binding table + limit + precision paragraphs, discovery/MCP/recipe-descriptor seed wording, CLI help [--seed=N]: all English, naming units (integer seed units, 0..=65535), bound owner, stable codes and the legacy fallback rule."
+  },
+  "commands": [
+    {"command": "cargo test --lib --locked -- seed_field_is_separate seed_field_refuses image_params_enforce prompt_u64_seed params_roundtrip compile_enforces", "result": "PASS 6 passed, 0 failed (953 filtered)"},
+    {"command": "cargo test --lib --locked -- jobs:: media_comfy media_recipe", "result": "PASS 40 passed, 0 failed (919 filtered)"},
+    {"command": "cargo test --lib --locked -- discovery", "result": "PASS 38 passed, 0 failed"},
+    {"command": "cargo test --lib --locked (full)", "result": "925 passed, 1 failed, 33 ignored in 463.85s — the single failure (cinematic_catalog::tests::folder_rejects_symlink_escape) is PRE-EXISTING: it reproduces identically on untouched base 07c54d2 in an isolated worktree (symlink-escape io_error vs path_out_of_scope in this sandbox); unrelated to SAI-252 files"},
+    {"command": "cargo test --locked --test sai228_workflow --test sai231_recipe", "result": "PASS 4 + 4 passed, 0 failed (incl. big_seed refuses with 0 server posts)"},
+    {"command": "cargo test --locked --test sai159_jobs", "result": "PASS 11 passed, 0 failed"},
+    {"command": "cargo test --locked --test sai225_comfy --test sai236_variation --test sai233_model_store", "result": "PASS 8 + 9 + 6 passed, 0 failed"},
+    {"command": "cargo test --locked --features mcp --test mcp_stdio", "result": "PASS 6 passed, 0 failed (79.28s)"},
+    {"command": "cargo test --locked --test sai144_discovery --test sai143_clock_range", "result": "PASS 2 + 6 passed, 0 failed"},
+    {"command": "cargo clippy --lib --tests --locked", "result": "PASS on touched lines — 38 baseline lib warnings unchanged; 0 warnings in edited ranges of jobs.rs/media_comfy.rs/media_recipe.rs/main.rs/mcp.rs/discovery.rs (the one media_comfy warning is pre-existing line 8418, untouched)"},
+    {"command": "cargo build --release --locked --features mcp", "result": "PASS (2m06s cold; 43s incremental after the job-flag allowlist fix)"},
+    {"command": "node scripts/generate-types.mjs --binary <release mcp binary> (sdk/typescript)", "result": "PASS regenerated src/generated.ts: 79 schemas, fingerprint caf31bddbcdb189c9d792156f295bcb30a7f6028d4ae00fd8e5ac81394717b9c; diff limited to fingerprint + seed?: number | null in the 3 RenderInput interfaces"},
+    {"command": "node scripts/check-contracts.mjs --binary <release mcp binary> --self-test", "result": "PASS 'contract check PASS fingerprint=caf31bdd... schemas=79' + SELF-TEST PASS"},
+    {"command": "SAIKERA_TSC=$HOME/.asdf/installs/nodejs/24.21.0/bin/tsc tsc -p tsconfig.json && tsc -p tsconfig.check.json", "result": "PASS build + typecheck (branded ExecutableSeed incl. @ts-expect-error negative proof in fixtures/positive.ts)"},
+    {"command": "SAIKERA_BIN=<release mcp binary> node --test test/sdk.test.mjs", "result": "PASS 82 passed, 0 failed, 0 skipped (real-binary legs ran; includes new SAI-252 wire test)"},
+    {"command": "release binary probes: media recipe plan --seed={0,65535} compile exact; --seed={65536,9007199254740993,u64MAX} refuse usage_error; media image --seed={65536,2^53+1} refuse; job submit --frame=24 --seed=65535 accepted {frame:24,seed:65535} and runs complete; legacy --frame=42 view has no seed key; job --seed=65536 refuses usage_error", "result": "PASS (exact outputs quoted in delivery report)"}
+  ],
+  "not_run": [
+    "Full tests/ integration directory — NOT_RUN beyond the focal set above (sai159/225/228/231/233/236/144/143/mcp_stdio): scope was the jobs/media/recipe contract; full lib suite ran (925 pass + 1 proven pre-existing env failure).",
+    "Live ComfyUI submission with the new field — NOT_RUN: CPU-only task, no server/GPU. Accepted-path evidence is mock-server sai225/sai228 legs, snapshot-less recipe compile+bind, and fake-transport SDK legs.",
+    "Legacy stored-job resume through a real old store file — NOT_RUN as a binary-level fixture; covered at contract level by the legacy_digest equality test and legacy from_input legs (resume reads the stored intention verbatim through the same paths)."
+  ],
+  "changed_files": [
+    "src/jobs.rs (ExecutableSeed nominal type + RenderInput.seed + validate/generative_seed/input_digest + SAI-252 tests)",
+    "src/media_comfy.rs (seed-field mapping, seed_bound_error, docs, frontier tests)",
+    "src/media_recipe.rs (seed wording; behavior via evolved params mapping)",
+    "src/main.rs (CLI --seed parse wording, job submit --seed + flag allowlist + help)",
+    "src/discovery.rs (job-submit seed input; recipe seed wording)",
+    "src/mcp.rs (job_submit seed arg + tool schema; recipe seed wording)",
+    "src/animatic.rs, src/guide.rs, src/headless_encode.rs, src/lesson.rs (RenderInput literals gain seed: None)",
+    "tests/sai159_jobs.rs, tests/sai176_native_composition.rs, tests/sai178_headless_encode.rs, tests/sai180_overlay_journey.rs, tests/sai189_k8s_lesson.rs, tests/sai233_model_store.rs (same literal adaptation)",
+    "sdk/typescript/src/seed.ts (branded ExecutableSeed, bound docs)",
+    "sdk/typescript/src/client.ts (JobRenderInput.seed, submitJob --seed + pre-flight refusal, job-view seed parsing, docs)",
+    "sdk/typescript/src/media-recipe.ts + media-workflow.ts (wording)",
+    "sdk/typescript/src/generated.ts (regenerated from release+mcp binary)",
+    "sdk/typescript/fixtures/positive.ts (@ts-expect-error brand proof)",
+    "sdk/typescript/test/sdk.test.mjs (SAI-252 wire test)",
+    "sdk/typescript/README.md + docs/media-comfy.md (English contract docs)",
+    "evidence/sai252-seed-contract.json (this file)"
+  ]
+}

@@ -63,9 +63,13 @@
 //! model or template is a different job while the input
 //! digest proves the unchanged parameters. The declared
 //! [`crate::jobs::RenderInput`] carries the image parameters
-//! for this backend: `frame`=seed (therefore `0..=65535` in
-//! v1, a stated limit of the shared input), `count`=steps,
-//! `fps`=width, `end_cm`=height. Prompt material that cannot
+//! for this backend: since SAI-252 the generative seed rides
+//! its own field (`seed`, `0..=65535` in v1, the SAI-245 bound
+//! now owned by the seed field) while `frame` stays a pure
+//! view-clock coordinate with no generative meaning;
+//! `count`=steps, `fps`=width, `end_cm`=height. Inputs written
+//! before SAI-252 have no seed field and keep the legacy
+//! reading `seed <- frame` in this backend only. Prompt material that cannot
 //! live in the input (prompt and negative text, checkpoint
 //! name, cfg) binds through the fingerprints above and is
 //! persisted beside the store (the comfy sidecar) so a resume
@@ -111,11 +115,11 @@
 //! Graph-level `INT` values are exact `u64` JSON numbers: a
 //! seed such as `2^64 - 1` validates digit for digit. That
 //! does **not** widen the job contract — submitting through
-//! [`ImageParams`] still binds the seed through the shared
-//! job input (`frame`), whose v1 clock caps it at
-//! `0..=65535` (`jobs.rs`); a graph with a larger seed
-//! validates here but is refused at job submission until the
-//! shared input grows a wider field. Validation never
+//! [`ImageParams`] binds the seed through the shared job
+//! input's own seed field (`jobs.rs`, SAI-252), whose v1
+//! executable range caps it at `0..=65535`; a graph with a
+//! larger seed validates here but is refused at job submission
+//! with a seed-named diagnostic. Validation never
 //! submits, polls or executes (authoring stays execution-free).
 //!
 //! **Parameter variations with measured cache affinity
@@ -470,11 +474,13 @@ pub(crate) fn blake3_hex(bytes: &[u8]) -> String {
 }
 
 /// Image parameters carried by the shared job input for this
-/// backend: `frame`=seed, `count`=steps, `fps`=width,
-/// `end_cm`=height (see the module docs for the seed bound).
+/// backend: `seed` (its own field since SAI-252), `count`=steps,
+/// `fps`=width, `end_cm`=height (see the module docs for the
+/// seed bound and the legacy reading).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ImageParams {
-    /// KSampler seed (`0..=65535` in v1).
+    /// KSampler seed (`0..=65535` in v1; carried by the job
+    /// input's dedicated seed field, never by its frame).
     pub seed: u32,
     /// Sampling steps (`1..=65535`).
     pub steps: u32,
@@ -484,25 +490,55 @@ pub struct ImageParams {
     pub height: u16,
 }
 
+/// The stable over-bound seed refusal (SAI-245, wording owned
+/// by the SAI-252 seed field): whole value named, exact-graph
+/// alternative stated, nothing submitted. Shared by
+/// [`ImageParams::from_input`] (values past `u32`) and
+/// validation, so every execution seam refuses identically.
+fn seed_bound_error(value: u64) -> JobError {
+    JobError {
+        code: crate::jobs::INVALID_INTENTION,
+        message: format!(
+            "seed {value} exceeds the v1 executable range 0..=65535 (generative seed field); \
+             exact u64 seeds stay valid in graph authoring and validation, but \
+             submission needs a seed within 0..=65535 — nothing was submitted"
+        ),
+        path: Some("comfy.params".to_string()),
+    }
+}
+
 impl ImageParams {
-    /// The shared job input carrying these parameters.
+    /// The shared job input carrying these parameters. The
+    /// seed travels in the input's dedicated seed field
+    /// (SAI-252); `frame` is the neutral view-clock origin and
+    /// carries no generative meaning on this route. The raw
+    /// seed value is carried unchecked, exactly as before, so
+    /// validation at submission still refuses an over-bound
+    /// seed whole with its stable diagnostic.
     pub fn to_input(self) -> RenderInput {
         RenderInput {
-            frame: self.seed,
+            frame: 0,
             count: self.steps,
             fps: self.width,
             end_cm: self.height,
+            seed: Some(crate::jobs::ExecutableSeed(u64::from(self.seed))),
         }
     }
 
-    /// Reads the parameters back from a bound job input.
+    /// Reads the parameters back from a bound job input. The
+    /// seed comes from the dedicated seed field when present;
+    /// legacy v1 inputs without it keep the documented reading
+    /// `seed <- frame` (this backend only).
     ///
     /// # Errors
     /// [`crate::jobs::INVALID_INTENTION`] when a field cannot
-    /// be an image parameter (zero steps or size).
+    /// be an image parameter (zero steps or size) or the seed
+    /// exceeds the v1 executable range.
     pub fn from_input(input: &RenderInput) -> Result<Self, JobError> {
+        let seed_value = input.generative_seed();
+        let seed = u32::try_from(seed_value).map_err(|_| seed_bound_error(seed_value))?;
         let params = Self {
-            seed: input.frame,
+            seed,
             steps: input.count,
             width: input.fps,
             height: input.end_cm,
@@ -517,20 +553,16 @@ impl ImageParams {
             message: message.to_string(),
             path: Some("comfy.params".to_string()),
         };
-        // SAI-245: the executable seed bound is enforced here,
-        // at every execution-bound seam (submit, recipe compile
-        // and run, variation derivation), never by narrowing —
-        // the value is refused whole, before any effect. Exact
-        // u64 seeds remain valid in graph authoring/validation
-        // (`validate_prompt`); only submission through this
-        // shared v1 job input is capped (`frame`, 0..=65535).
+        // SAI-245 bound, SAI-252 ownership: the executable seed
+        // range is enforced here, at every execution-bound seam
+        // (submit, recipe compile and run, variation
+        // derivation), never by narrowing — the value is
+        // refused whole, before any effect. The bound belongs
+        // to the generative seed field, not to the cinematic
+        // frame clock. Exact u64 seeds remain valid in graph
+        // authoring/validation (`validate_prompt`).
         if self.seed > u32::from(u16::MAX) {
-            return Err(bad(&format!(
-                "seed {} exceeds the v1 executable range 0..=65535 (shared job input); \
-                 exact u64 seeds stay valid in graph authoring and validation, but \
-                 submission needs a seed within 0..=65535 — nothing was submitted",
-                self.seed
-            )));
+            return Err(seed_bound_error(u64::from(self.seed)));
         }
         if self.steps == 0 {
             return Err(bad("steps cannot be zero"));
@@ -6262,7 +6294,7 @@ pub const MAX_VARIATIONS: usize = 32;
 /// structure is a new material, derived outside this API).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum ParamOverride {
-    /// KSampler seed (`0..=65535` in v1).
+    /// KSampler seed (`0..=65535` in v1, the seed field's range).
     Seed(u32),
     /// Sampling steps.
     Steps(u32),
@@ -7415,6 +7447,7 @@ mod tests {
             p
         );
         let zero = RenderInput {
+            seed: None,
             frame: 1,
             count: 0,
             fps: 512,
@@ -7965,16 +7998,22 @@ mod tests {
             "u64 seed must not narrow or round at graph level"
         );
         // The declared v1 jobs tension stays explicit: the
-        // same seed through the shared job input is refused
-        // by RenderInput validation (frame clock 0..=65535),
-        // which SAI-228 does not widen.
+        // same seed through the shared job input's seed field
+        // is capped at the v1 executable range (SAI-252), which
+        // SAI-228 does not widen. The seed no longer rides the
+        // frame: `frame` stays the neutral clock origin.
         let params = ImageParams {
             seed: 42,
             steps: 4,
             width: 64,
             height: 64,
         };
-        assert_eq!(params.to_input().frame, 42);
+        let input = params.to_input();
+        assert_eq!(input.frame, 0, "frame carries no generative meaning");
+        assert_eq!(
+            input.seed,
+            Some(crate::jobs::ExecutableSeed::new(42).expect("seed inside the bound"))
+        );
     }
 
     #[test]
@@ -8022,6 +8061,59 @@ mod tests {
         let err = ImageParams::from_input(&params(65_536).to_input())
             .expect_err("the bound holds through the shared input too");
         assert_eq!(err.code, crate::jobs::INVALID_INTENTION);
+
+        // SAI-252: the seed no longer depends on frame. A
+        // cinematic frame of 24 with seed 65535 reads back the
+        // seed exactly; a legacy input (no seed field) still
+        // reads its seed from frame, and an over-bound legacy
+        // frame refuses with the same stable diagnostic.
+        let mut evolved = params(65_535).to_input();
+        evolved.frame = 24;
+        assert_eq!(
+            ImageParams::from_input(&evolved).expect("frame-independent seed reads"),
+            params(65_535),
+            "frame=24 must not mask seed=65535"
+        );
+        let legacy = RenderInput {
+            seed: None,
+            ..params(42).to_input()
+        };
+        let legacy = RenderInput {
+            frame: 42,
+            ..legacy
+        };
+        assert_eq!(
+            ImageParams::from_input(&legacy).expect("legacy seed reads from frame"),
+            params(42)
+        );
+        let legacy_over = RenderInput {
+            frame: 65_536,
+            ..legacy
+        };
+        let err = ImageParams::from_input(&legacy_over)
+            .expect_err("legacy over-bound seed refuses whole");
+        assert_eq!(err.code, crate::jobs::INVALID_INTENTION);
+        assert!(
+            err.message
+                .contains("seed 65536 exceeds the v1 executable range 0..=65535"),
+            "{}",
+            err.message
+        );
+        // Over-bound evolved wire values past u32 refuse whole
+        // with exact digits — never rounded to ...992, never
+        // truncated into the bound.
+        for value in [9_007_199_254_740_993u64, u64::MAX] {
+            let mut wire = params(42).to_input();
+            wire.seed = Some(crate::jobs::ExecutableSeed(value));
+            let err = ImageParams::from_input(&wire)
+                .expect_err("over-u32 wire seed refuses whole");
+            assert_eq!(err.code, crate::jobs::INVALID_INTENTION);
+            assert!(
+                err.message.contains(&value.to_string()),
+                "exact digits survive: {}",
+                err.message
+            );
+        }
     }
 
     #[test]

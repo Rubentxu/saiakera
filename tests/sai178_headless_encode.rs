@@ -51,6 +51,7 @@ fn open(dir: &Path) -> saiakera::jobs::JobStore {
 
 fn encode_input() -> RenderInput {
     RenderInput {
+        seed: None,
         frame: 0,
         count: 24,
         fps: 24,

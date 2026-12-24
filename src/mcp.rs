@@ -773,6 +773,7 @@ impl Config {
             count: args.count,
             fps: args.fps,
             end_cm: args.end_cm,
+            seed: args.seed.map(crate::jobs::ExecutableSeed),
         };
         let digest = crate::jobs::input_digest(&input);
         if let Some(declared) = &args.input_digest
@@ -1210,7 +1211,7 @@ struct ComfyRecipePlanArgs {
     negative_prompt: Option<String>,
     /// Checkpoint filename in the server catalog.
     model: String,
-    /// KSampler seed (`0..=65535` in v1; default 42).
+    /// KSampler seed (`0..=65535` in v1, generative seed field; default 42).
     seed: Option<u32>,
     /// Sampling steps (default 20).
     steps: Option<u32>,
@@ -1328,6 +1329,11 @@ struct JobSubmitArgs {
     fps: u16,
     /// Declared camera end in centimeters.
     end_cm: u16,
+    /// Generative seed field (SAI-252, media route only):
+    /// `0..=65535` in v1; omitted on cinematic and legacy
+    /// media inputs. Over-bound values refuse whole at job
+    /// validation with a seed-named diagnostic.
+    seed: Option<u64>,
     /// Declared input digest, if the client computed one.
     input_digest: Option<String>,
     /// Reserved quota amount (integer of the declared unit).
@@ -5536,6 +5542,7 @@ fn tools_list(jobs: Option<JobActions>) -> Value {
                         "count": {"type": "integer", "minimum": 1, "maximum": 65535},
                         "fps": {"type": "integer", "minimum": 1, "maximum": 65535},
                         "end_cm": {"type": "integer", "minimum": 0, "maximum": 65535},
+                        "seed": {"type": "integer", "minimum": 0, "maximum": 65535},
                         "input_digest": {"type": "string"},
                         "quota_amount": {"type": "integer", "minimum": 1},
                         "quota_unit": {"type": "string"},

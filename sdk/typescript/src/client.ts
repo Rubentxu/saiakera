@@ -117,7 +117,7 @@ import {
   BatchRequestWire,
   planBatch,
 } from "./batch.js";
-import { Seed, assertExecutableSeed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
+import { EXECUTABLE_SEED_MAX, Seed, assertExecutableSeed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
 import { assertExecutableRecipeSeed } from "./media-recipe.js";
 import type { Film as FilmDocument } from "./generated.js";
 import {
@@ -382,12 +382,24 @@ export interface JobAmount {
   unit: string;
 }
 
-/** Declared render input of a job: one view's clock coordinates. */
+/**
+ * Declared render input of a job: one view's clock coordinates
+ * plus, on the generative (media) route only, the seed in its
+ * own field (SAI-252).
+ */
 export interface JobRenderInput {
+  /** Cinematic view-clock frame (0..=65535); no generative meaning. */
   frame: number;
   count: number;
   fps: number;
   endCm: number;
+  /**
+   * Generative seed (media route): 0..=65535 in v1, carried by
+   * its own field — never by `frame`. Absent on cinematic
+   * inputs and on legacy v1 media inputs, whose seed the media
+   * backend still reads from `frame`.
+   */
+  seed?: number;
 }
 
 /** Durable rendered draft evidence (never a valid product alone). */
@@ -546,8 +558,10 @@ export interface ComfyBlueprintComposeOptions
  * they substitute the sentinels; for a concrete graph they
  * must name the same material the graph literals spell.
  * The seed crosses as exact decimal text, but the v1 job
- * input still caps it at 0..=65535 (declared limit: graph
- * validation preserves u64, job submission refuses beyond).
+ * input's generative seed field still caps it at 0..=65535
+ * (declared limit: graph validation preserves u64, job
+ * submission refuses beyond; the cinematic `frame` clock
+ * carries no seed meaning since SAI-252).
  * SAI-245: that cap is enforced here, before any transport
  * run — a seed above 65535 throws the stable
  * `seed_out_of_range` locally; exact u64 seeds remain valid
@@ -565,8 +579,9 @@ export interface ComfyImageSubmitRequest {
   /** Classifier-free guidance scale. */
   cfg?: number;
   /**
-   * Exact u64 seed; v1 job submission caps it at 0..=65535.
-   * Above the cap `comfySubmitImage` refuses locally with
+   * Exact u64 seed; v1 job submission caps it at 0..=65535 in
+   * the dedicated generative seed field (SAI-252). Above the
+   * cap `comfySubmitImage` refuses locally with
    * `seed_out_of_range` before sending (SAI-245); validate a
    * wider exact seed at graph level instead.
    */
@@ -1430,6 +1445,20 @@ export class SaiakeraClient {
     submission: JobSubmission,
     options: JobCallOptions & { run?: boolean } = {},
   ): Promise<JobSubmitResult> {
+    // SAI-252: the generative seed field is refused whole,
+    // before any transport run, with the stable
+    // `seed_out_of_range` code (Rust re-checks at parse).
+    const inputSeed = submission.input.seed;
+    if (
+      inputSeed !== undefined &&
+      (!Number.isSafeInteger(inputSeed) || inputSeed < 0 || BigInt(inputSeed) > EXECUTABLE_SEED_MAX)
+    ) {
+      throw new SaiakeraInputError(
+        "seed_out_of_range",
+        `seed ${String(inputSeed)} exceeds the v1 executable range 0..=65535 (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=65535 — nothing was sent`,
+        "seed",
+      );
+    }
     const dir = this.#jobsDirOrThrow(options);
     const args = [
       "job",
@@ -1442,6 +1471,7 @@ export class SaiakeraClient {
       `--count=${submission.input.count}`,
       `--fps=${submission.input.fps}`,
       `--end-cm=${submission.input.endCm}`,
+      ...(inputSeed === undefined ? [] : [`--seed=${inputSeed}`]),
       `--quota=${submission.quota.amount}:${submission.quota.unit}`,
       `--expires=${submission.expiresOn}`,
       ...this.#jobCommonFlags(options),
@@ -1910,10 +1940,11 @@ export class SaiakeraClient {
    * stdin. Quota, idempotency, grants and scoped cancellation
    * are the job contract's; an ambiguous submit reconciles by
    * deterministic client id instead of resending. The v1 seed
-   * cap (0..=65535) is refused here, before any transport
-   * run, with the stable `seed_out_of_range` code (SAI-245) —
-   * never rounded, never truncated; Rust re-checks the same
-   * bound as the executing authority.
+   * cap (0..=65535, generative seed field since SAI-252) is
+   * refused here, before any transport run, with the stable
+   * `seed_out_of_range` code (SAI-245) — never rounded, never
+   * truncated; Rust re-checks the same bound as the executing
+   * authority.
    */
   async comfySubmitImage(
     request: ComfyImageSubmitRequest,
@@ -1996,6 +2027,26 @@ export class SaiakeraClient {
   }
 }
 
+/**
+ * The generative seed field of a job view input (SAI-252), if
+ * the wire carries one. `protectBigIntegers` quotes `"seed"`
+ * values before parsing, so the field may arrive as a decimal
+ * string; both forms must be a safe integer inside the v1
+ * executable range — anything else is a transport contract
+ * break, never a rounded value. Absent stays absent (cinematic
+ * and legacy media inputs).
+ */
+function jobSeedFromWire(value: unknown): { seed?: number } {
+  if (value === undefined) return {};
+  const exact = seedFromField(value);
+  if (exact === undefined || exact > EXECUTABLE_SEED_MAX) {
+    throw new SaiakeraTransportError(
+      `job input seed ${String(value)} is outside the v1 executable range 0..=65535`,
+    );
+  }
+  return { seed: Number(exact) };
+}
+
 function jobAmountFromWire(record: Record<string, unknown>, what: string): JobAmount {
   // The published Amount wire spells cantidad/unidad.
   const amount = record["cantidad"] ?? record["amount"];
@@ -2061,6 +2112,7 @@ function jobViewFromWire(value: Record<string, unknown>): JobStatusView {
       count: numberField(inputRaw, "count", "job input"),
       fps: numberField(inputRaw, "fps", "job input"),
       endCm: numberField(inputRaw, "end_cm", "job input"),
+      ...jobSeedFromWire(inputRaw["seed"]),
     },
     inputDigest: stringField(value, "input_digest", "job view"),
     quota: jobAmountFromWire(quotaRaw, "job quota"),

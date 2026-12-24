@@ -21,9 +21,9 @@
 // Graph-level integer seeds are exact `bigint` (`Seed`):
 // `workflowJson()` emits the raw decimal token, so
 // 9007199254740993 never rounds through a double. The v1 job
-// submission path still caps the seed through the shared job
-// input (0..=65535, declared in client.ts) — validation and
-// composition preserve u64; submission refuses beyond v1.
+// submission path still caps the seed in its own generative
+// field (0..=65535, declared in client.ts; SAI-252) — validation
+// and composition preserve u64; submission refuses beyond v1.
 
 import { SaiakeraError, SaiakeraInputError } from "./errors.js";
 import { Seed, seedFromNumber } from "./seed.js";

@@ -49,6 +49,7 @@ fn open(dir: &Path) -> saiakera::jobs::JobStore {
 
 fn input() -> RenderInput {
     RenderInput {
+        seed: None,
         frame: 72,
         count: 960,
         fps: 24,

@@ -1141,6 +1141,7 @@ fn no_hook() -> impl FnMut(ExecPoint) -> Result<(), JobError> {
 
 fn job_intention(key: &str, base_revision: &str, frame: u32) -> JobIntention {
     let input = RenderInput {
+        seed: None,
         frame,
         count: 960,
         fps: 24,
@@ -1560,6 +1561,7 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
         &source_before,
         &profile,
         RenderInput {
+            seed: None,
             frame: panel.shot_range[0],
             count: total_frames as u32,
             fps: 24,

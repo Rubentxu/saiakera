@@ -88,6 +88,12 @@ function handles(): void {
   void seedFromWire("9007199254740992");
   // Exact graph seeds stay u64 (above); the executable v1
   // contract is earned explicitly and flows where a Seed does.
+  // SAI-252: ExecutableSeed is nominal — a plain Seed does not
+  // type-check as one (the @ts-expect-error below fails the
+  // fixture if the brand ever stops distinguishing them).
+  // @ts-expect-error a plain Seed is not an ExecutableSeed; earn it via executableSeed/assertExecutableSeed
+  const unproven: ExecutableSeed = seed;
+  void unproven;
   const executable: ExecutableSeed = executableSeed(65535n);
   const checked: ExecutableSeed = assertExecutableSeed(executable);
   const submitSeed: Seed = checked;

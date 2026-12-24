@@ -649,6 +649,7 @@ fn frames(value: u64) -> Amount {
 fn submit_comfy_job(store_dir: &Path, key: &str, expires_on: &str, submit_date: &str) {
     let jobs = JobStore::open(store_dir.to_path_buf(), "project-x", frames(1_000)).unwrap();
     let input = RenderInput {
+        seed: None,
         frame: 1,
         count: 10,
         fps: 24,

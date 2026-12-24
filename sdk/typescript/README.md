@@ -576,13 +576,18 @@ validates against live describe cards instead, and
 with `unknown` requirements. Seeds are exact `bigint` at
 graph level (`workflowJson()` emits raw decimal tokens);
 the v1 job submission path still caps seeds at
-`0..=65535` — declared, never rounded. The typed submission
-seams enforce that cap before sending: `comfySubmitImage`
-throws the stable `seed_out_of_range` and `comfyRecipePlan`
-`comfy_recipe_invalid_request` locally, with zero transport
-runs, while exact u64 seeds stay valid for graph authoring
-and validation (`executableSeed`/`EXECUTABLE_SEED_MAX` in
-`src/seed.ts` name the executable contract). See
+`0..=65535` in the seed's own generative field — declared,
+never rounded, and independent of the cinematic `frame`
+clock (SAI-252; legacy inputs without the field keep the
+reading `seed <- frame` in the media backend only). The typed
+submission seams enforce that cap before sending:
+`comfySubmitImage` throws the stable `seed_out_of_range` and
+`comfyRecipePlan` `comfy_recipe_invalid_request` locally,
+with zero transport runs, while exact u64 seeds stay valid
+for graph authoring and validation (`executableSeed`/
+`EXECUTABLE_SEED_MAX` in `src/seed.ts` name the executable
+contract; `ExecutableSeed` is a branded type there, so a
+plain `Seed` does not type-check as one). See
 `examples/comfy-workflow.mjs` for a runnable consumer.
 
 ## Comfy blueprint import and composition (SAI-229)

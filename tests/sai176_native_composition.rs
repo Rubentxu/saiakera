@@ -914,6 +914,7 @@ fn sai176_ac3_camera_palette_recover_cancel_and_unsupported() {
         "revision-sai176-v1",
         &profile,
         RenderInput {
+            seed: None,
             frame: 0,
             count: 24,
             fps: 24,

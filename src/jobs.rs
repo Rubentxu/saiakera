@@ -146,8 +146,9 @@ use crate::budget::Amount;
 use crate::calendar::is_valid_date;
 use crate::operation::{OperationContext, OperationError, OperationRegistry, ResourceAllowance};
 use crate::publish;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -318,14 +319,94 @@ fn check_date(date: &str, path: &str) -> Result<(), JobError> {
     }
 }
 
+/// A generative (KSampler) seed already declared for the v1
+/// executable job input (SAI-252). This is a distinct type from
+/// the cinematic frame numbers on purpose: the compiler keeps a
+/// validated seed apart from a view-clock coordinate, so a
+/// `frame` value can never be passed where a seed belongs (or
+/// the reverse) without an explicit conversion. The v1
+/// executable bound stays `0..=65535` (the SAI-245 declared
+/// limit), but it is now owned by this seed field — not borrowed
+/// from the `frame` clock. Exact `u64` seeds remain valid in
+/// graph authoring/validation; only submission through the job
+/// input is capped. The wrapped value is `u64` so an
+/// over-bound wire value (65536, 2^53+1, `u64::MAX`) is refused
+/// whole by validation, never truncated into a narrower type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ExecutableSeed(pub u64);
+
+// The published schema is the v1 executable range itself
+// (`u16`-bounded integer, inlined like the other transparent
+// handles): the `u64` storage exists so over-bound wire values
+// reach validation whole and refuse with the seed-named
+// diagnostic instead of failing an opaque deserialization cap.
+impl JsonSchema for ExecutableSeed {
+    fn inline_schema() -> bool {
+        true
+    }
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ExecutableSeed")
+    }
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        u16::json_schema(generator)
+    }
+}
+
+impl ExecutableSeed {
+    /// Largest seed the v1 executable job input accepts.
+    pub const MAX: u64 = u16::MAX as u64;
+
+    /// Builds an executable seed, refusing every value above
+    /// [`Self::MAX`] whole (stable [`INVALID_INTENTION`] code,
+    /// seed-named path) — never truncated or rounded.
+    pub fn new(value: u64) -> Result<Self, JobError> {
+        if value > Self::MAX {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                format!(
+                    "seed {value} exceeds the v1 executable range 0..=65535 (generative seed field); \
+                     exact u64 seeds stay valid in graph authoring and validation, but \
+                     submission needs a seed within 0..=65535 — nothing was submitted"
+                ),
+                "seed",
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// The wrapped seed value.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<ExecutableSeed> for u64 {
+    fn from(seed: ExecutableSeed) -> u64 {
+        seed.0
+    }
+}
+
 /// The declared render input: one view of the local scene.
 /// `frame`/`count` are the view-clock coordinates
 /// (`scene::View::new`), `fps` its rate and `end_cm` the camera
 /// end in centimeters. The input digest binds exactly this.
+///
+/// `seed` (SAI-252) is the generative route's own parameter,
+/// separate from the cinematic clock: on the evolved media
+/// route it carries the KSampler seed in
+/// [`ExecutableSeed::MAX`] range while `frame` stays a pure
+/// view-clock coordinate with no generative meaning. It is
+/// `None` on cinematic routes and on legacy v1 media inputs
+/// written before this field existed; only the legacy media
+/// reading ([`RenderInput::generative_seed`]) falls back to
+/// `frame` in that case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderInput {
-    /// Frame index inside the declared count.
+    /// Frame index inside the declared count (cinematic view
+    /// clock, `0..=65535`; no generative meaning on the evolved
+    /// media route).
     pub frame: u32,
     /// Total frames of the declared clip.
     pub count: u32,
@@ -333,6 +414,12 @@ pub struct RenderInput {
     pub fps: u16,
     /// Camera end in centimeters.
     pub end_cm: u16,
+    /// Generative seed for the media route (own field,
+    /// `0..=65535` in v1). Absent (`None`, omitted on the wire)
+    /// on cinematic inputs and on legacy v1 media inputs, whose
+    /// seed the legacy media reading takes from `frame`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<ExecutableSeed>,
 }
 
 impl RenderInput {
@@ -358,20 +445,61 @@ impl RenderInput {
                 format!("{path}.fps"),
             ));
         }
+        // SAI-252: the generative seed bound is owned by the
+        // seed field itself, refused whole with a seed-named
+        // path — before any effect, never truncated. A seed
+        // smuggled in through the raw constructor or straight
+        // off the wire meets the same stable refusal here.
+        if let Some(seed) = self.seed
+            && seed.get() > ExecutableSeed::MAX
+        {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                format!(
+                    "seed {} exceeds the v1 executable range 0..=65535 (generative seed field); \
+                     exact u64 seeds stay valid in graph authoring and validation, but \
+                     submission needs a seed within 0..=65535 — nothing was submitted",
+                    seed.get()
+                ),
+                format!("{path}.seed"),
+            ));
+        }
         Ok(())
+    }
+
+    /// The generative seed this input declares for the media
+    /// route: the dedicated `seed` field when present (the
+    /// evolved route, where `frame` carries no generative
+    /// meaning), otherwise the legacy v1 reading `seed = frame`
+    /// (inputs written before the seed field existed). The
+    /// bound is not re-checked here; [`Self::validate`] and the
+    /// media parameter validation refuse over-bound values
+    /// whole before any effect.
+    pub fn generative_seed(&self) -> u64 {
+        match self.seed {
+            Some(seed) => seed.get(),
+            None => u64::from(self.frame),
+        }
     }
 }
 
 /// Blake3 (lowercase hex) of the canonical input JSON: the
-/// digest a submission binds and a resume re-derives.
+/// digest a submission binds and a resume re-derives. The
+/// `seed` key joins the canonical form only when the field is
+/// present (SAI-252), so cinematic and legacy v1 inputs keep
+/// their exact pre-field digests, while an evolved media input
+/// binds its seed beside — never through — its frame.
 pub fn input_digest(input: &RenderInput) -> String {
-    let bytes = serde_json::json!({
+    let mut canonical = serde_json::json!({
         "frame": input.frame,
         "count": input.count,
         "fps": input.fps,
         "end_cm": input.end_cm,
-    })
-    .to_string();
+    });
+    if let Some(seed) = input.seed {
+        canonical["seed"] = serde_json::json!(seed.get());
+    }
+    let bytes = canonical.to_string();
     blake3::hash(bytes.as_bytes()).to_hex().to_string()
 }
 
@@ -2632,6 +2760,7 @@ mod tests {
 
     fn intention(backend: String) -> JobIntention {
         let input = RenderInput {
+            seed: None,
             frame: 72,
             count: 960,
             fps: 24,
@@ -2651,6 +2780,128 @@ mod tests {
             },
             expires_on: "2026-12-31".to_string(),
         }
+    }
+
+    /// SAI-252: the generative seed is its own field, apart from
+    /// the cinematic frame. Frontier on both routes: the legacy
+    /// reading (no `seed` key) takes the seed from `frame` with
+    /// the exact pre-field digest; the evolved reading takes it
+    /// from the seed field alone, so `frame=24` with
+    /// `seed=65535` is valid and binds a different digest than
+    /// the legacy `frame=65535` input.
+    #[test]
+    fn seed_field_is_separate_from_frame_with_legacy_reading() {
+        // Legacy v1 wire form: no seed key at all.
+        let legacy: RenderInput =
+            serde_json::from_str(r#"{"frame":42,"count":20,"fps":512,"end_cm":512}"#)
+                .expect("legacy input reads");
+        assert_eq!(legacy.seed, None);
+        assert_eq!(legacy.generative_seed(), 42, "legacy seed <- frame");
+        let legacy_digest = blake3::hash(
+            serde_json::json!({"frame":42,"count":20,"fps":512,"end_cm":512})
+                .to_string()
+                .as_bytes(),
+        )
+        .to_hex()
+        .to_string();
+        assert_eq!(
+            input_digest(&legacy),
+            legacy_digest,
+            "cinematic/legacy digest is unchanged by the new field"
+        );
+        assert!(
+            !serde_json::to_string(&legacy)
+                .expect("legacy serializes")
+                .contains("seed"),
+            "absent seed stays absent on the wire"
+        );
+
+        // Evolved route: frame is a pure view-clock coordinate.
+        let evolved = RenderInput {
+            frame: 24,
+            count: 20,
+            fps: 512,
+            end_cm: 512,
+            seed: Some(ExecutableSeed::new(65_535).expect("seed at the bound")),
+        };
+        evolved.validate("intencion.input").expect("evolved input validates");
+        assert_eq!(evolved.generative_seed(), 65_535, "seed no longer rides frame");
+        let wire = serde_json::to_string(&evolved).expect("evolved serializes");
+        assert!(wire.contains(r#""seed":65535"#), "{wire}");
+        let back: RenderInput = serde_json::from_str(&wire).expect("evolved reads back");
+        assert_eq!(back, evolved);
+        let legacy65535 = RenderInput {
+            seed: None,
+            ..evolved
+        };
+        let legacy65535 = RenderInput {
+            frame: 65_535,
+            ..legacy65535
+        };
+        assert_ne!(
+            input_digest(&evolved),
+            input_digest(&legacy65535),
+            "same seed, different route, different bound identity"
+        );
+        // Zero is an exact seed on the evolved route too.
+        let zero = RenderInput {
+            seed: Some(ExecutableSeed::new(0).expect("seed zero")),
+            ..evolved
+        };
+        assert_eq!(zero.generative_seed(), 0);
+        zero.validate("intencion.input").expect("seed zero validates");
+    }
+
+    /// SAI-252 frontier refusal: above the v1 bound the seed is
+    /// refused whole — at the typed constructor and at input
+    /// validation — with the stable code, a seed-named path and
+    /// the exact digits (2^53+1 and u64::MAX never round or
+    /// truncate into the bound).
+    #[test]
+    fn seed_field_refuses_over_bound_values_whole() {
+        for value in [65_536u64, 9_007_199_254_740_993, u64::MAX] {
+            let err = ExecutableSeed::new(value).expect_err("over-bound seed refuses");
+            assert_eq!(err.code, INVALID_INTENTION);
+            assert_eq!(err.path.as_deref(), Some("seed"));
+            assert!(
+                err.message
+                    .contains(&format!("seed {value} exceeds the v1 executable range 0..=65535")),
+                "{}",
+                err.message
+            );
+            // Off the wire the raw value still refuses whole at
+            // validation, path `.seed`, digits intact.
+            let wire = format!(
+                r#"{{"frame":24,"count":20,"fps":512,"end_cm":512,"seed":{value}}}"#
+            );
+            let input: RenderInput = serde_json::from_str(&wire).expect("u64 seed reads");
+            let err = input
+                .validate("intencion.input")
+                .expect_err("over-bound wire seed refuses");
+            assert_eq!(err.code, INVALID_INTENTION);
+            assert_eq!(err.path.as_deref(), Some("intencion.input.seed"));
+            assert!(
+                err.message.contains(&value.to_string()),
+                "exact digits survive: {}",
+                err.message
+            );
+        }
+        assert_eq!(
+            ExecutableSeed::new(65_535).expect("at the bound").get(),
+            65_535
+        );
+        // The cinematic clock bound is untouched by the seed field.
+        let bad_frame = RenderInput {
+            frame: 65_536,
+            count: 20,
+            fps: 512,
+            end_cm: 512,
+            seed: Some(ExecutableSeed::new(42).expect("seed inside")),
+        };
+        let err = bad_frame
+            .validate("intencion.input")
+            .expect_err("frame bound still refuses");
+        assert_eq!(err.path.as_deref(), Some("intencion.input.frame"));
     }
 
     /// SAI-214: a bound backend name mints and parses back,

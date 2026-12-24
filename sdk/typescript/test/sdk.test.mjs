@@ -3149,6 +3149,74 @@ test("executable seed bound refuses before effects while graph seeds stay exact 
   }
 });
 
+// SAI-252: the generative seed is its own job-input field,
+// separate from the cinematic frame. `submitJob` sends
+// `--frame` and `--seed` independently (frame=24 with
+// seed=65535 is valid; seed=65536 refuses before any transport
+// run), and a job view carrying `"seed"` reads it back as a
+// number beside — never through — its frame, while a legacy
+// view without the field stays seedless.
+test("job seed field is separate from frame on the wire (SAI-252)", async () => {
+  const wire = (input) => ({
+    schema: "saiakera.jobs-report.v1",
+    job_id: "job-1",
+    base_id: "base-1",
+    project_id: "project-1",
+    state: "complete",
+    generation: 1,
+    owner: "local-owner",
+    idempotency_key: "k252",
+    base_revision: "rev",
+    backend: "comfy-image-v1+wf-x-mt-y",
+    input,
+    input_digest: "d".repeat(64),
+    quota: { cantidad: 1, unidad: "frames" },
+    expires_on: "2026-12-31",
+    history: [],
+  });
+  const runs = [];
+  let current = wire({ frame: 24, count: 4, fps: 64, end_cm: 64, seed: 65535 });
+  const client = createSaiakeraClient({
+    jobsDir: "jobs-dir",
+    transport: {
+      async run(request) {
+        runs.push(request.args);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify(
+            request.args[1] === "status" ? current : { job: current, created: true },
+          ),
+          stderr: "",
+        };
+      },
+    },
+  });
+  const submission = (seed) => ({
+    idempotencyKey: "k252",
+    baseRevision: "rev",
+    backend: "comfy-image-v1+wf-x-mt-y",
+    input: { frame: 24, count: 4, fps: 64, endCm: 64, seed },
+    quota: { amount: 1, unit: "frames" },
+    expiresOn: "2026-12-31",
+  });
+  const submitted = await client.submitJob(submission(65535));
+  assert.ok(runs[0].includes("--frame=24"), "cinematic frame travels untouched");
+  assert.ok(runs[0].includes("--seed=65535"), "generative seed travels in its own flag");
+  assert.equal(submitted.job.input.frame, 24);
+  assert.equal(submitted.job.input.seed, 65535, "seed reads back beside frame, exact");
+  const before = runs.length;
+  await assert.rejects(
+    client.submitJob(submission(65536)),
+    (error) => error instanceof SaiakeraInputError && error.code === "seed_out_of_range",
+    "seed above the v1 field bound refuses whole",
+  );
+  assert.equal(runs.length, before, "refused with zero transport runs");
+  current = wire({ frame: 42, count: 4, fps: 64, end_cm: 64 });
+  const legacy = await client.jobStatus("job-1");
+  assert.equal(legacy.input.frame, 42);
+  assert.equal(legacy.input.seed, undefined, "legacy view stays seedless on the wire");
+});
+
 test("comfy builder runtime validation mirrors Rust codes with zero execution (AC3)", () => {
   let runs = 0;
   const client = createSaiakeraClient({

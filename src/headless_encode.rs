@@ -4303,6 +4303,7 @@ mod tests {
     fn encode_intention_binds_the_profile_into_the_job_backend() {
         let profile = EncodeProfile::h264_broadcast_24();
         let input = RenderInput {
+            seed: None,
             frame: 0,
             count: 24,
             fps: 24,

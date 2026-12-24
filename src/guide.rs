@@ -8066,12 +8066,14 @@ mod tests {
             base_revision: "revision-sai216-v1".to_string(),
             backend,
             input: RenderInput {
+                seed: None,
                 frame: 0,
                 count: 12,
                 fps: 24,
                 end_cm: 100,
             },
             input_digest: crate::jobs::input_digest(&RenderInput {
+                seed: None,
                 frame: 0,
                 count: 12,
                 fps: 24,
@@ -8458,12 +8460,14 @@ mod tests {
             base_revision: revision.to_string(),
             backend,
             input: RenderInput {
+                seed: None,
                 frame: 0,
                 count: 12,
                 fps: 24,
                 end_cm: 100,
             },
             input_digest: crate::jobs::input_digest(&RenderInput {
+                seed: None,
                 frame: 0,
                 count: 12,
                 fps: 24,

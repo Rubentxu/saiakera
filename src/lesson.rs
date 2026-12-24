@@ -2454,6 +2454,7 @@ impl LessonBackend {
         expires_on: impl Into<String>,
     ) -> crate::jobs::JobIntention {
         let input = crate::jobs::RenderInput {
+            seed: None,
             frame: 0,
             count: FRAMES,
             fps: 24,
