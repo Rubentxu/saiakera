@@ -1,0 +1,322 @@
+{
+  "task": "SAI-263 (DT-04): extract the Media CLI family into a thin adapter module",
+  "base": "origin/main cb3ac15 (branch feat/sai-263)",
+  "entry_commit_note": "This evidence file is committed together with the change it describes; the commit hash is therefore not embedded.",
+  "pattern": "src/media_cli.rs follows src/tools_cli.rs (SAI-223) exactly: `mod media_cli;` declared in the binary root (src/main.rs), single pub(crate) entry run_media, shared helpers (emit, usage_error, today_utc_yyyy_mm_dd, job_amount) stay at the binary root and are imported via super::. No lib.rs change: tools_cli is likewise binary-only, and all saiakera::media_* domain modules were already declared in lib.rs.",
+  "moved_inventory": {
+    "new_file": "src/media_cli.rs (86944 bytes, 1862 lines)",
+    "moved_verbatim_from_main_rs_lines_4643_6479": [
+      "media_config_from (now pub(crate); also used by run_job submit/resume)",
+      "media_blueprint_snapshot",
+      "media_recipe_snapshot",
+      "media_recipe_by_id",
+      "media_deps_requirements",
+      "run_media (now pub(crate); owns doctor/image/catalog/prompt/blueprint/deps/recipe/install/update/models/profiles/package arms and its USAGE const)"
+    ],
+    "verbatim_check": "Moved block (85759 bytes, 1836 lines) is byte-identical to the original in HEAD:src/main.rs except the two pub(crate) qualifiers (verified by script; see commands).",
+    "main_rs_residue": "Only `mod media_cli;` (line 44), dispatch `media_cli::run_media` (line 6621) and two `media_cli::media_config_from` call sites in run_job (lines 4838, 4934). HELP_TEXT untouched; provenance command untouched (future provenance_cli out of scope).",
+    "removed_unused_import": "std::time::Duration in main.rs (its only use was media_config_from, now in media_cli.rs)."
+  },
+  "domain_assessment_AC3": [
+    "No domain decision moved: every media arm still calls the existing saiakera::media_* operations; budgets, readiness, catalog revision and evidence validity stay in media_comfy/media_recipe/media_deps/media_install/media_update/media_models/media_package (lib.rs untouched).",
+    "media_deps_requirements assessed explicitly: it is CLI glue (bounded 4 MiB file read, JSON parse, call to media_comfy import_*, refusal code read back). Its fallback builds unknown-status requirements from raw node types -- presentation of the domain import's refusal, not a new domain rule (derivation and refusal codes stay in media_comfy). Moving it into the library would add public API for a single CLI caller (speculative abstraction, DoD2), so it moved verbatim with the family and is recorded here rather than cemented silently.",
+    "Flag-range refusals inside arms (e.g. seed bound) are pre-existing CLI mirrors, moved verbatim; no new validation added anywhere.",
+    "Other families untouched: git diff on src/main.rs has exactly 5 hunks (imports/mod, block removal, 2 run_job call sites, dispatch)."
+  ],
+  "characterization": {
+    "method": "Binary built from HEAD (before) and from the extracted tree (after); same 25 invocations run with env -u SAIAKERA_COMFY_ENDPOINT, stdout/stderr/exit captured separately per case (capture.sh in probe dir). Determinism verified first: two consecutive before-captures are byte-identical (diff -r empty). After-capture diffed against before with diff -r: empty (byte-identical), per-case hashes below.",
+    "binary_sha256_before": "6379aadf83539f065c3f7bf5215737b85c0f641c9dc0357e1344fd9c171b0b04",
+    "binary_sha256_after": "224a1b9c4b815e1775a81520a6b34ac6ce52e2caeda3d255d67b3b27fc2de838",
+    "cases": [
+      {
+        "case": "help-flag",
+        "exit_before": 0,
+        "exit_after": 0,
+        "stdout_sha256_before": "6bea623ee3ddd3693a21d83e3250f6ec97f17c9b0b91c93e46d5d333d3cc236c",
+        "stdout_sha256_after": "6bea623ee3ddd3693a21d83e3250f6ec97f17c9b0b91c93e46d5d333d3cc236c",
+        "stderr_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "byte_identical": true
+      },
+      {
+        "case": "help",
+        "exit_before": 0,
+        "exit_after": 0,
+        "stdout_sha256_before": "6bea623ee3ddd3693a21d83e3250f6ec97f17c9b0b91c93e46d5d333d3cc236c",
+        "stdout_sha256_after": "6bea623ee3ddd3693a21d83e3250f6ec97f17c9b0b91c93e46d5d333d3cc236c",
+        "stderr_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "byte_identical": true
+      },
+      {
+        "case": "job-comfy-badendpoint",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "553cbb076d3a568bae7e2ef53355834f3654ab7041cb52d256fb5e38c38d3933",
+        "stderr_sha256_after": "553cbb076d3a568bae7e2ef53355834f3654ab7041cb52d256fb5e38c38d3933",
+        "byte_identical": true
+      },
+      {
+        "case": "media-blueprint-missing",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "233a6ac129255d8ff8b3fabb9b9c2543ccbcd2216bcc1aeb054afc8441fcff88",
+        "stderr_sha256_after": "233a6ac129255d8ff8b3fabb9b9c2543ccbcd2216bcc1aeb054afc8441fcff88",
+        "byte_identical": true
+      },
+      {
+        "case": "media-bogus",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "stderr_sha256_after": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "byte_identical": true
+      },
+      {
+        "case": "media-catalog-limit",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "0d3fb79362b7e6b860122358de19117cc84655d92136ab186e0ba0b42d8df15f",
+        "stderr_sha256_after": "0d3fb79362b7e6b860122358de19117cc84655d92136ab186e0ba0b42d8df15f",
+        "byte_identical": true
+      },
+      {
+        "case": "media-deps-missing",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "stderr_sha256_after": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "byte_identical": true
+      },
+      {
+        "case": "media-doctor-bogusflag",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "dd76fe8e43c38307242ca114f8818ed46b900312bfffe1e42dcd021d4431cfae",
+        "stderr_sha256_after": "dd76fe8e43c38307242ca114f8818ed46b900312bfffe1e42dcd021d4431cfae",
+        "byte_identical": true
+      },
+      {
+        "case": "media-doctor-closed",
+        "exit_before": 0,
+        "exit_after": 0,
+        "stdout_sha256_before": "2a13ab2bb8e73fd7bd9dcda19aaf5ebb186e6fa4e4ea7351deb163a9c3039535",
+        "stdout_sha256_after": "2a13ab2bb8e73fd7bd9dcda19aaf5ebb186e6fa4e4ea7351deb163a9c3039535",
+        "stderr_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "byte_identical": true
+      },
+      {
+        "case": "media-doctor-positional",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "stderr_sha256_after": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "byte_identical": true
+      },
+      {
+        "case": "media-empty",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "stderr_sha256_after": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "byte_identical": true
+      },
+      {
+        "case": "media-image-badcfg",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "41e897d20baf910668900a7d7e48afeaa2d0406eaecfc5a5eb87443f16f4c9b8",
+        "stderr_sha256_after": "41e897d20baf910668900a7d7e48afeaa2d0406eaecfc5a5eb87443f16f4c9b8",
+        "byte_identical": true
+      },
+      {
+        "case": "media-image-empty",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "stderr_sha256_after": "1513eadd96033aed8cdf5efe3112084adc7a4699cb36ebf831bc74e22349295f",
+        "byte_identical": true
+      },
+      {
+        "case": "media-image-noprompt",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "e24c3c19f579eb610a9755f74416159e2e7fe007acd064ab2238adb62dfcecd7",
+        "stderr_sha256_after": "e24c3c19f579eb610a9755f74416159e2e7fe007acd064ab2238adb62dfcecd7",
+        "byte_identical": true
+      },
+      {
+        "case": "media-image-seedbound",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "0d6f31f06443f7b99aaf41b07aed231fd8a20462d32a119f9716db69223f5ce3",
+        "stderr_sha256_after": "0d6f31f06443f7b99aaf41b07aed231fd8a20462d32a119f9716db69223f5ce3",
+        "byte_identical": true
+      },
+      {
+        "case": "media-install-status",
+        "exit_before": 0,
+        "exit_after": 0,
+        "stdout_sha256_before": "f375e1ca6404ce21a173cf397f84397b5b46f16c8df4a2e13b6117ce9341dfd0",
+        "stdout_sha256_after": "f375e1ca6404ce21a173cf397f84397b5b46f16c8df4a2e13b6117ce9341dfd0",
+        "stderr_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "byte_identical": true
+      },
+      {
+        "case": "media-models-status",
+        "exit_before": 0,
+        "exit_after": 0,
+        "stdout_sha256_before": "b9a6666870cb95cb30413115bc1bc4ea4d48d428ba2f13f9be5067b48eb905ec",
+        "stdout_sha256_after": "b9a6666870cb95cb30413115bc1bc4ea4d48d428ba2f13f9be5067b48eb905ec",
+        "stderr_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "byte_identical": true
+      },
+      {
+        "case": "media-package-bad",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "05b5e703288a7be4f0a3939e2b83a619fa8bd2b1507e8d4e306bcb7ce23e90f4",
+        "stderr_sha256_after": "05b5e703288a7be4f0a3939e2b83a619fa8bd2b1507e8d4e306bcb7ce23e90f4",
+        "byte_identical": true
+      },
+      {
+        "case": "media-profiles-noprofile",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "0b2c0c5ba8dc9df8a2b0b5a49e90bcf5bdbaac1dc1091ad652b91e354c4cce17",
+        "stderr_sha256_after": "0b2c0c5ba8dc9df8a2b0b5a49e90bcf5bdbaac1dc1091ad652b91e354c4cce17",
+        "byte_identical": true
+      },
+      {
+        "case": "media-prompt-missing",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "233a6ac129255d8ff8b3fabb9b9c2543ccbcd2216bcc1aeb054afc8441fcff88",
+        "stderr_sha256_after": "233a6ac129255d8ff8b3fabb9b9c2543ccbcd2216bcc1aeb054afc8441fcff88",
+        "byte_identical": true
+      },
+      {
+        "case": "media-prompt-stdin",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "36a164190618da0ba4ba2d1ff9383cf9de857fa8852f3836cbd83d05d68bb569",
+        "stderr_sha256_after": "36a164190618da0ba4ba2d1ff9383cf9de857fa8852f3836cbd83d05d68bb569",
+        "byte_identical": true
+      },
+      {
+        "case": "media-recipe-describe-none",
+        "exit_before": 0,
+        "exit_after": 0,
+        "stdout_sha256_before": "2f822b6ecf82d5c497908462dd36920c751ca0540e57bcbbcc9f19bdb0641cc9",
+        "stdout_sha256_after": "2f822b6ecf82d5c497908462dd36920c751ca0540e57bcbbcc9f19bdb0641cc9",
+        "stderr_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "byte_identical": true
+      },
+      {
+        "case": "media-recipe-plan-noprompt",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "9454b4f0e93b414decd6c5ebc0f3c8d012b8fc5c3482e34855724d79afd299d8",
+        "stderr_sha256_after": "9454b4f0e93b414decd6c5ebc0f3c8d012b8fc5c3482e34855724d79afd299d8",
+        "byte_identical": true
+      },
+      {
+        "case": "media-recipe-unknown",
+        "exit_before": 1,
+        "exit_after": 1,
+        "stdout_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_before": "12619be255fb28ecb9b85a9eeb6e2a83c34b527517136c23d6d59d9a201bbf8e",
+        "stderr_sha256_after": "12619be255fb28ecb9b85a9eeb6e2a83c34b527517136c23d6d59d9a201bbf8e",
+        "byte_identical": true
+      },
+      {
+        "case": "version",
+        "exit_before": 0,
+        "exit_after": 0,
+        "stdout_sha256_before": "459bc500fa5d5a2c673055e4d85a73a07fb5ab7352ee165589d6f49d7a59b610",
+        "stdout_sha256_after": "459bc500fa5d5a2c673055e4d85a73a07fb5ab7352ee165589d6f49d7a59b610",
+        "stderr_sha256_before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr_sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "byte_identical": true
+      }
+    ],
+    "diff_before_after": "",
+    "live_server_cases": "NOT_RUN against a real ComfyUI server (none in this environment). Closed-endpoint (127.0.0.1:9) cases above exercise the unavailable/refusal surfaces deterministically. Success paths against a server are covered by the existing fake-transport library tests (cargo test --lib media: 77 passed), not by this CLI battery; they are not claimed as CLI PASS here.",
+    "not_run": [
+      "media doctor/image/catalog/prompt/blueprint/recipe run/install apply/update apply/models download against a live ComfyUI/comfy-cli: NOT_RUN (no server, CPU-only task); closed-endpoint and offline (--catalog=none, status on empty cache) surfaces captured instead.",
+      "job submit/run comfy success + resume through media_cli::media_config_from: NOT_RUN (needs server); bad-endpoint case job-comfy-badendpoint captures the config refusal through run_job."
+    ]
+  },
+  "measurement_AC2": {
+    "main_rs_bytes_before": 621395,
+    "main_rs_bytes_after": 535813,
+    "main_rs_lines_before": 13076,
+    "main_rs_lines_after": 11243,
+    "delta_bytes": -85582,
+    "media_cli_bytes": 86944,
+    "recipe_handler_context": "To touch the `media recipe` handler (match arm \"recipe describe|plan|run\"): before, the arm sat at main.rs line 5596 inside a 621395-byte / 13076-line file; after, at media_cli.rs line 980 inside an 86944-byte / 1862-line family module (-86.0% bytes of context to load). main.rs keeps only the one-line dispatch. Measurement taken on the extraction itself, per task allowance (no probe flag left in the tree)."
+  },
+  "tests": {
+    "cargo test --locked --bin saiakera": "102 passed; 0 failed (includes help_documents_the_discovery_commands over HELP_TEXT)",
+    "cargo test --locked --test sai240_package": "2 passed",
+    "cargo test --locked --test sai231_recipe": "4 passed",
+    "cargo test --locked --test sai233_model_store_cli": "1 passed",
+    "cargo test --locked --test sai243_media_journey": "1 passed",
+    "cargo test --locked --lib media": "77 passed; 889 filtered out",
+    "bash -n scripts/build-media-bundle.sh (SAI-240) / certify-media-journey.sh (SAI-243) / certify-agent-effort.sh (SAI-251)": "OK (untouched, syntax only)",
+    "cargo clippy --locked --bin saiakera": "0 warnings referencing src/main.rs or src/media_cli.rs; 32 pre-existing warnings in the untouched library",
+    "rustfmt": "No new diffs: moved block carries its 13 pre-existing rustfmt diffs verbatim (17 total in original main.rs = 13 in moved block + 4 outside it; after: 13 in media_cli.rs + 4 in main.rs). Reformatting deliberately not done (verbatim extraction)."
+  },
+  "commands": [
+    "cargo build --locked (before: cb3ac15 tree; after: extracted tree)",
+    "capture.sh <binary> <outdir> <cachedir> (25 cases; before twice for determinism, after once; diff -r before after = empty)",
+    "cargo test --locked --bin saiakera",
+    "cargo test --locked --test sai240_package --test sai231_recipe --test sai233_model_store_cli --test sai243_media_journey (run per-target for counts)",
+    "cargo test --locked --lib media",
+    "cargo clippy --locked --bin saiakera",
+    "bash -n scripts/build-media-bundle.sh scripts/certify-media-journey.sh scripts/certify-agent-effort.sh"
+  ],
+  "limits": [
+    "No real ComfyUI server or comfy-cli in this environment: live success paths NOT_RUN as declared above.",
+    "Parallel workers touch main.rs (SAI-260 seed/jobs); this change minimizes main.rs hunks (5) outside the removed block. HELP_TEXT untouched."
+  ]
+}
