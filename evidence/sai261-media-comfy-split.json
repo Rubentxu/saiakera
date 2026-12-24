@@ -1,0 +1,209 @@
+{
+ "schema": "saiakera.sai261-media-comfy-split-evidence.v1",
+ "task": "SAI-261 (DT-02) — Split Comfy catalog and workflow/graph validation out of media_comfy.rs behind the existing facade",
+ "date": "2026-12-24",
+ "base_revision": "9da34c3eeef6e7d5b78ed9816915d0becc9ac9ba (origin/main at task start)",
+ "branch": "feat/sai-261 (worktree saiakera/.worktrees/sai-261, CPU only, no push)",
+ "design": {
+  "summary": "src/media_comfy.rs (8544 lines) keeps module docs, core config/material, bounded HTTP transport, doctor, evidence/sidecar, renderer/submit/reconcile, variations/observation and the unit tests, and becomes the facade: private `mod catalog; mod workflow;` plus `pub use` re-exports. catalog.rs holds SAI-227 (catalog consts/types, pure ComfyCatalogSnapshot + search/describe, ordered-input parsing, live fetch_catalog_snapshot/search_catalog/describe_catalog over the facade transport). workflow.rs holds SAI-228 typed prompt/graph validation (ComfyPromptValidationReport, ComfyGraphRequirements, validate_prompt impl, validate_prompt_catalog) and SAI-229 blueprint import/composition (import_api_prompt/import_visual_workflow + catalog live wrappers, compose_blueprints). Submodules are private (mod, not pub mod): no new public path; pub mod media_comfy and all 138 public names at media_comfy::* unchanged. Transport/execution stay in the facade for SAI-262 (not moved).",
+  "seam": "Pure snapshot + pure validation move verbatim; live fetch stays a thin GET over the facade HttpClient (children see parent-private transport via super::, zero widening needed facade->child). Only catalog->parent/sibling visibility widened internally: CatalogNode + fields, ComfyCatalogSnapshot fields, MODEL_SUFFIXES, node_output_types, raw_string_list are pub(super) (visible in media_comfy + descendants only, never public API). Facade imports catalog::node_output_types for select_output_targets. No consumer file (main.rs/media_cli.rs/discovery.rs/mcp.rs/codemode.rs) touched.",
+  "before": {
+   "files": [
+    "src/media_comfy.rs"
+   ],
+   "lines": 8544,
+   "bytes": 339703,
+   "public_items": 138,
+   "layers_mixed": [
+    "ComfyConfig/ImageParams/material",
+    "bounded HTTP transport",
+    "doctor/evidence/sidecar",
+    "SAI-227 catalog snapshot+search/describe+live fetch",
+    "SAI-228 prompt/graph validation",
+    "SAI-229 blueprint import/compose",
+    "renderer/submit/reconcile",
+    "SAI-236 variations/observation/cache-affinity",
+    "unit tests"
+   ]
+  },
+  "after": {
+   "facade": {
+    "path": "src/media_comfy.rs",
+    "lines": 4501,
+    "bytes": 180048,
+    "role": "module docs + private mod declarations + pub use re-exports (61 names) + core/transport/doctor/evidence/renderer/variations + verbatim unit tests"
+   },
+   "catalog.rs": {
+    "path": "src/media_comfy/catalog.rs",
+    "lines": 1353,
+    "bytes": 51694,
+    "free_public_items": 24,
+    "symbols": [
+     "COMFY_CATALOG_SEARCH_SCHEMA",
+     "COMFY_CATALOG_DESCRIBE_SCHEMA",
+     "MAX_CATALOG_BYTES",
+     "MAX_CATALOG_NODES",
+     "MAX_CATALOG_PAGE",
+     "DEFAULT_CATALOG_PAGE",
+     "MAX_CATALOG_QUERY_BYTES",
+     "MAX_CATALOG_REQUIREMENTS",
+     "MAX_CATALOG_DESCRIBE_INPUTS",
+     "MAX_CATALOG_VALUES",
+     "MAX_CATALOG_DIAGNOSTICS",
+     "ComfyCatalogOptions",
+     "ComfyCatalogSearchRequest",
+     "ComfyCatalogDiagnostic",
+     "ComfyCatalogFlags",
+     "ComfyCatalogEntry",
+     "ComfyCatalogSearchReport",
+     "ComfyCatalogInput",
+     "ComfyCatalogOutput",
+     "ComfyCatalogDescribeReport",
+     "ComfyCatalogSnapshot",
+     "fetch_catalog_snapshot",
+     "search_catalog",
+     "describe_catalog"
+    ]
+   },
+   "workflow.rs": {
+    "path": "src/media_comfy/workflow.rs",
+    "lines": 2757,
+    "bytes": 111606,
+    "free_public_items": 37,
+    "symbols": [
+     "COMFY_PROMPT_VALIDATION_SCHEMA",
+     "COMFY_GRAPH_REQUIREMENTS_SCHEMA",
+     "MAX_PROMPT_DIAGNOSTICS",
+     "MAX_PROMPT_UNRESOLVED",
+     "ComfyPromptDiagnostic",
+     "ComfyGraphNodeRequirement",
+     "ComfyGraphModelRequirement",
+     "ComfyGraphRequirements",
+     "ComfyPromptValidationReport",
+     "validate_prompt_catalog",
+     "COMFY_BLUEPRINT_SCHEMA",
+     "COMFY_BLUEPRINT_COMPOSITION_SCHEMA",
+     "COMFY_BLUEPRINT_FRONTEND_UNSUPPORTED",
+     "COMFY_BLUEPRINT_FRONTEND_FIELD",
+     "COMFY_BLUEPRINT_INVALID_SOURCE",
+     "COMFY_BLUEPRINT_WIDGET_MISMATCH",
+     "COMFY_BLUEPRINT_DANGLING",
+     "COMFY_BLUEPRINT_PORT_UNKNOWN",
+     "COMFY_BLUEPRINT_CONNECTION_INVALID",
+     "COMFY_BLUEPRINT_UNKNOWN_FIELD",
+     "MAX_BLUEPRINT_DIAGNOSTICS",
+     "MAX_BLUEPRINT_SUBGRAPH_DEPTH",
+     "BLUEPRINT_SOURCE_API",
+     "BLUEPRINT_SOURCE_VISUAL",
+     "ComfyBlueprintDiagnostic",
+     "ComfyBlueprintPort",
+     "ComfyBlueprint",
+     "ComfyBlueprintConnection",
+     "ComfyComposedSource",
+     "ComfyBlueprintIdMap",
+     "ComfyComposedBlueprint",
+     "ComfyBlueprintError",
+     "import_api_prompt",
+     "import_visual_workflow",
+     "import_api_prompt_catalog",
+     "import_visual_workflow_catalog",
+     "compose_blueprints"
+    ]
+   },
+   "internal_visibility_only": [
+    "CatalogNode struct+fields -> pub(super)",
+    "ComfyCatalogSnapshot fields (revision/endpoint/nodes/models/input_order/input_order_document_ordered) -> pub(super)",
+    "MODEL_SUFFIXES -> pub(super)",
+    "node_output_types -> pub(super)",
+    "raw_string_list -> pub(super)",
+    "facade: use catalog::node_output_types (private import, not re-exported)"
+   ]
+  },
+  "api_parity": {
+   "old_public_items": 138,
+   "new_public_items": 138,
+   "missing": [],
+   "added": [],
+   "method": "python set compare of ^pub (const|fn|struct|enum|trait|type) names in git show 9da34c3:src/media_comfy.rs (138) vs facade own pub items (77) + names in facade pub use blocks (61); all 24+37 submodule free pub items covered by re-exports; no pub mod added"
+  }
+ },
+ "characterization": {
+  "note": "Identical mandated battery before (9da34c3) and after; zero expectation changes, zero new/removed tests. All legs offline/pure: zero GPU generations for this refactor.",
+  "before": {
+   "cargo test --lib -- media_comfy media_recipe": "33 passed (25 media_comfy::tests + 8 media_recipe::tests by --list count), 941 filtered",
+   "cargo test --test sai225_comfy": "8 passed",
+   "cargo test --test sai227_comfy_catalog": "7 passed",
+   "cargo test --test sai228_workflow": "4 passed",
+   "cargo test --test sai229_blueprint": "4 passed",
+   "cargo test --test sai231_recipe": "4 passed",
+   "cargo test --test sai236_variation": "6 passed"
+  },
+  "after": {
+   "cargo test --lib -- media_comfy media_recipe": "33 passed (25 media_comfy::tests + 8 media_recipe::tests), 941 filtered",
+   "cargo test --test sai225_comfy": "8 passed",
+   "cargo test --test sai227_comfy_catalog": "7 passed",
+   "cargo test --test sai228_workflow": "4 passed",
+   "cargo test --test sai229_blueprint": "4 passed",
+   "cargo test --test sai231_recipe": "4 passed",
+   "cargo test --test sai236_variation": "6 passed",
+   "cargo build --release --locked": "ok, 0 warnings",
+   "cargo check --lib": "ok, 0 warnings"
+  }
+ },
+ "probe_change_measurement": {
+  "probe": "Append the bounded offending literal to the SAI-228 literal type-mismatch diagnostic: format string gains ': got {}' with excerpt(value, 64) (super::excerpt post-split). Applied for real on the monolith (git diff reviewed, cargo test --lib -- prompt_semantic_faults_are_bounded_error_diagnostics green, then git checkout reverted) and re-applied verbatim to src/media_comfy/workflow.rs (diff vs pre-probe copy reviewed, lib 33 + sai228 4 green, then restored byte-identical). NOT kept in the deliverable: pure-split purity (AC3) wins over the marginal message gain; evidence only.",
+  "before_monolith": {
+   "files_touched": 1,
+   "file": "src/media_comfy.rs",
+   "lines_changed": "3 insertions, 2 deletions (git diff --stat: 5 +++--)",
+   "git_diff_bytes": 800,
+   "git_diff_lines": 16,
+   "file_context_lines": 8544,
+   "file_context_bytes": 339703,
+   "edit_line": 3476
+  },
+  "after_split": {
+   "files_touched": 1,
+   "file": "src/media_comfy/workflow.rs",
+   "lines_changed": "3 insertions, 2 deletions (diff -u vs pre-probe copy)",
+   "diff_bytes": 778,
+   "diff_lines": 14,
+   "file_context_lines": 2757,
+   "file_context_bytes": 111606,
+   "edit_line": 547,
+   "note": "post-split form qualifies the facade helper as super::excerpt; no import change needed"
+  },
+  "reading": "Files/changed-lines touched by an intra-validation change are unchanged (honest bound, same shape as SAI-265); the context that must be loaded to make it drops 8544->2757 lines (-68%, 339703->111606 bytes), and the edit site moves from line 3476/8544 to 547/2757. Probe kept: no (reverted both sides).",
+  "reproducible_from": "git show 9da34c3:src/media_comfy.rs | wc -l -c (8544/339703); wc -l -c src/media_comfy/workflow.rs (2757/111606); grep -n 'does not match catalog revision' <file> in both revisions (3476 vs 547)"
+ },
+ "hygiene": {
+  "rustc_warnings": "cargo check --lib and cargo build --release --locked: 0 warnings after removing 4 facade imports orphaned by the move (serde de Visitor/MapAccess/IgnoredAny + Deserializer, now used in catalog.rs).",
+  "clippy": "cargo clippy --lib: 29 warnings total, 0 referencing media_comfy. cargo clippy --lib --tests: 1 warning referencing src/media_comfy.rs:4440 (cloned_ref_to_slice_refs in untouched facade tests) — verbatim line present on base at 9da34c3:8483, pre-existing, not introduced by the split. Global clippy not chased beyond touched files per task.",
+  "rustfmt": "NOT_RUN as a gate: base tree is not fmt-clean globally (stated in task); the move is verbatim (no reformat churn) and only new glue (mod/pub use blocks, submodule headers/imports) was hand-formatted. Recorded NOT_RUN, not PASS.",
+  "full_lib_suite": "NOT_RUN: the mandated battery above (lib media_comfy+media_recipe plus sai225/227/228/229/231/236) covers the touched surface identically before/after; full --lib run was out of the mandated method. Recorded NOT_RUN, not PASS.",
+  "generated_ts": "untouched (no public API/schema change; git status shows only src/media_comfy.rs, src/media_comfy/{catalog,workflow}.rs and this evidence)",
+  "push": "none"
+ },
+ "limits": [
+  "Facade remains 4501 lines: HTTP transport, execution/reconciliation and SAI-236 variations/observation stay for SAI-262 and later; only catalog + workflow validation/blueprint moved, per declared scope.",
+  "workflow.rs (2757 lines) keeps SAI-228 validation and SAI-229 blueprint together because blueprint import reuses validation types/helpers (ComfyGraphRequirements, as_prompt_link, push_unresolved, validate_prompt) and MODEL_SUFFIXES/raw_string_list/node_output_types from catalog; splitting blueprint further was judged speculative for this task.",
+  "fetch_catalog_snapshot/search_catalog/describe_catalog live in catalog.rs but run over the facade's HttpClient via super:: (parent-private transport, no widening); SAI-262 moves the transport itself.",
+  "Unit tests stay verbatim in the facade mod tests (25 tests); test-split was not required by the ACs and would have added risk without changing the measured seams.",
+  "No new public API: submodules private, facade re-exports exactly the former 138 names; only pub(super) internal widening inside the crate."
+ ],
+ "files_changed": [
+  "src/media_comfy.rs (facade: docs/imports cleanup + mod/pub use glue; catalog+workflow sections removed)",
+  "src/media_comfy/catalog.rs (new, SAI-227)",
+  "src/media_comfy/workflow.rs (new, SAI-228+SAI-229)",
+  "evidence/sai261-media-comfy-split.json (this file)"
+ ],
+ "commands_run": [
+  "cargo test --lib -- media_comfy media_recipe  (before: 33 passed; after: 33 passed)",
+  "cargo test --test sai225_comfy --test sai227_comfy_catalog --test sai228_workflow --test sai229_blueprint --test sai231_recipe --test sai236_variation  (before and after: 8/7/4/4/4/6 passed)",
+  "probe before: edit src/media_comfy.rs literal-mismatch message -> cargo test --lib -- prompt_semantic_faults_are_bounded_error_diagnostics (1 passed) -> git checkout revert",
+  "probe after: same edit in src/media_comfy/workflow.rs -> cargo test --lib -- media_comfy media_recipe (33 passed) + cargo test --test sai228_workflow (4 passed) -> restored byte-identical",
+  "cargo check --lib (0 warnings after import cleanup)",
+  "cargo build --release --locked (ok, 0 warnings)",
+  "cargo clippy --lib (0 media_comfy refs) and cargo clippy --lib --tests (1 pre-existing media_comfy.rs:4440 test warning, base-identical)"
+ ]
+}
