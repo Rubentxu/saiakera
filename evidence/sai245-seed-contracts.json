@@ -1,0 +1,147 @@
+{
+  "schema": "saiakera.sai245-evidence.v1",
+  "task": "SAI-245 (A02) — Align authoring and executable seed contracts",
+  "base_revision": "1a27a80 (origin/main at branch start)",
+  "branch": "feat/sai-245 (isolated worktree .worktrees/sai-245), one commit, no push, no publish, CPU only (no GPU, no ComfyUI server)",
+  "date": "2026-12-24",
+  "bound": "v1 executable seed range 0..=65535 (shared job input `frame`); exact graph seeds remain u64",
+  "design": {
+    "discovery_reused": "The bound was already published: Rust recipe descriptor input '0..65535 in v1; default 42' (src/media_recipe.rs, discovery.rs) and the TS README. No schema changed, so sdk/typescript/src/generated.ts was NOT regenerated; check-contracts.mjs PASS against the live binary proves zero schema drift.",
+    "ts_executable_seam": "seed.ts gains EXECUTABLE_SEED_MAX (65535n), the ExecutableSeed name, and assertExecutableSeed/executableSeed throwing SaiakeraInputError code 'seed_out_of_range' (path 'seed') whole — never truncated or rounded. comfySubmitImage calls it before building args/transport; comfyRecipePlan calls assertExecutableRecipeSeed (media-recipe.ts, stable 'comfy_recipe_invalid_request', same message portraitRecipeRequest already published) before any transport run. ExecutableSeed stays runtime-equal to Seed so existing v1 consumers (plain bigint) keep compiling — the check is enforced at the seams regardless.",
+    "ts_graph_seam_unchanged": "ComfyGraphBuilder and textToImageGraph keep exact u64 authoring (existing tests/fixtures pin 9007199254740993n, e.g. fixtures/positive.ts, sdk.test.mjs 'comfy builder preserves u64 seeds'). workflowJson() still emits raw decimal bigint tokens. visit: tightening textToImageGraph instead would have broken that pinned exact-serialization contract and AC3 compatibility.",
+    "rust_execution_seam": "ImageParams::validate (media_comfy.rs) now refuses seed > 65535 with code invalid_intencion, a seed-named actionable message and path comfy.params — this single check covers submit_intention, recipe compile (COMFY_RECIPE_INVALID_REQUEST via params()), recipe run gate, and variation derivation. Previously recipe compile accepted 65536 silently and only the job store refused it late with a frame-named message.",
+    "rust_cli_seam": "main.rs media image / media recipe plan parsed --seed as u64 then u32::try_from, so 65536 slipped past the CLI (generic frame refusal downstream) while >u32::MAX got the seed message. Both now refuse seed > 65535 at parse with the same stable usage_error seed message, before workflow load, compilation, or any store/server contact.",
+    "jobs_backstop_unchanged": "jobs.rs RenderInput::validate (frame/count 0..=65535, invalid_intencion) and JobStore::submit validate-first ordering are unchanged; the v1 job protocol was not widened."
+  },
+  "frontier_matrix": {
+    "values": ["0", "65535", "65536", "9007199254740993 (2^53+1)", "18446744073709551615 (u64::MAX)"],
+    "routes": [
+      {
+        "route": "TS typed execution: comfySubmitImage request.seed (bigint)",
+        "0": "PASS accept, sent as --seed=0",
+        "65535": "PASS accept, sent as --seed=65535",
+        "65536": "PASS refuse seed_out_of_range, zero transport runs",
+        "2^53+1": "PASS refuse seed_out_of_range, zero transport runs",
+        "u64::MAX": "PASS refuse seed_out_of_range, zero transport runs",
+        "evidence": "sdk.test.mjs 'executable seed bound refuses before effects while graph seeds stay exact (SAI-245)' with counting fake transport"
+      },
+      {
+        "route": "TS typed execution: comfyRecipePlan / portraitRecipeRequest seed (number)",
+        "0": "PASS accept, sent as --seed=0",
+        "65535": "PASS accept, sent as --seed=65535",
+        "65536": "PASS refuse comfy_recipe_invalid_request, zero transport runs",
+        "2^53+1": "PASS refuse — a JS number is already the rounded double 9007199254740992 (not safe-integer); refused whole, never narrowed into a plan",
+        "u64::MAX": "PASS refuse — as a JS number it is 2^64, not safe-integer; refused before sending (exact u64 remains available via the bigint graph route)",
+        "evidence": "same SAI-245 test (seed 9007199254740992 number leg) + pre-existing portraitRecipeRequest refusals (seed 70000)"
+      },
+      {
+        "route": "TS exact graph authoring: textToImageGraph + ComfyGraphBuilder.addNodeRaw, workflowJson()",
+        "0": "PASS exact token 0",
+        "65535": "PASS exact token 65535",
+        "65536": "PASS exact token 65536 (authoring/validation only)",
+        "2^53+1": "PASS exact token 9007199254740993, never 9007199254740992",
+        "u64::MAX": "PASS exact token 18446744073709551615 (raw builder leg)",
+        "evidence": "same SAI-245 test foreground loop + pre-existing 'comfy builder preserves u64 seeds' test"
+      },
+      {
+        "route": "Rust library execution: ImageParams::validate/from_input, compile_recipe_plan/validate_recipe_plan",
+        "0": "PASS compiles/binds seed 0 exactly",
+        "65535": "PASS compiles/binds/round-trips seed 65535 exactly",
+        "65536": "PASS refuse invalid_intencion (seed-named message) / comfy_recipe_invalid_request at recipe compile, path params",
+        "2^53+1": "NOT_RUN at this layer — unrepresentable in the typed u32 field by construction; refused at the u64 CLI parse (next route)",
+        "u64::MAX": "NOT_RUN at this layer — same, unrepresentable in u32",
+        "evidence": "media_comfy::tests::image_params_enforce_the_v1_executable_seed_bound, media_recipe::tests::compile_enforces_the_v1_executable_seed_bound"
+      },
+      {
+        "route": "Rust CLI parse: media image --seed / media recipe plan --seed (u64 domain)",
+        "0": "PASS recipe plan compiles seed=0, workflow seed 0 (debug binary probe, snapshot-less)",
+        "65535": "PASS recipe plan compiles seed=65535, workflow seed 65535 (debug binary probe)",
+        "65536": "PASS refuse usage_error 'media image --seed must fit 0..=65535 (v1 job input)' / recipe equivalent, before workflow read or compilation",
+        "2^53+1": "PASS refuse same stable usage_error message and code",
+        "u64::MAX": "PASS refuse same stable usage_error message and code; pre-existing integration test also proves zero server posts",
+        "evidence": "manual probes of the debug binary built from this tree (quoted in the delivery report); tests/sai228_workflow.rs::big_seed_validates_but_v1_job_submission_refuses_without_posting"
+      },
+      {
+        "route": "Rust graph validation: ComfyCatalogSnapshot::validate_prompt (exact u64 preservation)",
+        "0": "PASS (pre-existing coverage)",
+        "65535": "PASS (pre-existing coverage)",
+        "65536": "PASS validates digit-for-digit (graph level; submission still capped above)",
+        "2^53+1": "PASS exact",
+        "u64::MAX": "PASS canonical JSON contains 18446744073709551615",
+        "evidence": "media_comfy::tests::prompt_u64_seed_is_preserved_digit_for_digit + sai228_workflow big-seed test"
+      }
+    ]
+  },
+  "acceptance_criteria": {
+    "AC1_boundary_and_exact_serialization": "PASS — all five values exercised on every applicable route (matrix above); graph serialization preserved digit-for-digit in TS (workflowJson raw bigint tokens) and Rust (canonical JSON u64).",
+    "AC2_reject_before_effects_stable_diagnostic": "PASS — TS seams refuse with zero transport runs (counting fake transport asserted); Rust CLI refuses at parse before workflow/compilation; Rust library refuses in validate/compile before bind/submit; job store still validate-first. No truncation or rounding anywhere: values are refused whole or carried exact.",
+    "AC3_v1_consumers_and_generated_bindings_compatible": "PASS — no schema/generated.ts change (check-contracts PASS, fingerprint fd98f7f5a30a9c81341e35a8ccfc397c6b129791f90bb8951db7f5d7429e50a7, schemas=78); job protocol unchanged; ExecutableSeed is runtime-equal to Seed and request field types are unchanged; full SDK suite (79 tests incl. real-binary legs) passes; positive.ts fixture still typechecks and now also pins the executable-seed names.",
+    "DoD1_evidence_per_criterion": "PASS — this file: matrix per route/value, test names, commands, durations and PASS/FAIL/NOT_RUN counts below.",
+    "DoD2_public_contracts_in_english": "PASS — seed.ts header + JSDoc (EXECUTABLE_SEED_MAX/ExecutableSeed/assertExecutableSeed), client.ts comfySubmitImage/request docs, media-recipe.ts assertExecutableRecipeSeed, SDK README seed paragraph, all in English and naming the stable codes; portable paths unbroken (79/79 TS tests)."
+  },
+  "commands": [
+    {
+      "command": "cargo test --lib -- image_params_enforce_the_v1_executable_seed_bound prompt_u64_seed_is_preserved_digit_for_digit compile_enforces_the_v1_executable_seed_bound compile_snapshot_less",
+      "result": "PASS 4 passed, 0 failed (941 filtered)",
+      "duration": "2m39.584s wall incl. cold compile; 0.01s test runtime"
+    },
+    {
+      "command": "cargo test --lib -- media_comfy media_recipe",
+      "result": "PASS 33 passed, 0 failed (912 filtered)",
+      "duration": "0.145s warm"
+    },
+    {
+      "command": "cargo test --lib -- jobs::",
+      "result": "PASS 5 passed, 0 failed (940 filtered)",
+      "duration": "warm, <1s test runtime"
+    },
+    {
+      "command": "cargo test --test sai228_workflow -- big_seed",
+      "result": "PASS 1 passed, 0 failed — u64::MAX graph validates exact, submitted seed refused containing '65535', server posts = 0",
+      "duration": "4.836s wall incl. bin build check"
+    },
+    {
+      "command": "cargo clippy --lib --tests (message wherever touched lines land)",
+      "result": "PASS on touched lines — 0 warnings whose location falls in the edited ranges of src/media_comfy.rs, src/media_recipe.rs, src/main.rs. Pre-existing baseline warnings on untouched lines remain (38 lib warnings observed); none introduced by this change.",
+      "duration": "1m58.491s cold clippy build"
+    },
+    {
+      "command": "SAIKERA_TSC=$HOME/.asdf/installs/nodejs/24.21.0/bin/tsc tsc -p tsconfig.json && tsc -p tsconfig.check.json (sdk/typescript)",
+      "result": "PASS build + typecheck (incl. fixtures/positive.ts executable-seed usage)",
+      "duration": "<1s each"
+    },
+    {
+      "command": "SAIKERA_BIN=<debug saiakera from this tree> node --test test/sdk.test.mjs",
+      "result": "PASS 79 passed, 0 failed, 0 skipped (real-binary legs ran); new SAI-245 test included",
+      "duration": "40.518s wall"
+    },
+    {
+      "command": "node scripts/check-contracts.mjs --binary <debug saiakera>",
+      "result": "PASS 'contract check PASS fingerprint=fd98f7f5a30a9c81341e35a8ccfc397c6b129791f90bb8951db7f5d7429e50a7 schemas=78'",
+      "duration": "0.680s"
+    },
+    {
+      "command": "debug binary probes: media image/media recipe plan --seed={65536,9007199254740993,18446744073709551615} reject usage_error; recipe plan --seed={0,65535} --catalog=none compile with exact bound workflow seed",
+      "result": "PASS (exact stderr quoted in delivery report)",
+      "duration": "<1s"
+    }
+  ],
+  "not_run": [
+    "Full cargo suite — NOT_RUN per task scope (focal jobs/media_comfy/media_recipe/main-adjacent tests only).",
+    "Live ComfyUI submission with seed 0/65535 — NOT_RUN: no server/GPU in scope (CPU-only task); accepted-path evidence is fake-transport CLI mapping, snapshot-less recipe compile+bind, and the pre-existing mock-server sai228 legs.",
+    "MCP-feature release build / generated.ts regeneration — NOT_RUN/not applicable: no schema touched; check-contracts PASS against the debug binary.",
+    "Concrete-graph literal seed mismatch (workflowJson seed above bound while request.seed in bound) — NOT_RUN as a TS-local scan: Rust submission remains the authority that binds graph material to declared params; this task guards the declared execution seed at every typed seam."
+  ],
+  "changed_files": [
+    "src/media_comfy.rs (ImageParams::validate seed bound + test)",
+    "src/media_recipe.rs (compile bound test; behavior via params())",
+    "src/main.rs (CLI --seed exact-bound parse, both media surfaces)",
+    "sdk/typescript/src/seed.ts (EXECUTABLE_SEED_MAX, ExecutableSeed, assertExecutableSeed/executableSeed)",
+    "sdk/typescript/src/media-recipe.ts (assertExecutableRecipeSeed; portraitRecipeRequest reuses it)",
+    "sdk/typescript/src/client.ts (guards in comfySubmitImage/comfyRecipePlan + docs)",
+    "sdk/typescript/test/sdk.test.mjs (SAI-245 frontier test)",
+    "sdk/typescript/fixtures/positive.ts (executable-seed type usage)",
+    "sdk/typescript/README.md (English contract paragraph)",
+    "evidence/sai245-seed-contracts.json (this file)"
+  ]
+}

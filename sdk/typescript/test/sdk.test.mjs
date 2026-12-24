@@ -3034,6 +3034,121 @@ test("comfy builder preserves u64 seeds and unknown custom fields verbatim (AC2)
   assert.ok(template.requirements.unresolved.length > 0, "dynamic model stays unresolved, never invented");
 });
 
+// SAI-245 (A02): the executable seed contract vs exact graph
+// seeds. Frontier 0 / 65535 / 65536 / 2^53+1 / u64::MAX on
+// every applicable route: the typed execution seams refuse
+// above 65535 before any transport run (zero effects), while
+// graph authoring serializes every u64 digit for digit.
+test("executable seed bound refuses before effects while graph seeds stay exact (SAI-245)", async () => {
+  const U64_MAX = (1n << 64n) - 1n;
+  const outOfRange = (error) =>
+    error instanceof SaiakeraInputError && error.code === "seed_out_of_range";
+  assert.equal(sdk.EXECUTABLE_SEED_MAX, 65535n);
+  assert.equal(sdk.assertExecutableSeed(0n), 0n);
+  assert.equal(sdk.executableSeed(65535n), 65535n);
+  assert.throws(() => sdk.assertExecutableSeed(-1n), /\[0, 2\^64\)/);
+  for (const seed of [65536n, 9007199254740993n, U64_MAX]) {
+    assert.throws(
+      () => sdk.assertExecutableSeed(seed),
+      outOfRange,
+      `seed ${seed} refuses whole with the stable code`,
+    );
+    assert.throws(() => sdk.executableSeed(seed), outOfRange);
+  }
+  // Exact graph serialization is untouched at every frontier
+  // value, through both the typed helper and the raw builder.
+  for (const seed of [0n, 65535n, 9007199254740993n, U64_MAX]) {
+    const graph = sdk.textToImageGraph({
+      prompt: "a red cube",
+      model: "pinned.safetensors",
+      seed,
+    });
+    assert.equal(graph.prompt["3"].inputs.seed, seed);
+    assert.ok(
+      graph.workflowJson().includes(`"seed":${seed.toString(10)}`),
+      "raw decimal token, never rounded or truncated",
+    );
+  }
+  const raw = sdk.ComfyGraphBuilder.fromBindings()
+    .addNodeRaw("3", "GhostSampler", { seed: U64_MAX })
+    .build();
+  assert.equal(raw.prompt["3"].inputs.seed, U64_MAX);
+  assert.ok(raw.workflowJson().includes('"seed":18446744073709551615'));
+
+  const job = {
+    schema: "saiakera.jobs-report.v1",
+    job_id: "job-1",
+    base_id: "base-1",
+    project_id: "project-1",
+    state: "complete",
+    generation: 1,
+    owner: "local-owner",
+    idempotency_key: "k1",
+    base_revision: "rev",
+    backend: "comfy-image-v1+wf-x-mt-y",
+    input: { frame: 42, count: 4, fps: 64, end_cm: 64 },
+    input_digest: "d".repeat(64),
+    quota: { cantidad: 1, unidad: "frames" },
+    expires_on: "2026-12-31",
+    history: [],
+  };
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify(
+            request.args[1] === "image"
+              ? { job, created: true }
+              : { schema: "saiakera.comfy-recipe-plan.v1" },
+          ),
+          stderr: "",
+        };
+      },
+    },
+  });
+  const submit = (seed) =>
+    client.comfySubmitImage(
+      {
+        workflowJson: "{}",
+        prompt: "a red cube",
+        model: "pinned.safetensors",
+        seed,
+        idempotencyKey: "k1",
+        expiresOn: "2026-12-31",
+      },
+      { jobsDir: "/tmp/comfy-store" },
+    );
+  for (const seed of [0n, 65535n]) {
+    const before = runs.length;
+    await submit(seed);
+    assert.equal(runs.length, before + 1, `seed ${seed} submits`);
+    assert.ok(runs[runs.length - 1].args.includes(`--seed=${seed.toString(10)}`));
+  }
+  for (const seed of [65536n, 9007199254740993n, U64_MAX]) {
+    const before = runs.length;
+    await assert.rejects(submit(seed), outOfRange, `seed ${seed} refuses before sending`);
+    assert.equal(runs.length, before, "refused with zero transport runs");
+  }
+  const recipeCode = (error) =>
+    error instanceof SaiakeraInputError && error.code === "comfy_recipe_invalid_request";
+  const plan = (seed) =>
+    client.comfyRecipePlan({ prompt: "a portrait", model: "pinned.safetensors", seed });
+  for (const seed of [0, 65535]) {
+    const before = runs.length;
+    await plan(seed);
+    assert.equal(runs.length, before + 1, `recipe seed ${seed} plans`);
+    assert.ok(runs[runs.length - 1].args.includes(`--seed=${seed}`));
+  }
+  for (const seed of [65536, 9007199254740992]) {
+    const before = runs.length;
+    await assert.rejects(plan(seed), recipeCode, `recipe seed ${seed} refuses before sending`);
+    assert.equal(runs.length, before, "refused with zero transport runs");
+  }
+});
+
 test("comfy builder runtime validation mirrors Rust codes with zero execution (AC3)", () => {
   let runs = 0;
   const client = createSaiakeraClient({

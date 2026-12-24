@@ -104,6 +104,26 @@ export interface MediaRecipeRequest {
 }
 
 /**
+ * Refuse, before any transport run, a recipe seed the v1
+ * executable contract cannot run (SAI-245): anything that is
+ * not a safe-integer `number` in 0..=65535 throws the stable
+ * `comfy_recipe_invalid_request` — the same code and message
+ * Rust publishes for recipe parameters. A `number` past
+ * 2^53 - 1 has already rounded at the call site, so it is
+ * refused here too, never narrowed into the plan. `undefined`
+ * (Rust's default seed 42 applies) always passes.
+ */
+export function assertExecutableRecipeSeed(seed: number | undefined): void {
+  if (seed === undefined) return;
+  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 65535) {
+    throw new SaiakeraInputError(
+      "comfy_recipe_invalid_request",
+      "recipe parameters are invalid: seed must fit 0..=65535 (v1 job input)",
+    );
+  }
+}
+
+/**
  * Resolves one typed portrait request locally, mirroring
  * Rust's recipe defaults and refusal code: an empty prompt
  * or model, a non-integer seed outside 0..=65535, zero steps,
@@ -124,9 +144,7 @@ export function portraitRecipeRequest(
     throw bad("recipe request requires a non-empty `model` (the template binds a checkpoint)");
   }
   const seed = input.seed ?? 42;
-  if (!Number.isInteger(seed) || seed < 0 || seed > 65535) {
-    throw bad("recipe parameters are invalid: seed must fit 0..=65535 (v1 job input)");
-  }
+  assertExecutableRecipeSeed(seed);
   const steps = input.steps ?? 20;
   if (!Number.isInteger(steps) || steps < 1 || steps > 65535) {
     throw bad("recipe parameters are invalid: steps cannot be zero");

@@ -1282,6 +1282,38 @@ mod tests {
     }
 
     #[test]
+    fn compile_enforces_the_v1_executable_seed_bound() {
+        // SAI-245: a recipe plan is an execution contract, so
+        // compile-time authoring refuses the seeds the v1 job
+        // input cannot execute — before any plan exists. 0 and
+        // 65535 bind exactly; 65536 meets the stable recipe
+        // refusal code with the seed named, never a clamped
+        // or rounded value in the bound workflow.
+        let recipe = portrait_recipe();
+        for seed in [0u32, 65_535] {
+            let mut ok = request();
+            ok.seed = seed;
+            let plan = compile_recipe_plan(&recipe, &ok, None, None)
+                .expect("seed inside the v1 bound compiles");
+            assert_eq!(plan.seed, seed);
+            assert_eq!(plan.workflow["3"]["inputs"]["seed"], json!(seed));
+            validate_recipe_plan(&plan, &recipe, None, &[]).expect("gate passes");
+        }
+        let mut over = request();
+        over.seed = 65_536;
+        let err = compile_recipe_plan(&recipe, &over, None, None)
+            .expect_err("seed 65536 cannot compile into an executable plan");
+        assert_eq!(err.code, COMFY_RECIPE_INVALID_REQUEST);
+        assert!(
+            err.message
+                .contains("seed 65536 exceeds the v1 executable range 0..=65535"),
+            "{}",
+            err.message
+        );
+        assert_eq!(err.path.as_deref(), Some("params"));
+    }
+
+    #[test]
     fn compile_with_snapshot_derives_observed_requirements() {
         let recipe = portrait_recipe();
         let snapshot = pinned_snapshot();

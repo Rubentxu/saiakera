@@ -5051,12 +5051,17 @@ fn run_media(args: &[String]) -> Result<bool, Box<dyn Error>> {
             let parse_or = |flag: &str, default: u64| -> Result<u64, Box<dyn Error>> {
                 Ok(parse_u64(flag)?.unwrap_or(default))
             };
-            let seed = u32::try_from(parse_or("--seed", 42)?).map_err(|_| {
-                usage_error(
+            // SAI-245: refuse the exact bound, not the u32 edge —
+            // 65536 must meet the same seed diagnostic as 2^53+1
+            // and u64::MAX, before the workflow is even read.
+            let seed_value = parse_or("--seed", 42)?;
+            if seed_value > u64::from(u16::MAX) {
+                return Err(usage_error(
                     "media image --seed must fit 0..=65535 (v1 job input)".to_string(),
                     "media",
-                )
-            })?;
+                ));
+            }
+            let seed = u32::try_from(seed_value).expect("seed bounded to 0..=65535 above");
             let to_u16 = |value: u64, flag: &str| -> Result<u16, Box<dyn Error>> {
                 u16::try_from(value)
                     .map_err(|_| usage_error(format!("media {flag} is out of range"), "media"))
@@ -5719,17 +5724,21 @@ fn run_media(args: &[String]) -> Result<bool, Box<dyn Error>> {
                         usage_error("media recipe plan --cfg is invalid".to_string(), "media")
                     })?,
                 };
+                // SAI-245: same exact bound as `media image` —
+                // refused at parse, before any compilation.
+                let recipe_seed_value = parse_or("--seed", 42)?;
+                if recipe_seed_value > u64::from(u16::MAX) {
+                    return Err(usage_error(
+                        "media recipe plan --seed must fit 0..=65535 (v1 job input)"
+                            .to_string(),
+                        "media",
+                    ));
+                }
                 let request = saiakera::media_recipe::ComfyRecipeRequest {
                     prompt,
                     negative_prompt: get(&["--negative"]).unwrap_or_default(),
                     model,
-                    seed: u32::try_from(parse_or("--seed", 42)?).map_err(|_| {
-                        usage_error(
-                            "media recipe plan --seed must fit 0..=65535 (v1 job input)"
-                                .to_string(),
-                            "media",
-                        )
-                    })?,
+                    seed: u32::try_from(recipe_seed_value).expect("seed bounded to 0..=65535 above"),
                     steps: u32::try_from(parse_or("--steps", 20)?).map_err(|_| {
                         usage_error(
                             "media recipe plan --steps is out of range".to_string(),

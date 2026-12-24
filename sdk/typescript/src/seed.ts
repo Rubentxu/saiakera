@@ -19,13 +19,74 @@
 // Unsafe `number` inputs are rejected, never rounded: a caller
 // holding the double 9007199254740992 must say so with
 // `9007199254740992n` if that exact value is what they mean.
+//
+// Two seed contracts coexist, and SAI-245 keeps them distinct:
+//
+// - Graph authoring (`Seed`, below): exact u64. A composed
+//   graph preserves every digit (`workflowJson()` emits the
+//   raw decimal token), so 2^53+1 and 2^64-1 author and
+//   validate exactly.
+// - Execution (`ExecutableSeed`): the v1 job input carries
+//   the seed through its shared view clock (`frame`), capped
+//   at 0..=65535 on every execution surface (job submission,
+//   recipe compile/run). `assertExecutableSeed` refuses
+//   anything beyond that bound whole — never truncated, never
+//   rounded — with the stable `seed_out_of_range` code, before
+//   any transport run or other effect. The execution-bound
+//   client seams (`comfySubmitImage`, `comfyRecipePlan`) call
+//   it up front; graph builders never do.
 
-import { SaiakeraError } from "./errors.js";
+import { SaiakeraError, SaiakeraInputError } from "./errors.js";
 
 const U64_MAX = (1n << 64n) - 1n;
 
 /** A seed as an exact TypeScript bigint in `[0, 2^64)`. */
 export type Seed = bigint;
+
+/**
+ * Largest seed the v1 executable job input accepts. The same
+ * bound Rust declares for the shared input (`frame` in the v1
+ * view clock, 0..=65535; recipe descriptor input "0..65535 in
+ * v1"). Graph authoring is not capped by it — see the header.
+ */
+export const EXECUTABLE_SEED_MAX: bigint = 65535n;
+
+/**
+ * A `Seed` already proven inside the v1 executable range
+ * 0..=65535. The name carries the contract; the runtime value
+ * stays a plain bigint so existing v1 consumers holding a
+ * `Seed` remain compatible — construct through
+ * `executableSeed`/`assertExecutableSeed` to earn the type,
+ * and the execution-bound client methods re-check regardless.
+ */
+export type ExecutableSeed = Seed;
+
+/**
+ * Refuse, whole and before any effect, every seed the v1
+ * executable contract cannot run: values above 65535 throw
+ * `SaiakeraInputError` with the stable `seed_out_of_range`
+ * code, naming the value, the bound and the exact-graph
+ * alternative (author/validate the u64 seed in the graph;
+ * submit only within 0..=65535). Values outside `[0, 2^64)`
+ * or not bigint at all keep the `invalid_seed` refusal from
+ * the exact codec. Nothing is truncated or rounded.
+ */
+export function assertExecutableSeed(seed: Seed): ExecutableSeed {
+  assertU64(seed);
+  if (seed > EXECUTABLE_SEED_MAX) {
+    throw new SaiakeraInputError(
+      "seed_out_of_range",
+      `seed ${seed.toString(10)} exceeds the v1 executable range 0..=65535 (shared job input); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=65535 — nothing was sent`,
+      "seed",
+    );
+  }
+  return seed;
+}
+
+/** Validate a seed for execution and return it as `ExecutableSeed`. */
+export function executableSeed(seed: Seed): ExecutableSeed {
+  return assertExecutableSeed(seed);
+}
 
 function assertU64(seed: bigint): bigint {
   if (typeof seed !== "bigint" || seed < 0n || seed > U64_MAX) {

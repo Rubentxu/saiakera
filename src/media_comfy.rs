@@ -517,6 +517,21 @@ impl ImageParams {
             message: message.to_string(),
             path: Some("comfy.params".to_string()),
         };
+        // SAI-245: the executable seed bound is enforced here,
+        // at every execution-bound seam (submit, recipe compile
+        // and run, variation derivation), never by narrowing —
+        // the value is refused whole, before any effect. Exact
+        // u64 seeds remain valid in graph authoring/validation
+        // (`validate_prompt`); only submission through this
+        // shared v1 job input is capped (`frame`, 0..=65535).
+        if self.seed > u32::from(u16::MAX) {
+            return Err(bad(&format!(
+                "seed {} exceeds the v1 executable range 0..=65535 (shared job input); \
+                 exact u64 seeds stay valid in graph authoring and validation, but \
+                 submission needs a seed within 0..=65535 — nothing was submitted",
+                self.seed
+            )));
+        }
         if self.steps == 0 {
             return Err(bad("steps cannot be zero"));
         }
@@ -7960,6 +7975,53 @@ mod tests {
             height: 64,
         };
         assert_eq!(params.to_input().frame, 42);
+    }
+
+    #[test]
+    fn image_params_enforce_the_v1_executable_seed_bound() {
+        // SAI-245: the execution-bound seed contract, at the
+        // exact frontier. 0 and 65535 pass untouched; 65536 is
+        // refused whole (never truncated or clamped) with the
+        // stable invalid-intention code and a seed-named,
+        // actionable message. Values past u32 (2^53+1,
+        // u64::MAX) are unrepresentable in this typed field at
+        // all — the CLI parse refuses them in the same bound
+        // (see `main.rs`), and graph-level exactness above
+        // stays untouched.
+        let params = |seed: u32| ImageParams {
+            seed,
+            steps: 4,
+            width: 64,
+            height: 64,
+        };
+        for seed in [0u32, 65_535] {
+            params(seed)
+                .validate()
+                .expect("seed inside the bound executes");
+            assert_eq!(
+                ImageParams::from_input(&params(seed).to_input())
+                    .expect("seed inside the bound reads back"),
+                params(seed),
+                "seed {seed} round-trips the shared input exactly"
+            );
+        }
+        let err = params(65_536).validate().expect_err("seed 65536 refuses");
+        assert_eq!(err.code, crate::jobs::INVALID_INTENTION);
+        assert!(
+            err.message
+                .contains("seed 65536 exceeds the v1 executable range 0..=65535"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("exact u64 seeds stay valid in graph authoring"),
+            "{}",
+            err.message
+        );
+        let err = ImageParams::from_input(&params(65_536).to_input())
+            .expect_err("the bound holds through the shared input too");
+        assert_eq!(err.code, crate::jobs::INVALID_INTENTION);
     }
 
     #[test]

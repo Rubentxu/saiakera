@@ -114,7 +114,8 @@ import {
   BatchRequestWire,
   planBatch,
 } from "./batch.js";
-import { Seed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
+import { Seed, assertExecutableSeed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
+import { assertExecutableRecipeSeed } from "./media-recipe.js";
 import type { Film as FilmDocument } from "./generated.js";
 import {
   CompareOptionsInput,
@@ -544,6 +545,10 @@ export interface ComfyBlueprintComposeOptions
  * The seed crosses as exact decimal text, but the v1 job
  * input still caps it at 0..=65535 (declared limit: graph
  * validation preserves u64, job submission refuses beyond).
+ * SAI-245: that cap is enforced here, before any transport
+ * run — a seed above 65535 throws the stable
+ * `seed_out_of_range` locally; exact u64 seeds remain valid
+ * for graph authoring/validation only.
  */
 export interface ComfyImageSubmitRequest {
   /** Exact graph document (concrete or sentinel template). */
@@ -556,7 +561,12 @@ export interface ComfyImageSubmitRequest {
   model?: string;
   /** Classifier-free guidance scale. */
   cfg?: number;
-  /** Exact u64 seed; v1 job submission caps it at 0..=65535. */
+  /**
+   * Exact u64 seed; v1 job submission caps it at 0..=65535.
+   * Above the cap `comfySubmitImage` refuses locally with
+   * `seed_out_of_range` before sending (SAI-245); validate a
+   * wider exact seed at graph level instead.
+   */
   seed?: Seed;
   steps?: number;
   width?: number;
@@ -1673,6 +1683,9 @@ export class SaiakeraClient {
     request: MediaRecipeRequestInput,
     options: ComfyRecipePlanOptions = {},
   ): Promise<ComfyRecipePlan> {
+    // SAI-245: the v1 executable seed bound is refused here,
+    // before any transport run (Rust re-checks at compile).
+    assertExecutableRecipeSeed(request.seed);
     const args = [
       "media",
       "recipe",
@@ -1853,12 +1866,18 @@ export class SaiakeraClient {
    * stdin. Quota, idempotency, grants and scoped cancellation
    * are the job contract's; an ambiguous submit reconciles by
    * deterministic client id instead of resending. The v1 seed
-   * cap (0..=65535) is refused by Rust, never rounded here.
+   * cap (0..=65535) is refused here, before any transport
+   * run, with the stable `seed_out_of_range` code (SAI-245) —
+   * never rounded, never truncated; Rust re-checks the same
+   * bound as the executing authority.
    */
   async comfySubmitImage(
     request: ComfyImageSubmitRequest,
     options: ComfyImageSubmitOptions = {},
   ): Promise<ComfyImageSubmitResult> {
+    if (request.seed !== undefined) {
+      assertExecutableSeed(request.seed);
+    }
     const dir = this.#jobsDirOrThrow(options);
     const args = [
       "media",

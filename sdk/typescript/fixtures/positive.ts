@@ -20,6 +20,10 @@ import {
   SaiakeraClient,
   SceneRoot,
   Seed,
+  ExecutableSeed,
+  EXECUTABLE_SEED_MAX,
+  assertExecutableSeed,
+  executableSeed,
   baseRevision,
   circle,
   createScene,
@@ -82,6 +86,14 @@ function handles(): void {
   void takeId("c".repeat(64));
   const seed: Seed = 9007199254740993n;
   void seedFromWire("9007199254740992");
+  // Exact graph seeds stay u64 (above); the executable v1
+  // contract is earned explicitly and flows where a Seed does.
+  const executable: ExecutableSeed = executableSeed(65535n);
+  const checked: ExecutableSeed = assertExecutableSeed(executable);
+  const submitSeed: Seed = checked;
+  const cap: bigint = EXECUTABLE_SEED_MAX;
+  void submitSeed;
+  void cap;
 }
 
 // Authoring (AC7/AC8): direct intents and the film builder compile
