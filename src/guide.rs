@@ -3735,33 +3735,20 @@ fn managed_available_operations(
     available
 }
 
-/// Projects one managed capability inventory onto the
-/// shared lifecycle observation (SAI-248): only
-/// conclusively present capabilities count as observed,
-/// exactly like the inventory's own `present` flag, so
-/// the shared diff sees the same sets the managed plan
-/// reported before this consolidation.
-fn managed_inventory_observed(
-    inventory: &[ManagedCapabilityInventory],
-    instance_id: &str,
-) -> crate::provider_lifecycle::ObservedInstance {
-    crate::provider_lifecycle::ObservedInstance {
-        provider_id: "ffmpeg".to_string(),
-        instance_id: instance_id.to_string(),
-        version: String::new(),
-        platform: String::new(),
-        capabilities: inventory
-            .iter()
-            .filter(|item| item.present)
-            .map(|item| item.capability.clone())
-            .collect(),
-        size_bytes: 0,
-        origin: "managed".to_string(),
-        ownership: "user".to_string(),
-        license: "unknown".to_string(),
-        revoked: false,
-        expires_on: None,
-    }
+/// The observed capability set of one managed inventory
+/// (SAI-248, SAI-258): only conclusively present
+/// capabilities count as observed, exactly like the
+/// inventory's own `present` flag. Fed straight into
+/// [`crate::provider_lifecycle::capability_diff_against`];
+/// no dummy lifecycle instance is projected, because the
+/// shared diff reads nothing beyond these capability names
+/// and the required set.
+fn managed_present_capabilities(inventory: &[ManagedCapabilityInventory]) -> Vec<String> {
+    inventory
+        .iter()
+        .filter(|item| item.present)
+        .map(|item| item.capability.clone())
+        .collect()
 }
 
 /// The required capability set the managed update gate
@@ -3998,39 +3985,29 @@ fn managed_compute_update_plan(
     }
     cache_hits += hits;
     probes_run += misses;
-    // Shared capability diff (SAI-226/234 seam, SAI-248):
-    // the managed gate refuses exactly when the shared
-    // diff reports a lost required capability, with the
-    // required set fed to it being every `Required` edge
-    // capability (see `managed_required_capabilities`).
-    // An unknown current inventory diffs from nothing,
-    // like a first activation: nothing can be lost. The
-    // diff reports sorted sets; the inventories keep
-    // their probe order in the plan's inventory fields.
-    let desired = crate::provider_lifecycle::DesiredProfile {
-        provider_id: "ffmpeg".to_string(),
-        target: request.target.clone(),
-        required_capabilities: managed_required_capabilities(),
-        platform: None,
-        space_budget_bytes: None,
-    };
-    let current_observed = if current_known {
-        Some(managed_inventory_observed(
-            &capabilities_before,
-            active
-                .as_ref()
-                .map(|item| item.bundle_digest.as_str())
-                .unwrap_or_default(),
-        ))
+    // Shared capability diff (SAI-226/234 seam, SAI-248;
+    // minimal set entry, SAI-258): the managed gate refuses
+    // exactly when the shared diff reports a lost required
+    // capability, with the required set fed to it being
+    // every `Required` edge capability (see
+    // `managed_required_capabilities`). An unknown current
+    // inventory diffs from nothing, like a first activation:
+    // nothing can be lost. The diff reports sorted sets; the
+    // inventories keep their probe order in the plan's
+    // inventory fields. Only the present-capability sets and
+    // the required set cross this seam — no instance or
+    // profile is projected for the diff to ignore.
+    let required_capabilities = managed_required_capabilities();
+    let current_present = if current_known {
+        Some(managed_present_capabilities(&capabilities_before))
     } else {
         None
     };
-    let candidate_observed =
-        managed_inventory_observed(&capabilities_after, &verified.plan.bundle_digest);
-    let diff = crate::provider_lifecycle::capability_diff(
-        current_observed.as_ref(),
-        &candidate_observed,
-        &desired,
+    let candidate_present = managed_present_capabilities(&capabilities_after);
+    let diff = crate::provider_lifecycle::capability_diff_against(
+        current_present.as_deref(),
+        &candidate_present,
+        &required_capabilities,
     );
     let gained_capabilities = diff.gained_capabilities;
     let lost_capabilities = diff.lost_capabilities;
@@ -7966,6 +7943,9 @@ mod tests {
     /// `libx264rgb` loss as required — the refusal the
     /// pre-consolidation `managed_lost_required_capabilities`
     /// produced. A first activation loses nothing.
+    /// SAI-258: exercised through the minimal set entry
+    /// (`capability_diff_against`) with present-capability
+    /// sets directly, with identical expectations.
     #[test]
     fn sai248_managed_required_union_and_shared_diff_classification() {
         let required = managed_required_capabilities();
@@ -8006,34 +7986,31 @@ mod tests {
             })
             .collect()
         };
-        let desired = crate::provider_lifecycle::DesiredProfile {
-            provider_id: "ffmpeg".to_string(),
-            target: "guide.mp4".to_string(),
-            required_capabilities: required,
-            platform: None,
-            space_budget_bytes: None,
-        };
         let full = [
             crate::discovery::CAPABILITY_LIBX264,
             crate::discovery::CAPABILITY_LIBX264RGB,
             crate::discovery::CAPABILITY_AAC,
             crate::discovery::CAPABILITY_FFPROBE,
         ];
-        let current = managed_inventory_observed(&inventory(&full), "current-bundle");
+        let current = managed_present_capabilities(&inventory(&full));
         let without_rgb = [
             crate::discovery::CAPABILITY_LIBX264,
             crate::discovery::CAPABILITY_AAC,
             crate::discovery::CAPABILITY_FFPROBE,
         ];
-        let candidate = managed_inventory_observed(&inventory(&without_rgb), "next-bundle");
-        let diff = crate::provider_lifecycle::capability_diff(Some(&current), &candidate, &desired);
+        let candidate = managed_present_capabilities(&inventory(&without_rgb));
+        let diff = crate::provider_lifecycle::capability_diff_against(
+            Some(current.as_slice()),
+            &candidate,
+            &required,
+        );
         assert_eq!(
             diff.lost_required_capabilities,
             vec![crate::discovery::CAPABILITY_LIBX264RGB.to_string()]
         );
         assert!(diff.lost_optional_capabilities.is_empty());
         // First activation: no current inventory, nothing lost.
-        let first = crate::provider_lifecycle::capability_diff(None, &candidate, &desired);
+        let first = crate::provider_lifecycle::capability_diff_against(None, &candidate, &required);
         assert!(first.lost_capabilities.is_empty());
         assert!(first.lost_required_capabilities.is_empty());
         assert_eq!(first.gained_capabilities.len(), without_rgb.len());

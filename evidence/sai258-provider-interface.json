@@ -1,0 +1,116 @@
+{
+  "schema": "saiakera.sai258-provider-interface-evidence.v1",
+  "task": "SAI-258 (B07, OPCIONAL) — Deepen the shared provider capability-diff interface",
+  "date": "2026-12-24",
+  "base_revision": "113f2b5d88660f5395bd4ec682b841531c801365 (origin/main, branch feat/sai-258)",
+  "finding_addressed": "In src/guide.rs the FFmpeg managed-update adapter projected each capability inventory onto a full provider_lifecycle::ObservedInstance (empty version/platform, zero size, unknown license, ...) solely to call the shared SAI-248 diff, which reads only the capabilities sets and the required set. The consumer had to know fields the calculation ignores: the interface was wider than the use (Ousterhout depth).",
+  "design": {
+    "new_entry": {
+      "symbol": "crate::provider_lifecycle::capability_diff_against",
+      "signature": "pub fn capability_diff_against(current_observed: Option<&[String]>, candidate_observed: &[String], required: &[String]) -> CapabilityDiff",
+      "location": "src/provider_lifecycle.rs:355 (rustdoc from :341)",
+      "vocabulary": "No new capability type or registry: slices of String capability names, the same vocabulary ObservedInstance::capabilities (Vec<String>) and DesiredProfile::required_capabilities (Vec<String>) already use. None current means first activation, as before.",
+      "semantics": "Identical BTreeSet algebra moved verbatim: gained = candidate-current, lost = current-candidate, lost_required = lost ∩ required, lost_optional = lost - required; every output sorted and deduplicated."
+    },
+    "kept_entry": {
+      "symbol": "crate::provider_lifecycle::capability_diff",
+      "signature": "pub fn capability_diff(current: Option<&ObservedInstance>, candidate: &ObservedInstance, desired: &DesiredProfile) -> CapabilityDiff",
+      "location": "src/provider_lifecycle.rs:398",
+      "role": "Instance-level wrapper delegating to capability_diff_against over current/candidate capabilities and desired.required_capabilities. Retained for callers holding real instances and profiles (ProviderLifecycle::plan, ComfyUI apply in media_update, integration tests): ObservedInstance stays where it carries real identity, size, provenance and revocation. Single diff implementation behind both entries.",
+      "unchanged_callers": [
+        "ProviderLifecycle::plan src/provider_lifecycle.rs:682 (now via wrapper line; plan_digest basis unchanged)",
+        "apply_comfy_update src/media_update.rs:646 (real manifest-derived instances via observed_instance_of_manifest)"
+      ]
+    },
+    "consumer_refactor": {
+      "removed_helper": "guide::managed_inventory_observed (base src/guide.rs:3744, 28 lines incl. doc): projected an inventory onto an 11-field ObservedInstance requiring an instance_id argument the diff never read.",
+      "new_helper": "guide::managed_present_capabilities (src/guide.rs:3746, 14 lines incl. doc): the present=true capability names as Vec<String>, fed straight into capability_diff_against.",
+      "production_call_site": "managed_compute_update_plan (src/guide.rs:4007): capability_diff_against(current_present.as_deref(), &candidate_present, &required_capabilities) with required_capabilities = managed_required_capabilities() (the SAI-248 Required-edge union, unchanged). No DesiredProfile or ObservedInstance is constructed in guide.rs anymore (grep: zero ObservedInstance mentions in src/guide.rs after the change).",
+      "test_call_site": "guide unit test sai248_managed_required_union_and_shared_diff_classification now exercises capability_diff_against with present-capability sets directly; expectations byte-identical ([ffmpeg.libx264rgb] lost-required; first activation loses nothing)."
+    },
+    "no_lifecycle_redesign_no_registry": true
+  },
+  "simplification_measurement": {
+    "method": "Counts are values the diff invocation forced guide code to construct, and whether the moved set algebra reads them. Diff reads exactly 3 inputs: current capabilities, candidate capabilities, required set.",
+    "before": {
+      "observed_instance_fields_per_projection": 11,
+      "fields_read_by_diff_per_projection": 1,
+      "unread_fields_per_projection": 10,
+      "invented_constant_values_in_helper": 6,
+      "invented_values_list": ["version = String::new()", "platform = String::new()", "size_bytes = 0", "license = \"unknown\"", "revoked = false", "expires_on = None"],
+      "hardcoded_unread_values_in_helper": ["provider_id = \"ffmpeg\"", "origin = \"managed\"", "ownership = \"user\""],
+      "desired_profile_fields_constructed_at_call_site": 5,
+      "desired_profile_fields_read_by_diff": 1,
+      "values_constructed_in_guide_to_feed_one_production_diff": 27,
+      "values_read_by_diff_of_those": 3,
+      "unread_or_invented_values_crossing_the_seam": 24,
+      "production_dummy_projections": "1 call site in managed_compute_update_plan projecting 2 instances (current + candidate); helper invocations total 4 including the guide unit test (2 production + 2 test)",
+      "helper_lines_incl_doc": 28,
+      "production_call_block_lines": 25,
+      "note_on_task_brief_count": "The brief's '5 dummy fields per call-site' names the empty version/platform, zero size and unknown license subset; the full unread count is 10 per projected instance (above), reported here without inflating or deflating."
+    },
+    "after": {
+      "values_crossing_the_seam": 3,
+      "values_are_slices": "Option<&[String]> current_present, &[String] candidate_present, &[String] required_capabilities — all already-computed values",
+      "unread_or_invented_values_crossing_the_seam": 0,
+      "helper_lines_incl_doc": 14,
+      "production_call_block_lines": 12,
+      "dummy_projections": 0,
+      "observed_instance_mentions_in_guide_rs": 0
+    },
+    "lines": {
+      "git_numstat": "src/guide.rs 45+/68-, src/provider_lifecycle.rs 47+/15- (includes the guide unit-test migration and rustdoc)",
+      "net_lines": "+9 overall (92 insertions, 83 deletions)",
+      "honest_reading": "Line count is essentially neutral and is NOT the claimed benefit: the seam gains a documented minimal entry and a delegation wrapper in provider_lifecycle.rs (+32 net there incl. rustdoc), while guide loses the projection helper and the profile/instance construction at the call site (-23 net in guide.rs). The benefit is consumer knowledge: 24 unread/invented values per production diff invocation reduced to 0, with one implementation still behind both entries."
+    },
+    "diff_implementations": {
+      "before": 1,
+      "after": 1,
+      "note": "capability_diff delegates to capability_diff_against; neither lifecycle nor stores changed."
+    }
+  },
+  "ac_matrix": {
+    "AC1_sets_invoked_directly_no_dummy": {
+      "status": "PASS",
+      "evidence": [
+        "guide production path calls capability_diff_against with present-capability slices (src/guide.rs:4007); managed_inventory_observed deleted (grep finds no occurrence in src/ or tests/).",
+        "guide.rs no longer names ObservedInstance at all; the full model remains for lifecycle plan and ComfyUI manifest projections where identity/size/provenance are real."
+      ]
+    },
+    "AC2_identical_refusal_semantics_both_providers": {
+      "status": "PASS",
+      "evidence": [
+        "Unchanged integration test tests/sai248_provider_invariants.rs (exercises the capability_diff wrapper with real ObservedInstances for ffmpeg-managed union and comfy-runtime) passes 1/1 with no expectation changes.",
+        "Guide unit test migrated to the set entry keeps byte-identical expectations (lost_required == [ffmpeg.libx264rgb], lost_optional empty, first activation loses nothing, gains all candidate capabilities).",
+        "End-to-end refusals: sai216_apply_refusals_keep_selection (MANAGED_CAPABILITY_LOST, selection preserved) and sai216_outdated_and_plan_show_capability_loss_readonly pass; sai226_plan_reports_required_loss_and_activation_refuses passes; sai234 failed_smoke_capability_and_stage_never_activate (COMFY_UPDATE_CAPABILITY_LOST) passes in the serial run.",
+        "Refusal codes per surface unchanged (managed_capability_lost / provider_capability_lost / comfy_update_capability_lost): no error-construction code was touched.",
+        "plan_digest preserved: the guide plan_digest basis (target, candidate bundle_digest, catalog_digest, active bundle_digest, today, project lock digests at src/guide.rs plan_basis) never bound the diff arrays or any projected instance/profile field, and is untouched; the lifecycle plan_digest binds lost_required and sorted capability sets computed by the same algebra through the delegating wrapper, and sai226/sai216 digest round-trips pass."
+      ]
+    },
+    "AC3_measured_simplification_no_redesign": {
+      "status": "PASS with honest measurement",
+      "evidence": "See simplification_measurement: 27 values constructed to feed one production diff (3 read) reduced to 3 slice arguments (0 invented); helper 28->14 lines, call block 25->12 lines; net +9 lines overall once the new documented entry is counted. No lifecycle redesign, no new registry, no new capability type, no store changes (diff hunks confined to src/provider_lifecycle.rs entry+docs and src/guide.rs helper/call-site/unit-test)."
+    }
+  },
+  "dod": {
+    "DoD1_evidence_per_criterion": "this file (evidence/sai258-provider-interface.json) plus the test commands below",
+    "DoD2_contracts_docs": "rustdoc on capability_diff_against states the minimal contract (exactly the three sets read, String-slice vocabulary, None = first activation, declared never counts as observed); capability_diff rustdoc states the delegation; CapabilityDiff struct doc and the guide helper/call-site comments name the SAI-258 set entry and why no instance is projected. No CLI/JSON field names or types changed; CapabilityDiff shape unchanged."
+  },
+  "commands_run": [
+    "cargo test --locked --lib sai248  (1/1 ok: sai248_managed_required_union_and_shared_diff_classification)",
+    "cargo test --locked --test sai248_provider_invariants --test sai226_provider_lifecycle  (sai248 1/1 ok; sai226 4/4 ok)",
+    "cargo test --locked --test sai234_comfy_update  (parallel: 7/8 — crash_after_version_commit_reconciles_orphan_then_retry_reuses FAILED on a degraded fake-toolchain probe, status degraded vs ready; same flake class recorded in SAI-248 evidence)",
+    "cargo test --locked --test sai234_comfy_update -- --test-threads=1  (serial rerun: 8/8 ok in 4.69s)",
+    "cargo test --locked --lib sai216 -- --test-threads=1  (5/5 ok in 64.06s against the real system ffmpeg/ffprobe pair; no NOT_RUN skips)",
+    "cargo test --locked --lib provider_lifecycle  (2/2 ok)",
+    "cargo clippy --locked --lib --tests  (pre-existing repo-wide warnings: lib 41, lib-test 51 incl. duplicates; zero warnings located in src/guide.rs, src/provider_lifecycle.rs or the sai248 tests — grep of clippy output for touched files empty)",
+    "rustfmt --edition 2024 src/guide.rs src/provider_lifecycle.rs; rustfmt --check clean for touched files (repo-wide pre-existing fmt drift elsewhere left untouched)"
+  ],
+  "limits": [
+    "Full test suite NOT run (per task instruction: focal tests only); release Puerto test not run.",
+    "sai234 parallel run flaked once (7/8, degraded fake toolchain probe in crash_after_version_commit_reconciles_orphan_then_retry_reuses); the serial rerun passed 8/8. This change touches no media_install/toolchain code; the flake matches the pre-existing timing sensitivity recorded in the SAI-248 evidence, but base-parity of the flake was not re-proven in this session.",
+    "ComfyUI legs use the existing fake provisioner/smoke fixtures (no real ComfyUI server, no GPU); guide legs used the real system ffmpeg pair.",
+    "Integration tests sai248_provider_invariants and sai234 intentionally still exercise the instance-level capability_diff wrapper (real instances); only the dummy-fed guide consumer migrated to the set entry.",
+    "No push performed."
+  ]
+}

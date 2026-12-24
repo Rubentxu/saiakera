@@ -309,7 +309,11 @@ fn canonical_digest(value: &serde_json::Value) -> String {
 /// update gate in `media_update`; SAI-248: also the
 /// FFmpeg managed update gate in `guide`, fed with the
 /// union of `Required` capability edges as its required
-/// set). The required set is the caller's declaration:
+/// set; SAI-258: the `guide` gate now calls
+/// [`capability_diff_against`] with its present-capability
+/// sets directly, without projecting them onto a dummy
+/// [`ObservedInstance`] the diff never reads beyond
+/// `capabilities`). The required set is the caller's declaration:
 /// the FFmpeg managed gate deliberately requires more
 /// than the single-profile
 /// [`DesiredProfile::ffmpeg_guide`] (it also promises
@@ -335,20 +339,28 @@ pub struct CapabilityDiff {
     pub lost_optional_capabilities: Vec<String>,
 }
 
-/// Computes the capability diff of activating `candidate`
-/// over `current` (or over nothing) against `desired`.
-/// Pure set algebra over observed capabilities, sorted;
-/// declared requirements never count as observed.
-pub fn capability_diff(
-    current: Option<&ObservedInstance>,
-    candidate: &ObservedInstance,
-    desired: &DesiredProfile,
+/// Computes the capability diff of activating
+/// `candidate_observed` over `current_observed` (or over
+/// nothing) against the `required` capability set: gained,
+/// lost, lost-required and lost-optional, each sorted and
+/// deduplicated. This is the minimal shared entry
+/// (SAI-258): it takes exactly the capability sets the
+/// classification reads — the current and candidate
+/// *observed* sets and the caller's *required* set, all
+/// registry capability names as [`String`] slices, the
+/// same vocabulary `ObservedInstance::capabilities` and
+/// `DesiredProfile::required_capabilities` already use.
+/// `None` current means first activation: nothing can be
+/// lost. Declared requirements never count as observed.
+pub fn capability_diff_against(
+    current_observed: Option<&[String]>,
+    candidate_observed: &[String],
+    required: &[String],
 ) -> CapabilityDiff {
-    let current_caps: BTreeSet<&str> = current
-        .map(|c| c.capabilities.iter().map(String::as_str).collect())
+    let current_caps: BTreeSet<&str> = current_observed
+        .map(|caps| caps.iter().map(String::as_str).collect())
         .unwrap_or_default();
-    let candidate_caps: BTreeSet<&str> =
-        candidate.capabilities.iter().map(String::as_str).collect();
+    let candidate_caps: BTreeSet<&str> = candidate_observed.iter().map(String::as_str).collect();
     let gained_capabilities: Vec<String> = candidate_caps
         .difference(&current_caps)
         .map(|c| c.to_string())
@@ -359,12 +371,12 @@ pub fn capability_diff(
         .collect();
     let lost_required_capabilities: Vec<String> = lost_capabilities
         .iter()
-        .filter(|c| desired.required_capabilities.contains(c))
+        .filter(|c| required.contains(c))
         .cloned()
         .collect();
     let lost_optional_capabilities: Vec<String> = lost_capabilities
         .iter()
-        .filter(|c| !desired.required_capabilities.contains(c))
+        .filter(|c| !required.contains(c))
         .cloned()
         .collect();
     CapabilityDiff {
@@ -373,6 +385,26 @@ pub fn capability_diff(
         lost_required_capabilities,
         lost_optional_capabilities,
     }
+}
+
+/// Computes the capability diff of activating `candidate`
+/// over `current` (or over nothing) against `desired`.
+/// Pure set algebra over observed capabilities, sorted;
+/// declared requirements never count as observed. This is
+/// the instance-level entry for callers holding real
+/// [`ObservedInstance`]s and a [`DesiredProfile`]; it
+/// delegates to [`capability_diff_against`] over their
+/// capability sets, so both entries classify identically.
+pub fn capability_diff(
+    current: Option<&ObservedInstance>,
+    candidate: &ObservedInstance,
+    desired: &DesiredProfile,
+) -> CapabilityDiff {
+    capability_diff_against(
+        current.map(|c| c.capabilities.as_slice()),
+        &candidate.capabilities,
+        &desired.required_capabilities,
+    )
 }
 
 /// The provider-specific seam. An adapter knows how to
