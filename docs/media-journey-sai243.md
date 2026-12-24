@@ -148,7 +148,15 @@ frame concreto. En el harness:
    dimensiones 576x324, revisión origen, digest sellado). Cada toma lleva además
    el digest de su cámara declarada (SAI-250): un cambio solo de cámara mueve el
    `pack_digest` —y vuelve `stale_revision` al candidato condicionado bajo la
-   cámara vieja— sin mover la revisión del film ni la pose muestreada.
+   cámara vieja— sin mover la revisión del film ni la pose muestreada. Desde
+   SAI-253 la promoción ya no compara ese digest global: cada candidato lleva
+   un `shot_dependency_digest` por toma (su fila, los hechos del pack que le
+   aplican, su pose/marco sellados y las filas de las tomas con quienes
+   comparte intervalo de mundo), así que una toma intacta e independiente
+   promociona contra el pack nuevo sin regenerar, mientras la toma editada —
+   y cualquier dependiente por solape de mundo — sigue `stale_revision` en
+   ambas direcciones. Un candidato anterior a SAI-253 conserva solo la regla
+   antigua: promociona contra su pack exacto y es stale contra cualquier otro.
 2. `condition_sample(doc, 10)` resuelve el frame de montaje 10 → toma `S01`,
    frame local 10, pose y cámara efectivas.
 3. `conditioned_recipe_request` mapea eso a una petición de receta: las dimensiones
@@ -161,7 +169,12 @@ frame concreto. En el harness:
    recibo independiente y publica procedencia atribuida (declarado/medido/desconocido).
    La procedencia **nunca aprueba** cinematográficamente (`cinematically_approved: false`).
 7. Solo el Director promociona: `promote_candidate` con una revisión equivocada
-   se niega y no toca nada; con la revisión del pack aprueba el candidato sellado.
+   se niega y no toca nada; con la revisión del pack aprueba el candidato sellado
+   si además su digest por toma recomputa sobre el pack vigente (SAI-253). El
+   recibo nombra en `pack_digest` el pack contra el que se concedió la
+   aprobación —para una toma independiente promocionada tras editar otra,
+   distinto del pack bajo el que fue condicionada— y en
+   `shot_dependency_digest` la ligadura por toma validada.
 
 Puedes ver el mismo paso 1–5 desde la CLI (con el ejecutor falso determinista,
 etiquetado `deterministic-fake-mock` en su propio recibo):

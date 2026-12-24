@@ -1,0 +1,652 @@
+{
+ "schema": "saiakera.sai253-evidence.v1",
+ "task": "SAI-253 (B02) — Reuse candidates from unaffected shots after a selective creative edit",
+ "base": "07c54d2 (origin/main)",
+ "branch": "feat/sai-253 (worktree ../.worktrees/sai-253), single commit, no push",
+ "mode": "CPU determinista, sin GPU: CountingExecutor sobre DeterministicFakeExecutor (backend deterministic-fake-mock en cada recibo, MOCK). Sin ComfyUI, Python ni modelo. Sin claim de determinismo de pixeles: el sello liga hechos de condicionamiento (toma, relojes, pose, dimensiones, digest de artefacto registrado en produccion), no bytes renderizados por terceros.",
+ "finding_f03": {
+  "severity": "invalidacion excesiva: reutilizacion legitima imposible",
+  "where": "src/rehearsal_exchange.rs::promote_candidate comparaba el pack_digest GLOBAL del ConditioningPack",
+  "effect_pre_fix": "SAI-250 sello camera_digest por toma en el pack, pero cualquier edicion de camara movia el digest global y dejaba stale_revision TODOS los candidatos del pack anterior, incluso de tomas intactas, independientes y con pose/revision identicas. Reutilizar obligaba a re-producir candidatos que la edicion no podia afectar.",
+  "fix": "Cada candidato/request/recibo liga su toma con shot_dependency_digest (ver design); promote_candidate lo recomputa sobre el pack vigente en lugar de exigir igualdad del digest global. La matriz sai250 (celda 4, toma editada) sigue verde sin tocar sus expectativas: la toma editada sigue stale en ambas direcciones."
+ },
+ "design": {
+  "binding": "shot_dependency_digest = Blake3 canonico de {domain saiakera.shot-dependency.v1, source_revision, fps, dimensions, coordinates, fila de la toma (rango de montaje, intervalo de mundo, camera_mode, camera_digest), filas de tomas dependientes en orden de pack, hechos del marco sellados (montage_frame, local_frame, world_frame, pose_digest)}. Recomputable desde el pack vigente + hechos del marco del candidato: sin sampler ni ejecutor.",
+  "production_stays_exact": "produce_candidate sigue exigiendo pack_digest/source_revision exactos del pack y ademas que el shot_dependency_digest del request recompute sobre ese pack; la reutilizacion cross-pack es solo cuestion de promocion.",
+  "promotion": "promote_candidate: (1) expected_revision == pack.source_revision == candidate.source_revision (sin cambios); (2) dimensiones y reloj contra la tabla del pack (sin cambios); (3) shot_dependency_digest recomputa sobre el pack vigente. Rechazo siempre antes de tocar el store; la aprobacion previa queda byte-identica.",
+  "source_revision_scope_discovered": "La revision del film hashea el montaje solo (film.rs::revision sobre la serializacion del Film); las camaras viven fuera del Film en el documento de ensayo. Verificado por fixture (assert source_revision_changed=false en toda celda de camara): una edicion solo-camara NO mueve expected_revision, asi que la puerta global queda intacta y el alcance por toma lo aporta el digest. Un cambio de montaje si la mueve y deja stale todo por la puerta existente (celda 6).",
+  "dependency_rule": "Dependiente = clausura transitiva del solape de intervalos de mundo [world_origin, world_end) con interseccion de longitud positiva. Solapar comparte fotogramas de mundo y por tanto poses (la pose se resuelve por fotograma de mundo, celda 7). Adyacencia (intervalos que se tocan en un extremo) NO es dependencia, ni tampoco una pose coincidente en fotogramas disjuntos: la edicion de otra camara no altera ni la pose ni la camara de esta toma. La clausura es fail-closed (celda 8).",
+  "independent_rule": "Independiente = misma fila de toma (incluido camera_digest) y mismas filas dependientes que al producir el candidato; equivalentemente, el digest recomputa igual sobre el pack nuevo.",
+  "legacy_compat": "Candidato pre-SAI-253 (shot_dependency_digest vacio en registro y recibo): conserva la regla anterior exacta — promocionable solo si su pack_digest iguala al del pack vigente; stale contra cualquier otro pack. Los campos nuevos llevan serde default + skip_serializing_if vacio, asi que un registro historico sigue verificando su candidate_digest byte a byte (celda 11; el id tampoco cambia: compute_id no incluye el campo nuevo). Un binario anterior leyendo un candidato nuevo lo rechaza por deny_unknown_fields (fail-closed, nunca promocion silenciosa).",
+  "approved_semantics": "ApprovedCandidate/PromotionReceipt.pack_digest pasa a nombrar el pack contra el que se concedio la promocion (antes la igualdad forzada lo hacia identico al de condicionamiento en todo caso promocionable; el valor no cambia en esos casos) y gana shot_dependency_digest validado. El pack de condicionamiento sigue en el propio registro del candidato.",
+  "api_additions": "shot_dependency_digest(pack, shot, montage, local, world, pose) publica y recomputable; campos aditivos en ConditionedMediaRequest (requerido: las requests no se persisten), MediaCandidate y RequestedFacts (default/vacio = legado), ApprovedCandidate y PromotionReceipt."
+ },
+ "observed_matrix": {
+  "cells": [
+   {
+    "approved_digest_after": "455ab656653cf03f7b6d75e95af0efb758ca01875b90cb8f8e9179a3b509cc69",
+    "approved_digest_changed_by_cell": true,
+    "candidate_pack_digest": "f2ccc336ece999dc96f79703fc66eca253fbed912fd52e373ee4dcd5bd84d0ed",
+    "candidate_shot": "B",
+    "candidate_shot_dependency_digest": "d6fd1be450d69c05f07e35bda5b09b2bd81d38dd0e5abbc7c46146582fa09fda",
+    "change": "camera eye of shot A only ([0,1,8]->[0,2,8])",
+    "code": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "independent shot B candidate promotable against the new pack with 0 executor calls (revalidate before regenerating)",
+    "fixture": "mini3 (A/B/C world-disjoint)",
+    "id": 1,
+    "pack_digest_at_promotion": "d344f9bf83d9c49c0ff57b8ce97801a815e9617d5dcbae939c37a6c636f6aab4",
+    "pack_digest_changed": true,
+    "pose_digest": "c4723a7c242fb16f12051c40342a5e40e5162dd25c7614385e542acd48b25b1a",
+    "pose_digest_changed_on_resample": false,
+    "promoted": true,
+    "recomputed_equal": true,
+    "recomputed_shot_dependency_digest": "d6fd1be450d69c05f07e35bda5b09b2bd81d38dd0e5abbc7c46146582fa09fda",
+    "shot_a_camera_digest_changed": true,
+    "shot_b_camera_digest_changed": false,
+    "shot_c_camera_digest_changed": false,
+    "source_revision_changed": false
+   },
+   {
+    "approved_digest_after": "da08a721031a8f0e45b7d8b1dd143f9426045c5d0c86bfadb90344cf9d1324df",
+    "approved_digest_changed_by_cell": true,
+    "candidate_shot": "C",
+    "candidate_shot_dependency_digest": "c64014f5bda05ae547256c952efaaa993d6c8577608c21827ac107e92e9df4f5",
+    "change": "camera eye of shot A only",
+    "code": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "independent shot C candidate promotable against the new pack with 0 executor calls",
+    "fixture": "mini3 (A/B/C world-disjoint)",
+    "id": 2,
+    "pose_digest": "1fff17bc79d3c1b911d90526b0ab32c9047d6a04078aa252f2d6c1e322cea1bc",
+    "promoted": true,
+    "recomputed_equal": true
+   },
+   {
+    "approved_digest_changed": false,
+    "candidate_shot": "A",
+    "candidate_shot_dependency_digest": "9d9fc482cef4b1d278b392c72d77034d24b351d1d9990ba379851571290d5f71",
+    "change": "camera eye of shot A only",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "edited shot A old candidate stale_revision against the new pack, 0 executor calls, approval byte-identical",
+    "fixture": "mini3",
+    "id": 3,
+    "pose_digest": "60230f4847ad9fe76bd00bd4e09c65f5984fc29380308335e9964ceef911d065",
+    "pose_digest_changed_on_resample": false,
+    "promoted": false,
+    "recomputed_equal": false,
+    "recomputed_shot_dependency_digest": "d523a06582d6a5be5d8a1ce9ee5771d60f8069d8a2c1f4f7dadc6d158185dbc3"
+   },
+   {
+    "approved_digest_after": "756f960ea8aea0c2e775375051889c2a2657487be079bac1472475593c8cd6a7",
+    "candidate_id_changed": true,
+    "candidate_shot": "A",
+    "candidate_shot_dependency_digest": "d523a06582d6a5be5d8a1ce9ee5771d60f8069d8a2c1f4f7dadc6d158185dbc3",
+    "change": "camera eye of shot A, then re-condition shot A under the new pack",
+    "code": null,
+    "executor_calls_delta_production_leg": 1,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "re-conditioned shot A candidate promotes against the new pack; production leg costs exactly 1 executor call, promotion leg 0",
+    "fixture": "mini3",
+    "id": 4,
+    "pose_digest": "60230f4847ad9fe76bd00bd4e09c65f5984fc29380308335e9964ceef911d065",
+    "pose_digest_changed_vs_old_candidate": false,
+    "promoted": true,
+    "recomputed_equal": true
+   },
+   {
+    "approved_digest_changed": false,
+    "candidate_shot": "A",
+    "candidate_shot_dependency_digest": "d523a06582d6a5be5d8a1ce9ee5771d60f8069d8a2c1f4f7dadc6d158185dbc3",
+    "change": "camera eye of shot A (reverse)",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "candidate conditioned under the new camera stale_revision against the old pack (both directions), 0 executor calls, approval intact",
+    "fixture": "mini3",
+    "id": 5,
+    "promoted": false,
+    "recomputed_equal_vs_old_pack": false
+   },
+   {
+    "approved_digest_changed": false,
+    "candidate_shot": "B",
+    "change": "montage only (shot C end 12->13); cameras untouched",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "source_revision moves, so even an untouched shot candidate is stale_revision via the unchanged expected-revision gate; 0 executor calls",
+    "fixture": "mini3",
+    "id": 6,
+    "pack_digest_changed": true,
+    "promoted": false,
+    "shot_b_camera_digest_changed": false,
+    "source_revision_changed": true
+   },
+   {
+    "approved_digest_changed": false,
+    "change": "camera eye of shot X only",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "shots sharing world frames invalidate together: Y (direct overlap) and X (edited) stale_revision with 0 executor calls; shared world frame 2 pose_digest coincides across X/Y",
+    "fixture": "mini-dep (X[0,4) Y[2,6) overlap; W[5,9) chained via Y; Z[12,16) disjoint)",
+    "id": 7,
+    "promoted": false,
+    "shared_pose_equal": true,
+    "shared_world_frame": 2,
+    "x_code": "stale_revision",
+    "x_pose_digest": "60230f4847ad9fe76bd00bd4e09c65f5984fc29380308335e9964ceef911d065",
+    "x_promoted": false,
+    "y_camera_digest_changed": false,
+    "y_candidate_shot_dependency_digest": "674f48550711b2189443523fd149674e22c2bae7e077492298a24a357465129e",
+    "y_pose_digest": "60230f4847ad9fe76bd00bd4e09c65f5984fc29380308335e9964ceef911d065",
+    "y_recomputed_equal": false,
+    "y_world_interval": [
+     2,
+     6
+    ]
+   },
+   {
+    "approved_digest_changed": false,
+    "change": "camera eye of shot X only",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "transitive dependence (W overlaps Y, Y overlaps X; W and X disjoint) stales W too: fail-closed closure",
+    "fixture": "mini-dep",
+    "id": 8,
+    "promoted": false,
+    "w_candidate_shot_dependency_digest": "e3c5edffcfb5cfe698eca0ecc43aee013fe19aa182d0a8246c991b545b7b9405",
+    "w_recomputed_equal": false,
+    "w_world_interval": [
+     5,
+     9
+    ],
+    "x_world_interval": [
+     0,
+     4
+    ]
+   },
+   {
+    "approved_digest_after": "569b25ab475c00af5624234a50cfce2fead3e3decfc94296639a57a767e7673f",
+    "change": "camera eye of shot X only",
+    "code": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "world-disjoint Z candidate promotable against the dep new pack with 0 executor calls",
+    "fixture": "mini-dep",
+    "id": 9,
+    "promoted": true,
+    "z_candidate_shot_dependency_digest": "d32283dd56c3491883202417108114ce0299682f2c9232502840694b938e97cb",
+    "z_recomputed_equal": true,
+    "z_world_interval": [
+     12,
+     16
+    ]
+   },
+   {
+    "approved_digest_after_reverse_refusal": "ad7347c631bf812254e1487fb72e623e571172cb8e885e26c702fa910acc1b11",
+    "candidate_shot": "W",
+    "candidate_shot_dependency_digest": "75bb43751209ee9e2f783909c071417cc8856a9a8041ad6afb835d65b14decce",
+    "change": "camera eye of shot X, then re-condition W under the new pack",
+    "code": null,
+    "executor_calls_delta_production_leg": 1,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "re-conditioned W promotes against the new pack and is stale against the old (1 production call, 0 promotion calls)",
+    "fixture": "mini-dep",
+    "id": 10,
+    "promoted": true,
+    "recomputed_equal": true,
+    "reverse_code": "stale_revision",
+    "reverse_promoted": false
+   },
+   {
+    "approved_digest_after": "bf7731ba211c8abd5639e69ed6434c99846e2ad5603a9d8c2139dd50afe29152",
+    "candidate_id": "887d636bd73620b7dcf2b2aff77cc8c9bc78dd08e425e4ad024d8480ab97ef08",
+    "candidate_shot_dependency_digest": "",
+    "change": "camera eye of shot A; candidate predates the per-shot digest",
+    "code_vs_new_pack": "stale_revision",
+    "code_vs_own_pack": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "legacy candidate stale_revision against any different pack (fail-closed); promotable only against its exact conditioning pack under the pre-existing rule",
+    "fixture": "mini3 legacy seal (synthetic pre-SAI-253 record of shot B)",
+    "id": 11,
+    "legacy_candidate_digest": "3b3a202be0dc48609db6c8bb51b2144fcb5b3cdf87a16681fbc9d6a0f2ff00e7",
+    "pack_digest_at_grandfathered_promotion": "f2ccc336ece999dc96f79703fc66eca253fbed912fd52e373ee4dcd5bd84d0ed",
+    "promoted_vs_new_pack": false,
+    "promoted_vs_own_pack": true
+   },
+   {
+    "approved_digest_after": "4b650cad2d765d57d2bb01806883ea0ec0d6631c281b910cd13cab2e6833d812",
+    "approved_digest_changed_after_refusal": false,
+    "change": "camera eye of shot S01 only (+1.0 in y)",
+    "code": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "shot S02 candidate (adjacent but world-disjoint) promotable against the moved pack with 0 executor calls; shot S01 old candidate stale_revision, approval intact",
+    "fixture": "examples/el-paso-ensayo.json (13 shots, real rehearsal)",
+    "id": 12,
+    "pack_digest_changed": true,
+    "promoted": true,
+    "s01_camera_digest_changed": true,
+    "s01_candidate_shot_dependency_digest": "60de311caf61ed4d8badfda2089a1ce4aea8707bd7821130f0516dd5c1696418",
+    "s01_code": "stale_revision",
+    "s01_promoted": false,
+    "s01_recomputed_equal": false,
+    "s02_camera_digest_changed": false,
+    "s02_candidate_shot_dependency_digest": "beeda498847e71df93c18f0085dbbed4e6baaa50ad9656fa6665745bb5f4c899",
+    "s02_pose_digest": "f3ea51e8b97287775317b57e5da1398b73e5b16b4a4d813be7df8c1288528b08",
+    "s02_recomputed_equal": true,
+    "source_revision_changed": false
+   }
+  ],
+  "dep_base": {
+   "approved_digest_after_base": "9bd8c6265713b574732ac4c0ee07b52944918e878e7e76693249a8fd4ce238f9",
+   "pack_digest": "3e2772385456d1160a60ed85b56e48e61c9a4cdaae1beee4b5acb0d97bd66d7a",
+   "pack_digest_after_camera_edit": "97347cf62fb1f2a1de3b4ea097930e8eb27836526afe6faee3824cb954080ba6",
+   "source_revision": "de1d6e2e8cfd9b68948f39d88674df66295bb13e783aecf4c8edb9479208be34"
+  },
+  "dependency_rule": "dependent = transitive closure of world-interval overlap ([world_origin, world_end) with positive-length intersection); adjacency (touching endpoints) and equal poses at disjoint world frames are not dependencies",
+  "elpaso_base": {
+   "pack_digest": "7801d27fd26c6c5414b404f7fdf2ea43fa2f7288688335506b9f398b817e423c",
+   "pack_digest_after_camera_edit": "89a51722d1ab7e81ec575eea4b9c85c6b217c1b305dc3e0c8644c70a1b8d3734",
+   "shot_s01_camera_digest": "1cc9bb6d8b3345256cd98c2f307a95dc9fb5a3341d7d55b8301486920c010e3c",
+   "shot_s01_camera_digest_after": "246cabd80c9e7e9b9a211e5ea445a1e1aee3c8324687ef4a7d1c61b986d2c0e9",
+   "shot_s02_camera_digest": "ff8374e0b462fe17664ec965dc954734a1c68691ed5b6f6687dde50a71d08845",
+   "shots": 13,
+   "source_revision": "309760aed09346261962e6515c80616aa485f0cd9444079679e5948063f6c5df"
+  },
+  "final_counters": {
+   "executor_calls": 11
+  },
+  "indep_base": {
+   "approved_candidate_at_end": "a1beac626666c9a16b35fa0a57b017540293b2214484bdef31c9186d8cd70476",
+   "approved_digest_after_base": "cb2d3ee67749b52d8f6d56e6cee959e99333776c23383280a6492b3f90649af1",
+   "approved_pack_digest_at_end": "d344f9bf83d9c49c0ff57b8ce97801a815e9617d5dcbae939c37a6c636f6aab4",
+   "approved_shot_dependency_digest_at_end": "d523a06582d6a5be5d8a1ce9ee5771d60f8069d8a2c1f4f7dadc6d158185dbc3",
+   "pack_digest": "f2ccc336ece999dc96f79703fc66eca253fbed912fd52e373ee4dcd5bd84d0ed",
+   "pack_digest_after_camera_edit": "d344f9bf83d9c49c0ff57b8ce97801a815e9617d5dcbae939c37a6c636f6aab4",
+   "shot_a_camera_digest": "08d1663622ca7b8b0cbfc625b4902f2de41a58606aa3671979b52919b18a8ba9",
+   "shot_a_camera_digest_after": "8f56b868813ee942af11cbb83c750538583fe809e49eafca9d36219bfaaa9f15",
+   "shot_b_camera_digest": "08d1663622ca7b8b0cbfc625b4902f2de41a58606aa3671979b52919b18a8ba9",
+   "shot_c_camera_digest": "08d1663622ca7b8b0cbfc625b4902f2de41a58606aa3671979b52919b18a8ba9",
+   "source_revision": "5a2cba5fb8fbddfe83caa10e033b05a45a4a63b19a9ff9bd08d59a43978087c9"
+  },
+  "mode": "CPU deterministic; CountingExecutor over DeterministicFakeExecutor (deterministic-fake-mock, MOCK); no ComfyUI/Python/GPU/model ran; no pixel-determinism claim",
+  "schema": "saiakera.sai253-matrix.v1",
+  "source_revision_scope": "film revision hashes the montage alone and does not move on a camera-only edit (asserted per fixture); the expected_revision gate is therefore unchanged for camera edits, while montage edits move it and stale all shots through the pre-existing gate"
+ },
+ "cells": [
+  {
+   "id": 1,
+   "fixture": "mini3 (A/B/C world-disjoint)",
+   "change": "camera eye of shot A only ([0,1,8]->[0,2,8])",
+   "expected": "independent shot B candidate promotable against the new pack with 0 executor calls (revalidate before regenerating)",
+   "observed": {
+    "approved_digest_after": "455ab656653cf03f7b6d75e95af0efb758ca01875b90cb8f8e9179a3b509cc69",
+    "approved_digest_changed_by_cell": true,
+    "candidate_pack_digest": "f2ccc336ece999dc96f79703fc66eca253fbed912fd52e373ee4dcd5bd84d0ed",
+    "candidate_shot": "B",
+    "candidate_shot_dependency_digest": "d6fd1be450d69c05f07e35bda5b09b2bd81d38dd0e5abbc7c46146582fa09fda",
+    "change": "camera eye of shot A only ([0,1,8]->[0,2,8])",
+    "code": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "independent shot B candidate promotable against the new pack with 0 executor calls (revalidate before regenerating)",
+    "fixture": "mini3 (A/B/C world-disjoint)",
+    "id": 1,
+    "pack_digest_at_promotion": "d344f9bf83d9c49c0ff57b8ce97801a815e9617d5dcbae939c37a6c636f6aab4",
+    "pack_digest_changed": true,
+    "pose_digest": "c4723a7c242fb16f12051c40342a5e40e5162dd25c7614385e542acd48b25b1a",
+    "pose_digest_changed_on_resample": false,
+    "promoted": true,
+    "recomputed_equal": true,
+    "recomputed_shot_dependency_digest": "d6fd1be450d69c05f07e35bda5b09b2bd81d38dd0e5abbc7c46146582fa09fda",
+    "shot_a_camera_digest_changed": true,
+    "shot_b_camera_digest_changed": false,
+    "shot_c_camera_digest_changed": false,
+    "source_revision_changed": false
+   },
+   "verdict": "PASS — toma B independiente promociona contra el pack nuevo (pack_digest global distinto, recomputed=true) con 0 llamadas al ejecutor en la pierna de promocion: revalidar antes de regenerar."
+  },
+  {
+   "id": 2,
+   "fixture": "mini3 (A/B/C world-disjoint)",
+   "change": "camera eye of shot A only",
+   "expected": "independent shot C candidate promotable against the new pack with 0 executor calls",
+   "observed": {
+    "approved_digest_after": "da08a721031a8f0e45b7d8b1dd143f9426045c5d0c86bfadb90344cf9d1324df",
+    "approved_digest_changed_by_cell": true,
+    "candidate_shot": "C",
+    "candidate_shot_dependency_digest": "c64014f5bda05ae547256c952efaaa993d6c8577608c21827ac107e92e9df4f5",
+    "change": "camera eye of shot A only",
+    "code": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "independent shot C candidate promotable against the new pack with 0 executor calls",
+    "fixture": "mini3 (A/B/C world-disjoint)",
+    "id": 2,
+    "pose_digest": "1fff17bc79d3c1b911d90526b0ab32c9047d6a04078aa252f2d6c1e322cea1bc",
+    "promoted": true,
+    "recomputed_equal": true
+   },
+   "verdict": "PASS — toma C independiente, mismo resultado que B (0 llamadas)."
+  },
+  {
+   "id": 3,
+   "fixture": "mini3",
+   "change": "camera eye of shot A only",
+   "expected": "edited shot A old candidate stale_revision against the new pack, 0 executor calls, approval byte-identical",
+   "observed": {
+    "approved_digest_changed": false,
+    "candidate_shot": "A",
+    "candidate_shot_dependency_digest": "9d9fc482cef4b1d278b392c72d77034d24b351d1d9990ba379851571290d5f71",
+    "change": "camera eye of shot A only",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "edited shot A old candidate stale_revision against the new pack, 0 executor calls, approval byte-identical",
+    "fixture": "mini3",
+    "id": 3,
+    "pose_digest": "60230f4847ad9fe76bd00bd4e09c65f5984fc29380308335e9964ceef911d065",
+    "pose_digest_changed_on_resample": false,
+    "promoted": false,
+    "recomputed_equal": false,
+    "recomputed_shot_dependency_digest": "d523a06582d6a5be5d8a1ce9ee5771d60f8069d8a2c1f4f7dadc6d158185dbc3"
+   },
+   "verdict": "PASS — la toma editada A queda stale_revision contra el pack nuevo; aprobacion byte-identica y 0 llamadas."
+  },
+  {
+   "id": 4,
+   "fixture": "mini3",
+   "change": "camera eye of shot A, then re-condition shot A under the new pack",
+   "expected": "re-conditioned shot A candidate promotes against the new pack; production leg costs exactly 1 executor call, promotion leg 0",
+   "observed": {
+    "approved_digest_after": "756f960ea8aea0c2e775375051889c2a2657487be079bac1472475593c8cd6a7",
+    "candidate_id_changed": true,
+    "candidate_shot": "A",
+    "candidate_shot_dependency_digest": "d523a06582d6a5be5d8a1ce9ee5771d60f8069d8a2c1f4f7dadc6d158185dbc3",
+    "change": "camera eye of shot A, then re-condition shot A under the new pack",
+    "code": null,
+    "executor_calls_delta_production_leg": 1,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "re-conditioned shot A candidate promotes against the new pack; production leg costs exactly 1 executor call, promotion leg 0",
+    "fixture": "mini3",
+    "id": 4,
+    "pose_digest": "60230f4847ad9fe76bd00bd4e09c65f5984fc29380308335e9964ceef911d065",
+    "pose_digest_changed_vs_old_candidate": false,
+    "promoted": true,
+    "recomputed_equal": true
+   },
+   "verdict": "PASS — A re-condicionada bajo el pack nuevo promociona (1 llamada en produccion, 0 en promocion); misma pose_digest que la vieja."
+  },
+  {
+   "id": 5,
+   "fixture": "mini3",
+   "change": "camera eye of shot A (reverse)",
+   "expected": "candidate conditioned under the new camera stale_revision against the old pack (both directions), 0 executor calls, approval intact",
+   "observed": {
+    "approved_digest_changed": false,
+    "candidate_shot": "A",
+    "candidate_shot_dependency_digest": "d523a06582d6a5be5d8a1ce9ee5771d60f8069d8a2c1f4f7dadc6d158185dbc3",
+    "change": "camera eye of shot A (reverse)",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "candidate conditioned under the new camera stale_revision against the old pack (both directions), 0 executor calls, approval intact",
+    "fixture": "mini3",
+    "id": 5,
+    "promoted": false,
+    "recomputed_equal_vs_old_pack": false
+   },
+   "verdict": "PASS — direccion inversa: el candidato nuevo contra el pack viejo es stale_revision, aprobacion intacta."
+  },
+  {
+   "id": 6,
+   "fixture": "mini3",
+   "change": "montage only (shot C end 12->13); cameras untouched",
+   "expected": "source_revision moves, so even an untouched shot candidate is stale_revision via the unchanged expected-revision gate; 0 executor calls",
+   "observed": {
+    "approved_digest_changed": false,
+    "candidate_shot": "B",
+    "change": "montage only (shot C end 12->13); cameras untouched",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "source_revision moves, so even an untouched shot candidate is stale_revision via the unchanged expected-revision gate; 0 executor calls",
+    "fixture": "mini3",
+    "id": 6,
+    "pack_digest_changed": true,
+    "promoted": false,
+    "shot_b_camera_digest_changed": false,
+    "source_revision_changed": true
+   },
+   "verdict": "PASS — cambio de montaje: source_revision se mueve y la puerta expected_revision existente deja stale incluso la toma intacta B; semantica intacta."
+  },
+  {
+   "id": 7,
+   "fixture": "mini-dep (X[0,4) Y[2,6) overlap; W[5,9) chained via Y; Z[12,16) disjoint)",
+   "change": "camera eye of shot X only",
+   "expected": "shots sharing world frames invalidate together: Y (direct overlap) and X (edited) stale_revision with 0 executor calls; shared world frame 2 pose_digest coincides across X/Y",
+   "observed": {
+    "approved_digest_changed": false,
+    "change": "camera eye of shot X only",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "shots sharing world frames invalidate together: Y (direct overlap) and X (edited) stale_revision with 0 executor calls; shared world frame 2 pose_digest coincides across X/Y",
+    "fixture": "mini-dep (X[0,4) Y[2,6) overlap; W[5,9) chained via Y; Z[12,16) disjoint)",
+    "id": 7,
+    "promoted": false,
+    "shared_pose_equal": true,
+    "shared_world_frame": 2,
+    "x_code": "stale_revision",
+    "x_pose_digest": "60230f4847ad9fe76bd00bd4e09c65f5984fc29380308335e9964ceef911d065",
+    "x_promoted": false,
+    "y_camera_digest_changed": false,
+    "y_candidate_shot_dependency_digest": "674f48550711b2189443523fd149674e22c2bae7e077492298a24a357465129e",
+    "y_pose_digest": "60230f4847ad9fe76bd00bd4e09c65f5984fc29380308335e9964ceef911d065",
+    "y_recomputed_equal": false,
+    "y_world_interval": [
+     2,
+     6
+    ]
+   },
+   "verdict": "PASS — X e Y comparten el fotograma de mundo 2 (pose_digest identica por construccion del fixture); editar X deja Y stale_revision pese a que la fila de Y no cambio, y X stale tambien. Invalidan juntas."
+  },
+  {
+   "id": 8,
+   "fixture": "mini-dep",
+   "change": "camera eye of shot X only",
+   "expected": "transitive dependence (W overlaps Y, Y overlaps X; W and X disjoint) stales W too: fail-closed closure",
+   "observed": {
+    "approved_digest_changed": false,
+    "change": "camera eye of shot X only",
+    "code": "stale_revision",
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "transitive dependence (W overlaps Y, Y overlaps X; W and X disjoint) stales W too: fail-closed closure",
+    "fixture": "mini-dep",
+    "id": 8,
+    "promoted": false,
+    "w_candidate_shot_dependency_digest": "e3c5edffcfb5cfe698eca0ecc43aee013fe19aa182d0a8246c991b545b7b9405",
+    "w_recomputed_equal": false,
+    "w_world_interval": [
+     5,
+     9
+    ],
+    "x_world_interval": [
+     0,
+     4
+    ]
+   },
+   "verdict": "PASS — W solapa solo con Y e Y con X (W y X disjuntos): la clausura transitiva deja W stale_revision. Fail-closed declarado."
+  },
+  {
+   "id": 9,
+   "fixture": "mini-dep",
+   "change": "camera eye of shot X only",
+   "expected": "world-disjoint Z candidate promotable against the dep new pack with 0 executor calls",
+   "observed": {
+    "approved_digest_after": "569b25ab475c00af5624234a50cfce2fead3e3decfc94296639a57a767e7673f",
+    "change": "camera eye of shot X only",
+    "code": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "world-disjoint Z candidate promotable against the dep new pack with 0 executor calls",
+    "fixture": "mini-dep",
+    "id": 9,
+    "promoted": true,
+    "z_candidate_shot_dependency_digest": "d32283dd56c3491883202417108114ce0299682f2c9232502840694b938e97cb",
+    "z_recomputed_equal": true,
+    "z_world_interval": [
+     12,
+     16
+    ]
+   },
+   "verdict": "PASS — Z disjunta promociona contra el pack nuevo con 0 llamadas."
+  },
+  {
+   "id": 10,
+   "fixture": "mini-dep",
+   "change": "camera eye of shot X, then re-condition W under the new pack",
+   "expected": "re-conditioned W promotes against the new pack and is stale against the old (1 production call, 0 promotion calls)",
+   "observed": {
+    "approved_digest_after_reverse_refusal": "ad7347c631bf812254e1487fb72e623e571172cb8e885e26c702fa910acc1b11",
+    "candidate_shot": "W",
+    "candidate_shot_dependency_digest": "75bb43751209ee9e2f783909c071417cc8856a9a8041ad6afb835d65b14decce",
+    "change": "camera eye of shot X, then re-condition W under the new pack",
+    "code": null,
+    "executor_calls_delta_production_leg": 1,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "re-conditioned W promotes against the new pack and is stale against the old (1 production call, 0 promotion calls)",
+    "fixture": "mini-dep",
+    "id": 10,
+    "promoted": true,
+    "recomputed_equal": true,
+    "reverse_code": "stale_revision",
+    "reverse_promoted": false
+   },
+   "verdict": "PASS — W re-condicionada promociona contra el pack nuevo y es stale contra el viejo (1 llamada de produccion, 0 de promocion)."
+  },
+  {
+   "id": 11,
+   "fixture": "mini3 legacy seal (synthetic pre-SAI-253 record of shot B)",
+   "change": "camera eye of shot A; candidate predates the per-shot digest",
+   "expected": "legacy candidate stale_revision against any different pack (fail-closed); promotable only against its exact conditioning pack under the pre-existing rule",
+   "observed": {
+    "approved_digest_after": "bf7731ba211c8abd5639e69ed6434c99846e2ad5603a9d8c2139dd50afe29152",
+    "candidate_id": "887d636bd73620b7dcf2b2aff77cc8c9bc78dd08e425e4ad024d8480ab97ef08",
+    "candidate_shot_dependency_digest": "",
+    "change": "camera eye of shot A; candidate predates the per-shot digest",
+    "code_vs_new_pack": "stale_revision",
+    "code_vs_own_pack": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "legacy candidate stale_revision against any different pack (fail-closed); promotable only against its exact conditioning pack under the pre-existing rule",
+    "fixture": "mini3 legacy seal (synthetic pre-SAI-253 record of shot B)",
+    "id": 11,
+    "legacy_candidate_digest": "3b3a202be0dc48609db6c8bb51b2144fcb5b3cdf87a16681fbc9d6a0f2ff00e7",
+    "pack_digest_at_grandfathered_promotion": "f2ccc336ece999dc96f79703fc66eca253fbed912fd52e373ee4dcd5bd84d0ed",
+    "promoted_vs_new_pack": false,
+    "promoted_vs_own_pack": true
+   },
+   "verdict": "PASS — candidato legado (sin digest por toma, sello sintetico pre-SAI-253): stale contra el pack nuevo y promocionable solo contra su pack exacto (regla antigua). Nunca promocionable-de-casi."
+  },
+  {
+   "id": 12,
+   "fixture": "examples/el-paso-ensayo.json (13 shots, real rehearsal)",
+   "change": "camera eye of shot S01 only (+1.0 in y)",
+   "expected": "shot S02 candidate (adjacent but world-disjoint) promotable against the moved pack with 0 executor calls; shot S01 old candidate stale_revision, approval intact",
+   "observed": {
+    "approved_digest_after": "4b650cad2d765d57d2bb01806883ea0ec0d6631c281b910cd13cab2e6833d812",
+    "approved_digest_changed_after_refusal": false,
+    "change": "camera eye of shot S01 only (+1.0 in y)",
+    "code": null,
+    "executor_calls_delta_production_leg": 0,
+    "executor_calls_delta_promotion_leg": 0,
+    "expected": "shot S02 candidate (adjacent but world-disjoint) promotable against the moved pack with 0 executor calls; shot S01 old candidate stale_revision, approval intact",
+    "fixture": "examples/el-paso-ensayo.json (13 shots, real rehearsal)",
+    "id": 12,
+    "pack_digest_changed": true,
+    "promoted": true,
+    "s01_camera_digest_changed": true,
+    "s01_candidate_shot_dependency_digest": "60de311caf61ed4d8badfda2089a1ce4aea8707bd7821130f0516dd5c1696418",
+    "s01_code": "stale_revision",
+    "s01_promoted": false,
+    "s01_recomputed_equal": false,
+    "s02_camera_digest_changed": false,
+    "s02_candidate_shot_dependency_digest": "beeda498847e71df93c18f0085dbbed4e6baaa50ad9656fa6665745bb5f4c899",
+    "s02_pose_digest": "f3ea51e8b97287775317b57e5da1398b73e5b16b4a4d813be7df8c1288528b08",
+    "s02_recomputed_equal": true,
+    "source_revision_changed": false
+   },
+   "verdict": "PASS — ensayo real el-paso (13 tomas): editar la camara de S01 deja promocionable el candidato de S02 (intervalos adyacentes pero disjuntos) con 0 llamadas, y el de S01 stale_revision con la aprobacion intacta."
+  }
+ ],
+ "acceptance": [
+  {
+   "id": "AC1",
+   "status": "PASS (mock leg)",
+   "evidence": "Celdas 1-2 (B y C tras editar A, recomputed=true, promoted=true, promotion-leg executor delta=0), celda 9 (Z disjunta) y celda 12 (S02 del ensayo real el-paso tras editar S01): candidatos de tomas independientes promocionables contra el pack nuevo, probado con contadores y digests por toma; la revalidacion no re-ejecuta el ejecutor (el contador no se mueve en ninguna pierna de promocion)."
+  },
+  {
+   "id": "AC2",
+   "status": "PASS (mock leg)",
+   "evidence": "Celda 3 (A vieja vs pack nuevo) y celda 5 (A nueva vs pack viejo): stale_revision en ambas direcciones con aprobacion byte-identica. Celda 4: tras re-condicionar, promociona. expected_revision/source_revision intactos: la puerta se ejerce igual (base y celda 6: al mover el montaje, todo stale por la puerta existente). La regresion SAI-250 (unidad + matriz tests/sai250_invalidation.rs celda 4) sigue verde sin cambios de expectativas."
+  },
+  {
+   "id": "AC3",
+   "status": "PASS (mock leg)",
+   "evidence": "Celdas 7 y 8: solape directo (X-Y, pose compartida en el fotograma de mundo 2) y transitivo (W-Y-X) invalidan juntas con stale_revision pese a filas propias intactas; celda 12 fija que la adyacencia sola no es dependencia. Sin claim de determinismo de pixeles en ninguna celda: solo se ligan hechos de condicionamiento."
+  }
+ ],
+ "commands": [
+  {
+   "command": "cargo test --locked --lib rehearsal_exchange",
+   "result": "PASS 8/8 (6 previos incl. regresion sai250_camera_only_change_stales_the_old_candidate_not_the_pose + 2 nuevos sai253_*)"
+  },
+  {
+   "command": "SAI253_OUT=<tmp>/matrix.json cargo test --locked --test sai253_reuse -- --nocapture",
+   "result": "PASS 1/1; matriz observada embebida arriba (executor_calls totales 11 = 3 base indep + 1 recond. A + 4 base dep + 1 recond. W + 2 el-paso; toda pierna de promocion con delta 0; dos corridas producen matrices identicas)"
+  },
+  {
+   "command": "cargo test --locked --test sai250_invalidation",
+   "result": "PASS 1/1 sin tocar el archivo: la celda 4 (toma editada stale en ambas direcciones + re-condicionada promociona) sigue verde bajo la regla por toma"
+  },
+  {
+   "command": "cargo test --locked --test sai243_media_journey",
+   "result": "PASS 1/1 (el journey condicionado con el ensayo el-paso sigue verde)"
+  },
+  {
+   "command": "cargo run --locked --bin saiakera -- conditioning examples/el-paso-ensayo.json --candidate --shot=S02 --frame=80 --store=<tmp> ; luego --promote=<id> contra una copia con la camara de S01 editada (+1.0 eye.y)",
+   "result": "PASS por la ruta CLI publica: promociono con pack_digest 89a51722... (el pack movido, distinto del de condicionamiento 7801d27f...) y shot_dependency_digest beeda498... identico al de la celda 12; approved_digest 4b650cad... identico al de la matriz"
+  },
+  {
+   "command": "cargo clippy --locked --all-targets (filtrado a rehearsal_exchange/sai253_reuse)",
+   "result": "PASS sin warnings en lo tocado; warnings preexistentes en otros modulos intactos"
+  },
+  {
+   "command": "rustfmt --edition 2024 solo en archivos tocados (src/rehearsal_exchange.rs, tests/sai253_reuse.rs)",
+   "result": "Aplicado; diff limitado a esos archivos, docs/media-journey-sai243.md y esta evidencia"
+  }
+ ],
+ "not_run": [
+  "Pierna real (ComfyUI/GPU): NOT_RUN a proposito — el seam ejercido es de promocion Director pura (pack/candidato/store); ningun ejecutor real cambia los contadores ni los digests de condicionamiento, y el coste no compraba evidencia sobre reutilizacion por toma.",
+  "Suite completa del repo: NOT_RUN en este slice; corridas focales listadas arriba PASS. cargo clippy --all-targets compilo en cambio el binario y todos los targets contra la nueva superficie.",
+  "Candidatos reales pre-SAI-253 en disco: ninguno en el repo (los stores son temporales de test); la compatibilidad legada se ejerce con un sello sintetico byte-equivalente (celda 11) cuya verificacion de digest historico queda fijada por la regla skip-if-empty."
+ ],
+ "limits": [
+  "El digest por toma liga la fila declarada de cada dependiente (camera_digest, intervalo, rango), no el resultado de re-muestrear el mundo: si la escena/poses cambiaran sin mover source_revision ni filas —imposible hoy porque la revision del film sella montaje y la pose entra sellada por marco—, la promocion no lo detectaria. La pose_digest del marco candidato si esta ligada: un candidato re-sellado con otra pose exige re-producir el digest, y el sello es evidencia de integridad del registro, no una firma de autenticidad (sin clave en este seam, igual que antes).",
+  "La continuidad de corte entre tomas adyacentes (direccion del sujeto al empalmar) no es dependencia de condicionamiento: editar la camara de A no cambia el par (pose, camara) con el que B fue condicionada. Si una futura operacion liga veredictos de continuidad al candidato, debera declarar esa dependencia aparte.",
+  "La clausura transitiva es conservadora: una cadena larga de solapes invalida en bloque aunque los extremos no se toquen. Es el precio fail-closed de no tener grafo de dependencias declarado en el documento; declararlo por toma seria un cambio de formato mayor fuera de este slice.",
+  "compute_id del candidato no incluye el nuevo campo (deliberado, para que los ids historicos sigan verificando); la ligadura por toma la sella candidate_digest, no el id.",
+  "PromotionReceipt queda como salida (no se persiste ni se re-lee en el repo); ApprovedCandidate si se persiste y el campo nuevo es aditivo con default."
+ ]
+}

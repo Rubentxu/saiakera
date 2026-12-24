@@ -15,13 +15,14 @@
 //!    coordinate conventions the samples use, and one row
 //!    per montage shot carrying the declared camera mode
 //!    and a digest of the declared shot camera (SAI-250):
-//!    a camera-only change moves the pack digest — and
-//!    with it every candidate conditioned under the old
-//!    pack goes stale at promotion — while the film
-//!    revision and the sampled pose stay put. Export is
-//!    pure derivation: it draws nothing, encodes nothing
-//!    and needs no Python, no models and no Media runtime
-//!    (AC5).
+//!    a camera-only change moves the pack digest while
+//!    the film revision and the sampled pose stay put
+//!    (the film revision hashes the montage alone —
+//!    cameras live beside it, SAI-253), so the
+//!    `expected_revision` promotion gate is unaffected
+//!    by a camera edit. Export is pure derivation: it
+//!    draws nothing, encodes nothing and needs no
+//!    Python, no models and no Media runtime (AC5).
 //! 2. **Production (Media side).** [`condition_sample`]
 //!    resolves one montage frame of the existing rehearsal
 //!    through the public `PreparedRehearsal` sampler
@@ -46,14 +47,43 @@
 //!    [`promote_candidate`] is the only function here that
 //!    writes an approval. It requires the caller's
 //!    expected revision to equal both the pack's source
-//!    revision and the candidate's, the candidate's pack
-//!    digest to still match the pack, and its clock and
-//!    dimensions to still match the pack; any mismatch
-//!    rejects before the store is touched, so an approved
-//!    candidate stays byte-identical (AC2/AC3). The store
-//!    is one directory: immutable `candidates/<id>.json`
-//!    records plus the single `approved.json` pointer
-//!    promotion moves.
+//!    revision and the candidate's, its clock and
+//!    dimensions to still match the pack, and — since
+//!    SAI-253 — the candidate's per-shot dependency
+//!    digest ([`shot_dependency_digest`]) to recompute
+//!    over the current pack; any mismatch rejects
+//!    before the store is touched, so an approved
+//!    candidate stays byte-identical (AC2/AC3). The
+//!    per-shot digest binds the candidate's shot row
+//!    (range, world interval, camera digest), the
+//!    pack facts applicable to that shot (source
+//!    revision, fps, dimensions, coordinates), the
+//!    sealed frame facts (montage/local/world indices
+//!    and pose digest), and the rows of every shot
+//!    sharing its world interval — overlapping world
+//!    intervals share world frames and therefore
+//!    poses, so those shots invalidate together.
+//!    Merely adjacent intervals (touching at an
+//!    endpoint) or coincidentally equal poses at
+//!    disjoint world frames are not dependencies.
+//!    Editing one shot's camera therefore leaves an
+//!    independent shot's candidate promotable against
+//!    the new pack with no re-production, while the
+//!    edited shot's own old candidate — and any
+//!    world-overlapping dependent's — goes stale in
+//!    both directions. Candidates sealed before
+//!    SAI-253 carry no per-shot digest: they keep the
+//!    pre-existing exact-global-pack rule (promotable
+//!    only against the very pack digest they were
+//!    conditioned under, stale against any other) —
+//!    fail-closed reuse is never granted by guessing.
+//!    The store is one directory: immutable
+//!    `candidates/<id>.json` records plus the single
+//!    `approved.json` pointer promotion moves. No
+//!    pixel determinism is claimed anywhere here: the
+//!    seal binds conditioning facts, not rendered
+//!    bytes beyond the artifact digest production
+//!    recorded.
 //!
 //! The export and promotion paths import no Media runtime
 //! code: the recipe mapping is compile-time typing only,
@@ -382,6 +412,116 @@ impl ConditioningPack {
     }
 }
 
+/// Whether two pack rows share world frames: their
+/// `[world_origin, world_end)` intervals overlap with
+/// positive length. Touching at an endpoint is
+/// adjacency, not sharing; an empty interval shares
+/// nothing.
+fn world_intervals_overlap(a: &ConditioningShot, b: &ConditioningShot) -> bool {
+    a.world_origin < a.world_end
+        && b.world_origin < b.world_end
+        && a.world_origin < b.world_end
+        && b.world_origin < a.world_end
+}
+
+/// Rows of the shots materially dependent on `row`
+/// (SAI-253), in pack (montage) order: the transitive
+/// closure of world-interval overlap, excluding the
+/// row itself. Shots whose intervals overlap sample
+/// one another's world frames — the same world frame
+/// resolves through the same scene pose whichever
+/// shot reads it — so a conditioning change to any
+/// of them is a conditioning change to all of them.
+/// The closure is fail-closed: dependence propagates
+/// through intermediaries even when the endpoints do
+/// not themselves overlap.
+fn dependent_rows<'a>(
+    pack: &'a ConditioningPack,
+    row: &ConditioningShot,
+) -> Vec<&'a ConditioningShot> {
+    let mut member: Vec<bool> = pack
+        .shots
+        .iter()
+        .map(|candidate| candidate.shot != row.shot && world_intervals_overlap(row, candidate))
+        .collect();
+    loop {
+        let mut grown = false;
+        for (index, candidate) in pack.shots.iter().enumerate() {
+            if member[index] || candidate.shot == row.shot {
+                continue;
+            }
+            if pack
+                .shots
+                .iter()
+                .zip(member.iter())
+                .any(|(other, is_member)| *is_member && world_intervals_overlap(other, candidate))
+            {
+                member[index] = true;
+                grown = true;
+            }
+        }
+        if !grown {
+            break;
+        }
+    }
+    pack.shots
+        .iter()
+        .zip(member.iter())
+        .filter_map(|(candidate, is_member)| is_member.then_some(candidate))
+        .collect()
+}
+
+/// Per-shot dependency digest (SAI-253): Blake3 over
+/// the canonical JSON of the shot's own pack row, the
+/// rows of its world-overlapping dependents (see
+/// [`dependent_rows`]), the pack facts applicable to
+/// the shot (source revision, fps, dimensions,
+/// coordinates) and one sealed frame's facts
+/// (montage/local/world indices and pose digest).
+/// Recomputable from the pack plus those frame facts
+/// alone — no sampler or executor runs — which is
+/// what promotion re-derives against the current
+/// pack. A camera edit to another, independent shot
+/// moves the global pack digest but none of these
+/// inputs, so an untouched shot's digest survives;
+/// an edit to the shot itself, to a dependent, or to
+/// the montage (`source_revision`) moves it.
+pub fn shot_dependency_digest(
+    pack: &ConditioningPack,
+    shot: &str,
+    montage_frame: u32,
+    local_frame: u32,
+    world_frame: u32,
+    pose_digest: &str,
+) -> ExchangeResult<String> {
+    let row = pack.shot(shot).ok_or_else(|| {
+        ExchangeError::new(
+            INVALID_REQUEST,
+            format!("shot `{shot}` is not in the conditioning pack"),
+            Some("sample.shot"),
+        )
+    })?;
+    let dependencies: Vec<Value> = dependent_rows(pack, row)
+        .iter()
+        .map(|dep| serde_json::to_value(dep).unwrap_or(Value::Null))
+        .collect();
+    Ok(digest_of(&serde_json::json!({
+        "domain": "saiakera.shot-dependency.v1",
+        "source_revision": pack.source_revision,
+        "fps": pack.timebase.fps,
+        "dimensions": pack.dimensions,
+        "coordinates": pack.coordinates,
+        "shot": row,
+        "dependencies": dependencies,
+        "frame": {
+            "montage_frame": montage_frame,
+            "local_frame": local_frame,
+            "world_frame": world_frame,
+            "pose_digest": pose_digest,
+        },
+    })))
+}
+
 /// Exports the conditioning pack of a validated rehearsal
 /// (AC1). Pure derivation over the document's public
 /// reading: the document is validated whole first (its own
@@ -557,6 +697,10 @@ pub struct ConditionedMediaRequest {
     pub height: u32,
     /// Pose digest of the conditioned frame.
     pub pose_digest: String,
+    /// Per-shot dependency digest of this frame under
+    /// the pack ([`shot_dependency_digest`], SAI-253):
+    /// the binding promotion re-derives per shot.
+    pub shot_dependency_digest: String,
     /// Camera progress inside the shot.
     pub camera_u: f32,
     /// Effective camera eye, meters.
@@ -629,6 +773,14 @@ pub fn conditioned_request(
         width: sample.width,
         height: sample.height,
         pose_digest: sample.pose_digest.clone(),
+        shot_dependency_digest: shot_dependency_digest(
+            pack,
+            &sample.shot,
+            sample.montage_frame,
+            sample.local_frame,
+            sample.world_frame,
+            &sample.pose_digest,
+        )?,
         camera_u: sample.camera_u,
         eye: sample.eye,
         target: sample.target,
@@ -829,6 +981,12 @@ pub struct RequestedFacts {
     pub height: u32,
     /// Pose digest of the conditioned frame.
     pub pose_digest: String,
+    /// Per-shot dependency digest requested (SAI-253).
+    /// Empty only on a receipt sealed before SAI-253;
+    /// `skip_serializing_if` keeps those historical
+    /// digests recomputing byte-for-byte.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shot_dependency_digest: String,
 }
 
 /// Effective facts of a candidate receipt: what the
@@ -900,6 +1058,15 @@ pub struct MediaCandidate {
     pub height: u32,
     /// Pose digest of the conditioned frame.
     pub pose_digest: String,
+    /// Per-shot dependency digest this candidate was
+    /// conditioned under ([`shot_dependency_digest`],
+    /// SAI-253). Empty only on a record sealed before
+    /// SAI-253, which promotion treats under the
+    /// legacy exact-pack rule; `skip_serializing_if`
+    /// keeps those historical records' digests
+    /// recomputing byte-for-byte.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shot_dependency_digest: String,
     /// Blake3 hex digest of the produced artifact bytes.
     pub artifact_digest: String,
     /// Artifact reference the executor published.
@@ -949,6 +1116,12 @@ impl MediaCandidate {
                 "candidate or artifact digest is not a Blake3 hex digest",
             ));
         }
+        // SAI-253: the per-shot digest is either absent
+        // on both record and receipt (a pre-SAI-253
+        // seal) or a Blake3 hex digest on both.
+        if !self.shot_dependency_digest.is_empty() && !is_hex64(&self.shot_dependency_digest) {
+            return Err(corrupt("shot dependency digest is not a Blake3 hex digest"));
+        }
         if self.compute_digest() != self.candidate_digest {
             return Err(corrupt(
                 "candidate digest does not recompute over the record",
@@ -973,6 +1146,7 @@ impl MediaCandidate {
             && r.width == self.width
             && r.height == self.height
             && r.pose_digest == self.pose_digest
+            && r.shot_dependency_digest == self.shot_dependency_digest
             && e.backend == self.backend
             && e.reference == self.reference
             && e.width == self.width
@@ -1007,6 +1181,26 @@ pub fn produce_candidate(
             STALE_REVISION,
             "the request was not conditioned under this pack; re-derive it from the current pack",
             Some("request.pack_digest"),
+        ));
+    }
+    // SAI-253: the request's per-shot digest must be
+    // the one this pack derives for its frame facts —
+    // production stays exact-pack; reuse across packs
+    // is a promotion-time question, never a licence
+    // to produce under a stale request.
+    let expected_shot_digest = shot_dependency_digest(
+        pack,
+        &request.shot,
+        request.montage_frame,
+        request.local_frame,
+        request.world_frame,
+        &request.pose_digest,
+    )?;
+    if request.shot_dependency_digest != expected_shot_digest {
+        return Err(ExchangeError::new(
+            STALE_REVISION,
+            "the request shot dependency digest does not recompute over this pack; re-derive it from the current pack",
+            Some("request.shot_dependency_digest"),
         ));
     }
     // Re-bind through the sample-shaped facts: the same
@@ -1060,6 +1254,7 @@ pub fn produce_candidate(
             width: request.width,
             height: request.height,
             pose_digest: request.pose_digest.clone(),
+            shot_dependency_digest: request.shot_dependency_digest.clone(),
         },
         effective: EffectiveFacts {
             backend: produced.backend.clone(),
@@ -1083,6 +1278,7 @@ pub fn produce_candidate(
         width: produced.width,
         height: produced.height,
         pose_digest: request.pose_digest.clone(),
+        shot_dependency_digest: request.shot_dependency_digest.clone(),
         artifact_digest: produced.artifact_digest.clone(),
         reference: produced.reference.clone(),
         backend: produced.backend.clone(),
@@ -1163,8 +1359,19 @@ pub struct ApprovedCandidate {
     pub candidate_id: String,
     /// Source revision the approval binds.
     pub source_revision: String,
-    /// Pack digest the approval binds.
+    /// Pack digest the approval binds: the pack the
+    /// promotion was granted against. Before SAI-253
+    /// promotion required it to equal the candidate's
+    /// conditioning pack digest, so the value is
+    /// unchanged in every case promotable then; since
+    /// SAI-253 an independent shot may promote under a
+    /// newer pack, and this field names that pack.
     pub pack_digest: String,
+    /// Per-shot dependency digest validated at
+    /// promotion (SAI-253); empty only when a legacy
+    /// candidate promoted under the exact-pack rule.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shot_dependency_digest: String,
     /// Artifact digest the approval binds.
     pub artifact_digest: String,
     /// Sealed candidate digest the approval binds.
@@ -1184,8 +1391,14 @@ pub struct PromotionReceipt {
     pub candidate_id: String,
     /// Source revision bound at promotion.
     pub source_revision: String,
-    /// Pack digest bound at promotion.
+    /// Pack digest bound at promotion: the pack the
+    /// promotion was granted against (see
+    /// [`ApprovedCandidate::pack_digest`]).
     pub pack_digest: String,
+    /// Per-shot dependency digest validated at
+    /// promotion (SAI-253); empty only when a legacy
+    /// candidate promoted under the exact-pack rule.
+    pub shot_dependency_digest: String,
     /// Artifact digest approved.
     pub artifact_digest: String,
     /// Candidate digest approved.
@@ -1341,6 +1554,8 @@ pub fn approved_candidate(store: &Path) -> ExchangeResult<Option<ApprovedCandida
         || !is_hex64(&approved.candidate_id)
         || !is_hex64(&approved.artifact_digest)
         || !is_hex64(&approved.candidate_digest)
+        || (!approved.shot_dependency_digest.is_empty()
+            && !is_hex64(&approved.shot_dependency_digest))
     {
         return Err(store_io(
             CANDIDATE_CORRUPT,
@@ -1352,13 +1567,24 @@ pub fn approved_candidate(store: &Path) -> ExchangeResult<Option<ApprovedCandida
 
 /// Director promotion (AC2): the only approval writer.
 /// The caller's expected revision must equal the pack's
-/// source revision and the stored candidate's, the
-/// candidate's pack digest must still match the pack,
-/// and its clock and dimensions must still match the
-/// pack — every refusal ([`STALE_REVISION`],
-/// [`WRONG_CLOCK`], [`DIMENSION_MISMATCH`]) happens
-/// before the store is touched, so an existing approval
-/// stays byte-identical. On success the approval pointer
+/// source revision and the stored candidate's, and its
+/// clock and dimensions must still match the pack.
+/// Conditioning currency is then per shot (SAI-253):
+/// the candidate's shot dependency digest must
+/// recompute over the current pack — so a candidate
+/// from an independent, untouched shot promotes under
+/// a newer pack (its conditioning pack digest may
+/// differ; the receipt's `pack_digest` names the pack
+/// granted against), while a candidate from the
+/// edited shot, or from a world-overlapping
+/// dependent, refuses [`STALE_REVISION`] in both
+/// directions. A pre-SAI-253 candidate (no per-shot
+/// digest) promotes only when its pack digest still
+/// equals the pack's exactly. Every refusal
+/// ([`STALE_REVISION`], [`WRONG_CLOCK`],
+/// [`DIMENSION_MISMATCH`]) happens before the store
+/// is touched, so an existing approval stays
+/// byte-identical. On success the approval pointer
 /// is replaced atomically (temp file, synced, renamed)
 /// and the receipt records both approval digests.
 pub fn promote_candidate(
@@ -1389,20 +1615,47 @@ pub fn promote_candidate(
             Some("candidate.source_revision"),
         ));
     }
-    if candidate.pack_digest != pack.pack_digest {
-        return Err(ExchangeError::new(
-            STALE_REVISION,
-            "candidate was conditioned under a different pack digest; re-condition it from the current pack",
-            Some("candidate.pack_digest"),
-        ));
-    }
     validate_candidate_against_pack(pack, &candidate)?;
+    if candidate.shot_dependency_digest.is_empty() {
+        // Legacy seal (pre-SAI-253): no per-shot
+        // binding exists to re-derive, so only the
+        // exact global pack equality that always
+        // governed it may promote — against any other
+        // pack it is stale, never guessed-current.
+        if candidate.pack_digest != pack.pack_digest {
+            return Err(ExchangeError::new(
+                STALE_REVISION,
+                "candidate predates the per-shot dependency digest and was conditioned under a different pack digest; re-condition it from the current pack",
+                Some("candidate.pack_digest"),
+            ));
+        }
+    } else {
+        let recomputed = shot_dependency_digest(
+            pack,
+            &candidate.shot,
+            candidate.montage_frame,
+            candidate.local_frame,
+            candidate.world_frame,
+            &candidate.pose_digest,
+        )?;
+        if recomputed != candidate.shot_dependency_digest {
+            return Err(ExchangeError::new(
+                STALE_REVISION,
+                format!(
+                    "candidate shot `{}` conditioning no longer recomputes over the current pack (its shot, a world-overlapping dependent, or the source revision moved); re-condition it from the current pack",
+                    candidate.shot
+                ),
+                Some("candidate.shot_dependency_digest"),
+            ));
+        }
+    }
     let previous_approved_digest = approved_digest(store)?;
     let approved = ApprovedCandidate {
         schema: APPROVED_SCHEMA.to_string(),
         candidate_id: candidate.candidate_id.clone(),
         source_revision: candidate.source_revision.clone(),
-        pack_digest: candidate.pack_digest.clone(),
+        pack_digest: pack.pack_digest.clone(),
+        shot_dependency_digest: candidate.shot_dependency_digest.clone(),
         artifact_digest: candidate.artifact_digest.clone(),
         candidate_digest: candidate.candidate_digest.clone(),
     };
@@ -1453,7 +1706,8 @@ pub fn promote_candidate(
         schema: PROMOTION_RECEIPT_SCHEMA.to_string(),
         candidate_id: candidate.candidate_id.clone(),
         source_revision: candidate.source_revision.clone(),
-        pack_digest: candidate.pack_digest.clone(),
+        pack_digest: pack.pack_digest.clone(),
+        shot_dependency_digest: candidate.shot_dependency_digest.clone(),
         artifact_digest: candidate.artifact_digest.clone(),
         candidate_digest: candidate.candidate_digest.clone(),
         previous_approved_digest,
@@ -1499,6 +1753,86 @@ mod tests {
                 { "id": "B", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } }
             ],
             "muestras": [3, 4]
+        }))
+        .unwrap()
+    }
+
+    /// Three world-disjoint shots A/B/C: editing one
+    /// camera cannot reach the others' conditioning.
+    fn mini3() -> Rehearsal {
+        serde_json::from_value(json!({
+            "version": 1,
+            "name": "mini3",
+            "escena": {
+                "version": 1,
+                "name": "mini3-escena",
+                "road": { "x_limits": [-9, 9], "z_limits": [-1.5, 1.5] },
+                "camera": { "eye": [0, 24, 0], "target": [0, 0, 0], "fov_deg": 38, "up": [0, 0, -1] },
+                "subject": "carro",
+                "instances": [
+                    { "id": "bloque", "form": "box", "size": [6, 0.6, 3], "position": [0, -0.3, 3] },
+                    { "id": "carro", "form": "box", "size": [2.4, 1.4, 1.6], "position": [-3.5, 0, 0],
+                      "trayectoria": { "claves": [
+                        { "fotograma": 0, "posicion": [-3.5, 0, 0] },
+                        { "fotograma": 7, "posicion": [3.5, 0, 0] }
+                      ] } }
+                ]
+            },
+            "pelicula": {
+                "version": 1, "film": "mini3", "fps": 24, "subject": "probe",
+                "continuity": { "preserve_direction": true, "min_displacement_px": 0.5 },
+                "shots": [
+                    { "id": "A", "start": 0, "end": 4, "world_origin": 0, "camera_end_cm": 0 },
+                    { "id": "B", "start": 4, "end": 8, "world_origin": 4, "camera_end_cm": 0 },
+                    { "id": "C", "start": 8, "end": 12, "world_origin": 8, "camera_end_cm": 0 }
+                ]
+            },
+            "camaras": [
+                { "id": "A", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } },
+                { "id": "B", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } },
+                { "id": "C", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } }
+            ],
+            "muestras": [2, 6, 10]
+        }))
+        .unwrap()
+    }
+
+    /// X and Y share world frames 2..4 (Y starts at
+    /// world 2 while X still runs); Z is disjoint.
+    fn mini_dep() -> Rehearsal {
+        serde_json::from_value(json!({
+            "version": 1,
+            "name": "mini-dep",
+            "escena": {
+                "version": 1,
+                "name": "mini-dep-escena",
+                "road": { "x_limits": [-9, 9], "z_limits": [-1.5, 1.5] },
+                "camera": { "eye": [0, 24, 0], "target": [0, 0, 0], "fov_deg": 38, "up": [0, 0, -1] },
+                "subject": "carro",
+                "instances": [
+                    { "id": "bloque", "form": "box", "size": [6, 0.6, 3], "position": [0, -0.3, 3] },
+                    { "id": "carro", "form": "box", "size": [2.4, 1.4, 1.6], "position": [-3.5, 0, 0],
+                      "trayectoria": { "claves": [
+                        { "fotograma": 0, "posicion": [-3.5, 0, 0] },
+                        { "fotograma": 7, "posicion": [3.5, 0, 0] }
+                      ] } }
+                ]
+            },
+            "pelicula": {
+                "version": 1, "film": "mini-dep", "fps": 24, "subject": "probe",
+                "continuity": { "preserve_direction": true, "min_displacement_px": 0.5 },
+                "shots": [
+                    { "id": "X", "start": 0, "end": 4, "world_origin": 0, "camera_end_cm": 0 },
+                    { "id": "Y", "start": 4, "end": 8, "world_origin": 2, "camera_end_cm": 0 },
+                    { "id": "Z", "start": 8, "end": 12, "world_origin": 8, "camera_end_cm": 0 }
+                ]
+            },
+            "camaras": [
+                { "id": "X", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } },
+                { "id": "Y", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } },
+                { "id": "Z", "camera": { "eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38 } }
+            ],
+            "muestras": [2, 4, 10]
         }))
         .unwrap()
     }
@@ -1776,6 +2110,184 @@ mod tests {
             candidate2.candidate_id
         );
         let _ = fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn sai253_independent_shot_reuses_after_other_shot_camera_edit() {
+        // AC1/AC2 (SAI-253): editing shot A's camera
+        // moves the global pack digest and A's camera
+        // digest, but shot B is world-disjoint, so B's
+        // per-shot digest recomputes identically under
+        // the new pack and its candidate promotes with
+        // no re-production — while A's old candidate
+        // is stale against the new pack and a
+        // re-conditioned A candidate is stale against
+        // the old pack (both directions). The film
+        // revision does not move on a camera-only edit.
+        let doc = mini3();
+        let (pack, cand_a) = fake_candidate(&doc, 2);
+        let (_, cand_b) = fake_candidate(&doc, 6);
+        assert!(is_hex64(&cand_b.shot_dependency_digest));
+        assert_eq!(
+            cand_b.receipt.requested.shot_dependency_digest,
+            cand_b.shot_dependency_digest
+        );
+        let store = temp_store("sai253-indep");
+        store_candidate(&store, &cand_a).unwrap();
+        store_candidate(&store, &cand_b).unwrap();
+        promote_candidate(&store, &pack, &cand_a.candidate_id, &pack.source_revision).unwrap();
+
+        let mut moved = mini3();
+        moved.cameras[0].camera.eye = [0.0, 2.0, 8.0];
+        let pack2 = export_conditioning_pack(&moved).unwrap();
+        assert_eq!(pack2.source_revision, pack.source_revision);
+        assert_ne!(pack2.pack_digest, pack.pack_digest);
+        assert_ne!(pack2.shots[0].camera_digest, pack.shots[0].camera_digest);
+        assert_eq!(pack2.shots[1].camera_digest, pack.shots[1].camera_digest);
+        // B's digest recomputes under both packs; A's does not.
+        let b_under_new = shot_dependency_digest(
+            &pack2,
+            &cand_b.shot,
+            cand_b.montage_frame,
+            cand_b.local_frame,
+            cand_b.world_frame,
+            &cand_b.pose_digest,
+        )
+        .unwrap();
+        assert_eq!(b_under_new, cand_b.shot_dependency_digest);
+        let a_under_new = shot_dependency_digest(
+            &pack2,
+            &cand_a.shot,
+            cand_a.montage_frame,
+            cand_a.local_frame,
+            cand_a.world_frame,
+            &cand_a.pose_digest,
+        )
+        .unwrap();
+        assert_ne!(a_under_new, cand_a.shot_dependency_digest);
+
+        let receipt =
+            promote_candidate(&store, &pack2, &cand_b.candidate_id, &pack2.source_revision)
+                .unwrap();
+        assert_eq!(receipt.candidate_id, cand_b.candidate_id);
+        assert_eq!(receipt.pack_digest, pack2.pack_digest);
+        assert_eq!(
+            receipt.shot_dependency_digest,
+            cand_b.shot_dependency_digest
+        );
+        assert_ne!(cand_b.pack_digest, pack2.pack_digest);
+        let approved = approved_candidate(&store).unwrap().unwrap();
+        assert_eq!(approved.candidate_id, cand_b.candidate_id);
+        assert_eq!(approved.pack_digest, pack2.pack_digest);
+        let intact = approved_digest(&store).unwrap();
+
+        let err = promote_candidate(&store, &pack2, &cand_a.candidate_id, &pack2.source_revision)
+            .unwrap_err();
+        assert_eq!(err.code, STALE_REVISION);
+        assert_eq!(approved_digest(&store).unwrap(), intact);
+
+        let (pack2b, cand_a2) = fake_candidate(&moved, 2);
+        assert_eq!(pack2b.pack_digest, pack2.pack_digest);
+        store_candidate(&store, &cand_a2).unwrap();
+        let err = promote_candidate(&store, &pack, &cand_a2.candidate_id, &pack.source_revision)
+            .unwrap_err();
+        assert_eq!(err.code, STALE_REVISION);
+        assert_eq!(approved_digest(&store).unwrap(), intact);
+        promote_candidate(
+            &store,
+            &pack2,
+            &cand_a2.candidate_id,
+            &pack2.source_revision,
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn sai253_overlapping_shot_stales_together_and_legacy_fails_closed() {
+        // AC3 + compatibility (SAI-253): X and Y share
+        // world frames (both sample world frame 2, so
+        // their pose digests coincide there); editing
+        // X's camera stales Y's candidate too, even
+        // though Y's own row is untouched, while
+        // disjoint Z still promotes. A pre-SAI-253
+        // candidate (empty per-shot digest) promotes
+        // only against its exact conditioning pack.
+        let doc = mini_dep();
+        let (pack, cand_x) = fake_candidate(&doc, 2);
+        // The closure excludes the shot itself.
+        let deps = |shot: &str| {
+            dependent_rows(&pack, pack.shot(shot).unwrap())
+                .iter()
+                .map(|row| row.shot.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(deps("Y"), vec!["X"]);
+        assert_eq!(deps("X"), vec!["Y"]);
+        assert!(deps("Z").is_empty());
+        let (_, cand_y) = fake_candidate(&doc, 4);
+        let (_, cand_z) = fake_candidate(&doc, 10);
+        assert_eq!(cand_x.world_frame, 2);
+        assert_eq!(cand_y.world_frame, 2);
+        assert_eq!(cand_x.pose_digest, cand_y.pose_digest);
+        let store = temp_store("sai253-dep");
+        for cand in [&cand_x, &cand_y, &cand_z] {
+            store_candidate(&store, cand).unwrap();
+        }
+        promote_candidate(&store, &pack, &cand_z.candidate_id, &pack.source_revision).unwrap();
+        let intact = approved_digest(&store).unwrap();
+
+        let mut moved = mini_dep();
+        moved.cameras[0].camera.eye = [0.0, 2.0, 8.0];
+        let pack2 = export_conditioning_pack(&moved).unwrap();
+        assert_eq!(pack2.shots[1].camera_digest, pack.shots[1].camera_digest);
+        assert_ne!(pack2.shots[0].camera_digest, pack.shots[0].camera_digest);
+        for stale in [&cand_x, &cand_y] {
+            let err =
+                promote_candidate(&store, &pack2, &stale.candidate_id, &pack2.source_revision)
+                    .unwrap_err();
+            assert_eq!(err.code, STALE_REVISION, "shot {}", stale.shot);
+            assert_eq!(approved_digest(&store).unwrap(), intact);
+        }
+        promote_candidate(&store, &pack2, &cand_z.candidate_id, &pack2.source_revision).unwrap();
+
+        // Legacy seal: strip the SAI-253 fields and
+        // reseal; the record must verify and round-trip
+        // without the new keys, then obey the old rule.
+        let mut legacy = cand_z.clone();
+        legacy.shot_dependency_digest = String::new();
+        legacy.receipt.requested.shot_dependency_digest = String::new();
+        reseal(&mut legacy);
+        assert_eq!(legacy.candidate_id, cand_z.candidate_id);
+        legacy.validate_sealed().unwrap();
+        let value = serde_json::to_value(&legacy).unwrap();
+        assert!(value.get("shot_dependency_digest").is_none());
+        assert!(
+            value["receipt"]["requested"]
+                .get("shot_dependency_digest")
+                .is_none()
+        );
+        let legacy_store = temp_store("sai253-legacy");
+        store_candidate(&legacy_store, &legacy).unwrap();
+        let err = promote_candidate(
+            &legacy_store,
+            &pack2,
+            &legacy.candidate_id,
+            &pack2.source_revision,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, STALE_REVISION);
+        let receipt = promote_candidate(
+            &legacy_store,
+            &pack,
+            &legacy.candidate_id,
+            &pack.source_revision,
+        )
+        .unwrap();
+        assert_eq!(receipt.pack_digest, pack.pack_digest);
+        assert_eq!(receipt.shot_dependency_digest, "");
+        let _ = fs::remove_dir_all(&store);
+        let _ = fs::remove_dir_all(&legacy_store);
     }
 
     #[test]
