@@ -1,0 +1,115 @@
+{
+  "schema": "saiakera.sai248-provider-invariants-evidence.v1",
+  "task": "SAI-248 (A05, OPCIONAL) — Share provider lifecycle invariants where duplication is demonstrated",
+  "date": "2026-12-24",
+  "base_revision": "ff96c36cf35977c4026e49c73487cd9ce2d42ee4 (origin/main, branch feat/sai-248)",
+  "entry_condition_verdict": {
+    "duplication_demonstrated": true,
+    "scope": "Exactly one invariant consolidated: the capability-loss refusal classification. guide (SAI-216) carried a second, private implementation of the gained/lost/lost-required set algebra that the SAI-226/234 seam had already unified for the generic lifecycle and the ComfyUI managed update. All other compared invariants were already shared at their seams or are intentionally per-store; consolidating them would have cost more than it saves (detail below).",
+    "divergent_contract_found": "The duplicated guide implementation classified 'required' by registry edges (any Required CAPABILITY_EDGES entry: ffmpeg.libx264, ffmpeg.libx264rgb, ffmpeg.aac, verifier.ffprobe), while the shared capability_diff classifies against a caller-declared DesiredProfile required set. Feeding the shared diff the single-profile DesiredProfile::ffmpeg_guide() (required = [ffmpeg.libx264] only) would silently weaken the managed gate: losing ffmpeg.libx264rgb would become optional and apply_managed_update would stop refusing (the pre-existing sai216 tests assert that loss IS required and refused). The consolidation therefore feeds the shared diff the Required-edge union, preserving guide semantics exactly; the divergence is now documented in both places and pinned by tests."
+  },
+  "duplication_demonstrated": {
+    "shared_implementation": {
+      "symbol": "crate::provider_lifecycle::capability_diff",
+      "location": "src/provider_lifecycle.rs:342 (doc at 305-320)",
+      "existing_callers_before": [
+        "ProviderLifecycle::plan src/provider_lifecycle.rs:650",
+        "apply_comfy_update src/media_update.rs:646 (via ComfyCapabilityDiffReport::from, src/media_update.rs:331-340)"
+      ]
+    },
+    "duplicate_implementation_removed": {
+      "location_at_base_ff96c36": "src/guide.rs managed_lost_required_capabilities (28 lines incl. doc, base lines 3738-3765) plus the inline gained/lost loops with present_in closure in managed_compute_update_plan (28 lines, base lines 3976-4003)",
+      "total_deleted_lines_incl_docs": 56,
+      "only_caller_was": "managed_compute_update_plan (base src/guide.rs:4002-4003)",
+      "semantic_difference": "guide 'required' = union of capabilities appearing on any Required capability edge (src/discovery.rs:6375 CAPABILITY_EDGES; libx264rgb required via guide:rgb-master, aac via narration-mix, ffprobe via narration-mix Required edge despite its Optional guide edge). Shared diff 'required' = DesiredProfile.required_capabilities. Same set algebra, different required-set source."
+    },
+    "consolidation": {
+      "new_helpers": [
+        "src/guide.rs:3744 managed_inventory_observed (inventory -> ObservedInstance; only present=true capabilities observed)",
+        "src/guide.rs:3778 managed_required_capabilities (Required-edge union derived from CAPABILITY_EDGES, deduplicated)"
+      ],
+      "call_site": "src/guide.rs:4030 capability_diff(current_observed, candidate_observed, desired) inside managed_compute_update_plan; desired.required_capabilities = managed_required_capabilities(); current is None when the current inventory is unknown (first-activation semantics preserved)",
+      "no_registry_no_migration": true,
+      "ordering_change": "gained_capabilities/lost_capabilities/lost_required_capabilities in ManagedUpdatePlan are now BTree-sorted (shared diff) instead of inventory probe order [libx264, libx264rgb, aac, ffprobe]. The capabilities_before/after inventory fields keep probe order. No in-repo assertion depended on multi-element ordering (sai216 asserts single-element lost lists); the plan_digest basis (base src/guide.rs:4124-4142) does not bind these arrays, so digests are unaffected."
+    }
+  },
+  "invariants_compared_not_consolidated": [
+    {
+      "invariant": "Atomic activation by generation (recoverable commit order)",
+      "evidence": "guide apply_managed_update commits version rename -> active rename -> project locks -> history (src/guide.rs:4379-4460 post-change); ComfyUI commit_comfy_stage (src/media_install.rs:2165) commits version rename -> active -> history over its manifest store; ProviderLifecycle::activate (src/provider_lifecycle.rs, verify-then-switch in memory) is the documented non-persistent seam (src/provider_lifecycle.rs:44-49). Sub-seams are already shared: media_install reuses guide managed_acquire_cache_lock (src/media_install.rs:2014, 2511, 2697), managed_clear_stale_stages and managed_write_synced.",
+      "verdict": "Pattern already shared where sharing pays; remaining code is per-store payload (project locks + pair-digest rewrite vs manifest equality). A generic store trait over both crash-tested transactions was judged cost > benefit. Not consolidated."
+    },
+    {
+      "invariant": "Refusal when jobs are active",
+      "evidence": "No activation path refuses on active jobs — all three retain the previous generation so bound jobs keep resolving it (guide sai216_apply_job_interleave_and_offline_rollback; media_update happy test with jobs, tests/sai234_comfy_update.rs:407; ProviderLifecycle::jobs_backend_name, src/provider_lifecycle.rs:987). Refusal on active job leases exists only for removal (guide remove/gc job_lease_active, src/guide.rs:5253); the ComfyUI runtime store exposes no removal API and ProviderLifecycle has no removal by design (generation_count never shrinks).",
+      "verdict": "Semantics already coincident (retention, not refusal, at activation). Nothing duplicated to consolidate."
+    },
+    {
+      "invariant": "Rollback to previous generation, offline",
+      "evidence": "All three are offline and grant-gated and resolve the target from history: guide rollback_managed_update (refuses revoked/expired, probes restored pair, refuses target==active INVALID_ARGUMENT at base src/guide.rs:4507-4515); rollback_comfy_install (src/media_install.rs:2674, reconciles first; manifests carry no revoked/expires fields — observed_instance_of_manifest hardcodes revoked:false, expires_on:None at src/media_install.rs:2781-2782); ProviderLifecycle::rollback (refuses revoked/expired, src/provider_lifecycle.rs:913 (revoked/expired refusal inside)).",
+      "verdict": "Trust bases differ per store (catalog metadata vs manifest vs observed instance). Sharing the expiry/revocation refusal would require a ComfyUI manifest schema migration — out of scope without demonstrated need. Documented divergence, not consolidated; offline rollback behavior unchanged and exercised (see AC2)."
+    },
+    {
+      "invariant": "Recovery after interruption",
+      "evidence": "guide: crash seams AfterStage/AfterVersionCommit/AfterActiveWrite with rerun-to-complete (sai216_interruption_concurrent_and_media_check_recovery). ComfyUI: reconcile_locked (src/media_install.rs:2361) clears stale stages via the shared guide helper and completes the active generation's missing history receipt; crash tests in tests/sai234_comfy_update.rs:818, 884, 943, 994. ProviderLifecycle is in-memory: interruption loses the store by documented scope (src/provider_lifecycle.rs:44-49); only refusal atomicity applies.",
+      "verdict": "Aligned where persistence exists; lifecycle recovery is a non-goal by design. Not consolidated."
+    },
+    {
+      "invariant": "Ownership of the persistent store",
+      "evidence": "guide owns the FFmpeg managed cache; media_install owns the ComfyUI store reusing guide lock/clear/write helpers; ProviderLifecycle owns only an in-memory BTreeMap (src/provider_lifecycle.rs:542).",
+      "verdict": "Ownership already singular per provider. No new registry introduced by SAI-248."
+    }
+  ],
+  "ac_matrix": {
+    "AC1_shared_invariant_both_providers_coincident_refusal": {
+      "status": "PASS for the consolidated invariant",
+      "evidence": [
+        "New parametrized test tests/sai248_provider_invariants.rs sai248_shared_diff_refusal_classification_matches_for_both_providers: FFmpeg-managed (Required-edge union) and ComfyUI-runtime (DesiredProfile::comfy_runtime) cases assert the same refusal predicate (!lost_required.is_empty()) plus optional-loss reporting and first-activation no-loss for both providers, and pins the documented ffmpeg_guide() single-profile divergence (libx264rgb loss = optional there, required at the managed gate).",
+        "Guide unit test src/guide.rs sai248_managed_required_union_and_shared_diff_classification: union content (libx264/libx264rgb/aac/ffprobe in, bevy Alternative out, no duplicates) and shared-diff classification through the new guide helpers.",
+        "End-to-end refusals preserved: sai216_apply_refusals_keep_selection (lossy candidate -> MANAGED_CAPABILITY_LOST, libx264rgb named) and sai216_outdated_and_plan_show_capability_loss_readonly (lost_required == [ffmpeg.libx264rgb]) pass against the real system ffmpeg 9.0.2 pair; sai234 failed_smoke_capability_and_stage_never_activate (COMFY_UPDATE_CAPABILITY_LOST, v1 stays active) passes; sai226_plan_reports_required_loss_and_activation_refuses passes.",
+        "Surface error codes remain per-surface by design (managed_capability_lost / provider_capability_lost / comfy_update_capability_lost); the coincident semantics are the classification and active-selection preservation."
+      ]
+    },
+    "AC2_interrupted_activation_preserves_generation_and_jobs_offline_rollback_valid": {
+      "status": "PASS (paths unchanged by this consolidation; exercised as-is)",
+      "evidence": [
+        "This change touches only read-only plan diff computation in guide plus helpers/docs; commit, rollback and store code are untouched (git diff hunks confined to managed_compute_update_plan diff block, two new helpers, doc comments, tests).",
+        "guide (real pair, serial): sai216_interruption_concurrent_and_media_check_recovery ok; sai216_apply_job_interleave_and_offline_rollback ok (job bound to old pair completes after switch, new job binds new pair, offline rollback restores prior lock+artifact, revoked target refused).",
+        "ComfyUI: crash_after_stage_reconcile_clears_then_retry, crash_after_version_commit_reconciles_orphan_then_retry_reuses, crash_after_active_write_manual_reconcile_completes_once, crash_after_active_write_rollback_reconciles_itself, happy_update_smoke_diff_then_exact_rollback_with_models_and_jobs — all ok in the serial run.",
+        "Lifecycle: sai226_fake_media_discover_plan_verify_activate_rollback ok (offline rollback requests_made==0, revoked/expired targets refused, generations retained)."
+      ]
+    },
+    "AC3_measured_duplication_no_new_registry_or_migration": {
+      "status": "PASS with honest measurement",
+      "measurement": {
+        "diff_implementations_before": 2,
+        "diff_implementations_after": 1,
+        "duplicated_lines_deleted": "56 (28-line managed_lost_required_capabilities incl. doc + 28-line gained/lost loops incl. present_in closure, base src/guide.rs:3738-3765 and 3976-4003)",
+        "production_lines_added": "78 incl. docs/comments (managed_inventory_observed + managed_required_capabilities + call-site block); net production +29 lines incl. docs (git numstat src/guide.rs 163+/49- includes the +84-line sai248 unit test; src/provider_lifecycle.rs 10+/1- is doc only)",
+        "claimed_benefit": "One classification implementation to re-verify when the capability registry changes, pinned for both providers by one parametrized test; line count is NOT reduced and is not claimed as the benefit",
+        "new_registry": false,
+        "migration": false,
+        "new_store_or_abstraction": "none; existing capability_diff seam reused"
+      }
+    }
+  },
+  "dod": {
+    "DoD1_evidence_per_criterion": "this file (evidence/sai248-provider-invariants.json) plus the test commands below",
+    "DoD2_contracts_docs": "src/provider_lifecycle.rs capability_diff doc updated to name the guide gate and the required-set contract; guide helper docs state why the union (not ffmpeg_guide()) feeds the shared diff. No CLI/JSON field names or types changed; ManagedUpdatePlan gained/lost arrays are now sorted (see ordering_change)."
+  },
+  "commands_run": [
+    "cargo test --locked --test sai248_provider_invariants --test sai226_provider_lifecycle --test sai234_comfy_update",
+    "cargo test --locked --test sai234_comfy_update -- --test-threads=1  (serial rerun: 8/8 ok)",
+    "cargo test --locked --test sai248_provider_invariants  (1/1 ok, also after fmt)",
+    "cargo test --locked --lib sai248  (1/1 ok, before and after fmt)",
+    "cargo test --locked --lib sai216 -- --test-threads=1  (5/5 ok in 81s against system ffmpeg/ffprobe 9.0.2; no NOT_RUN skips)",
+    "cargo clippy --locked --lib --tests  (pre-existing repo-wide warnings, e.g. lib 38; zero warnings located in src/guide.rs, src/provider_lifecycle.rs or tests/sai248_provider_invariants.rs)",
+    "rustfmt --edition 2024 src/guide.rs src/provider_lifecycle.rs tests/sai248_provider_invariants.rs; cargo fmt --check clean for touched files (pre-existing fmt drift elsewhere in the repo left untouched)"
+  ],
+  "limits": [
+    "Full test suite NOT run (per task instruction: focal module tests only); release Puerto test not run.",
+    "sai234 parallel run flaked twice (degraded fake toolchain probe; managed_install_in_progress lock contention) with 6/8 passing; the serial rerun passed 8/8. The consolidation does not touch media_install or the fake toolchain path; the flake is reported as observed, pre-existing timing sensitivity suspected but not proven on base.",
+    "ComfyUI legs use the existing fake provisioner/smoke fixtures (no real ComfyUI server, no GPU); guide legs used the real system ffmpeg 9.0.2 pair.",
+    "No push performed."
+  ]
+}

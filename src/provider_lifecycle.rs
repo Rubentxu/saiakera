@@ -306,7 +306,16 @@ fn canonical_digest(value: &serde_json::Value) -> String {
 /// candidate, in the shared required/optional vocabulary
 /// (SAI-234: the one diff implementation behind
 /// [`ProviderLifecycle::plan`] and the ComfyUI managed
-/// update gate in `media_update`). A lost capability the
+/// update gate in `media_update`; SAI-248: also the
+/// FFmpeg managed update gate in `guide`, fed with the
+/// union of `Required` capability edges as its required
+/// set). The required set is the caller's declaration:
+/// the FFmpeg managed gate deliberately requires more
+/// than the single-profile
+/// [`DesiredProfile::ffmpeg_guide`] (it also promises
+/// the rgb-master and narration profiles), while the
+/// ComfyUI gate requires its runtime profile.
+/// A lost capability the
 /// desired profile requires is `lost_required` (activation
 /// refuses); every other loss is `lost_optional` (reported,
 /// never blocking). `None` current means first activation:

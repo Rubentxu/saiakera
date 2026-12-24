@@ -3735,33 +3735,58 @@ fn managed_available_operations(
     available
 }
 
-/// Capabilities lost between two inventories that a
-/// required edge needs (SAI-216 AC2): losing one would
-/// break a promised operation profile.
-fn managed_lost_required_capabilities(
-    before: &[ManagedCapabilityInventory],
-    after: &[ManagedCapabilityInventory],
-) -> Vec<String> {
-    let was_present = |inventory: &[ManagedCapabilityInventory], capability: &str| {
-        inventory
+/// Projects one managed capability inventory onto the
+/// shared lifecycle observation (SAI-248): only
+/// conclusively present capabilities count as observed,
+/// exactly like the inventory's own `present` flag, so
+/// the shared diff sees the same sets the managed plan
+/// reported before this consolidation.
+fn managed_inventory_observed(
+    inventory: &[ManagedCapabilityInventory],
+    instance_id: &str,
+) -> crate::provider_lifecycle::ObservedInstance {
+    crate::provider_lifecycle::ObservedInstance {
+        provider_id: "ffmpeg".to_string(),
+        instance_id: instance_id.to_string(),
+        version: String::new(),
+        platform: String::new(),
+        capabilities: inventory
             .iter()
-            .find(|item| item.capability == capability)
-            .is_some_and(|item| item.present)
-    };
-    let mut lost = Vec::new();
-    for item in before {
-        if item.present
-            && !was_present(after, &item.capability)
-            && crate::discovery::CAPABILITY_EDGES.iter().any(|edge| {
-                edge.capability == item.capability
-                    && edge.kind == crate::discovery::CapabilityEdgeKind::Required
-            })
-            && !lost.contains(&item.capability)
+            .filter(|item| item.present)
+            .map(|item| item.capability.clone())
+            .collect(),
+        size_bytes: 0,
+        origin: "managed".to_string(),
+        ownership: "user".to_string(),
+        license: "unknown".to_string(),
+        revoked: false,
+        expires_on: None,
+    }
+}
+
+/// The required capability set the managed update gate
+/// refuses to lose (SAI-216 AC2): every capability a
+/// `Required` capability edge needs (SAI-212), derived
+/// from the registry so the gate tracks it. This is
+/// deliberately wider than the single-profile
+/// [`crate::provider_lifecycle::DesiredProfile::ffmpeg_guide`]
+/// requirement: losing `libx264rgb` breaks the promised
+/// rgb-master profile even though the default guide
+/// profile does not need it, so the shared diff must be
+/// fed this union — never the narrower profile — or the
+/// refusal would silently weaken.
+fn managed_required_capabilities() -> Vec<String> {
+    let mut required: Vec<String> = Vec::new();
+    for edge in crate::discovery::CAPABILITY_EDGES {
+        if edge.kind == crate::discovery::CapabilityEdgeKind::Required
+            && !required
+                .iter()
+                .any(|capability| capability == edge.capability)
         {
-            lost.push(item.capability.clone());
+            required.push(edge.capability.to_string());
         }
     }
-    lost
+    required
 }
 
 /// Numeric dotted-version comparison (`9.0.10` > `9.0.2`):
@@ -3973,34 +3998,43 @@ fn managed_compute_update_plan(
     }
     cache_hits += hits;
     probes_run += misses;
-    let present_in = |inventory: &[ManagedCapabilityInventory], capability: &str| {
-        inventory
-            .iter()
-            .find(|item| item.capability == capability)
-            .is_some_and(|item| item.present)
+    // Shared capability diff (SAI-226/234 seam, SAI-248):
+    // the managed gate refuses exactly when the shared
+    // diff reports a lost required capability, with the
+    // required set fed to it being every `Required` edge
+    // capability (see `managed_required_capabilities`).
+    // An unknown current inventory diffs from nothing,
+    // like a first activation: nothing can be lost. The
+    // diff reports sorted sets; the inventories keep
+    // their probe order in the plan's inventory fields.
+    let desired = crate::provider_lifecycle::DesiredProfile {
+        provider_id: "ffmpeg".to_string(),
+        target: request.target.clone(),
+        required_capabilities: managed_required_capabilities(),
+        platform: None,
+        space_budget_bytes: None,
     };
-    let mut gained_capabilities = Vec::new();
-    let mut lost_capabilities = Vec::new();
-    if current_known {
-        for item in &capabilities_after {
-            if item.present && !present_in(&capabilities_before, &item.capability) {
-                gained_capabilities.push(item.capability.clone());
-            }
-        }
-        for item in &capabilities_before {
-            if item.present && !present_in(&capabilities_after, &item.capability) {
-                lost_capabilities.push(item.capability.clone());
-            }
-        }
+    let current_observed = if current_known {
+        Some(managed_inventory_observed(
+            &capabilities_before,
+            active
+                .as_ref()
+                .map(|item| item.bundle_digest.as_str())
+                .unwrap_or_default(),
+        ))
     } else {
-        for item in &capabilities_after {
-            if item.present {
-                gained_capabilities.push(item.capability.clone());
-            }
-        }
-    }
-    let lost_required_capabilities =
-        managed_lost_required_capabilities(&capabilities_before, &capabilities_after);
+        None
+    };
+    let candidate_observed =
+        managed_inventory_observed(&capabilities_after, &verified.plan.bundle_digest);
+    let diff = crate::provider_lifecycle::capability_diff(
+        current_observed.as_ref(),
+        &candidate_observed,
+        &desired,
+    );
+    let gained_capabilities = diff.gained_capabilities;
+    let lost_capabilities = diff.lost_capabilities;
+    let lost_required_capabilities = diff.lost_required_capabilities;
     let operations_before = managed_available_operations(&capabilities_before);
     let operations_after = managed_available_operations(&capabilities_after);
     let gained_operations: Vec<String> = if current_known {
@@ -7923,6 +7957,86 @@ mod tests {
             Some(fx.bundle_digest.as_str())
         );
         let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-248: the managed gate's required set is the
+    /// `Required`-edge union (including `libx264rgb`,
+    /// which the default guide profile does not require),
+    /// and the shared diff fed with it classifies a
+    /// `libx264rgb` loss as required — the refusal the
+    /// pre-consolidation `managed_lost_required_capabilities`
+    /// produced. A first activation loses nothing.
+    #[test]
+    fn sai248_managed_required_union_and_shared_diff_classification() {
+        let required = managed_required_capabilities();
+        for capability in [
+            crate::discovery::CAPABILITY_LIBX264,
+            crate::discovery::CAPABILITY_LIBX264RGB,
+            crate::discovery::CAPABILITY_AAC,
+            crate::discovery::CAPABILITY_FFPROBE,
+        ] {
+            assert!(
+                required.iter().any(|seen| seen == capability),
+                "{capability} must be in the required union: {required:?}"
+            );
+        }
+        assert!(
+            !required
+                .iter()
+                .any(|seen| seen == crate::discovery::CAPABILITY_BEVY),
+            "alternative-edge capabilities never refuse: {required:?}"
+        );
+        let mut deduped = required.clone();
+        deduped.sort();
+        deduped.dedup();
+        assert_eq!(deduped.len(), required.len(), "union carries no duplicates");
+
+        let inventory = |present: &[&str]| -> Vec<ManagedCapabilityInventory> {
+            [
+                crate::discovery::CAPABILITY_LIBX264,
+                crate::discovery::CAPABILITY_LIBX264RGB,
+                crate::discovery::CAPABILITY_AAC,
+                crate::discovery::CAPABILITY_FFPROBE,
+            ]
+            .iter()
+            .map(|capability| ManagedCapabilityInventory {
+                capability: capability.to_string(),
+                present: present.iter().any(|seen| seen == capability),
+                reason: None,
+            })
+            .collect()
+        };
+        let desired = crate::provider_lifecycle::DesiredProfile {
+            provider_id: "ffmpeg".to_string(),
+            target: "guide.mp4".to_string(),
+            required_capabilities: required,
+            platform: None,
+            space_budget_bytes: None,
+        };
+        let full = [
+            crate::discovery::CAPABILITY_LIBX264,
+            crate::discovery::CAPABILITY_LIBX264RGB,
+            crate::discovery::CAPABILITY_AAC,
+            crate::discovery::CAPABILITY_FFPROBE,
+        ];
+        let current = managed_inventory_observed(&inventory(&full), "current-bundle");
+        let without_rgb = [
+            crate::discovery::CAPABILITY_LIBX264,
+            crate::discovery::CAPABILITY_AAC,
+            crate::discovery::CAPABILITY_FFPROBE,
+        ];
+        let candidate = managed_inventory_observed(&inventory(&without_rgb), "next-bundle");
+        let diff = crate::provider_lifecycle::capability_diff(Some(&current), &candidate, &desired);
+        assert_eq!(
+            diff.lost_required_capabilities,
+            vec![crate::discovery::CAPABILITY_LIBX264RGB.to_string()]
+        );
+        assert!(diff.lost_optional_capabilities.is_empty());
+        // First activation: no current inventory, nothing lost.
+        let first = crate::provider_lifecycle::capability_diff(None, &candidate, &desired);
+        assert!(first.lost_capabilities.is_empty());
+        assert!(first.lost_required_capabilities.is_empty());
+        assert_eq!(first.gained_capabilities.len(), without_rgb.len());
     }
 
     /// SAI-216 AC3: apply records a receipt, a job holding
