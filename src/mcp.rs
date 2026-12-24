@@ -391,6 +391,13 @@ pub struct Config {
     /// order (SAI-255); the first mirrors
     /// `provenance_label`.
     provenance_labels: Vec<String>,
+    /// Host-fixed rehearsal candidate store directory
+    /// (SAI-255 review, `--candidate-store REL`, resolved
+    /// inside the root): `candidate:<id>` references
+    /// resolve sealed records and bytes from it at call
+    /// time, so candidates stored during the session
+    /// inspect without reconfiguring.
+    candidate_store: Option<PathBuf>,
 }
 
 /// Retained recipe state of one MCP session (SAI-156).
@@ -441,6 +448,32 @@ fn jobs_project(root: &Path) -> String {
     )
 }
 
+/// The current UTC date (`AAAA-MM-DD`) injected by this
+/// host adapter, mirroring the CLI adapter: the jobs
+/// logic itself never reads the clock, and a provenance
+/// job resolution re-verifies handle expiry against the
+/// date the host process observes at call time.
+fn today_utc_yyyy_mm_dd() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Civil-from-days (Hinnant), days since 1970-01-01.
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// Resolves a host document inside the root: relative and with canonical destination under the root; any escape is rejected at startup.
 fn resolve_inside(root: &Path, rel: &str, flag: &str) -> Result<PathBuf, Box<dyn Error>> {
     let rel_path = Path::new(rel);
@@ -479,6 +512,7 @@ impl Config {
         let mut jobs: Option<String> = None;
         let mut job_actions: Option<String> = None;
         let mut comfy_endpoint: Option<String> = None;
+        let mut candidate_store: Option<String> = None;
         // SAI-255: `--provenance` and `--provenance-receipt`
         // may repeat (receipts pair positionally with
         // artifacts); every other flag stays single-use.
@@ -505,6 +539,7 @@ impl Config {
                 "--jobs" => &mut jobs,
                 "--job-actions" => &mut job_actions,
                 "--comfy-endpoint" => &mut comfy_endpoint,
+                "--candidate-store" => &mut candidate_store,
                 "--provenance" | "--provenance-receipt" => {
                     if inline.is_some() && inline == Some("") {
                         return Err(format!("Option {flag} may only appear once and with a value").into());
@@ -642,6 +677,20 @@ impl Config {
                 ),
                 None => (None, String::new(), None, None),
             };
+        // SAI-255 review: the candidate store resolves
+        // inside the root like every fixed document; it
+        // must exist as a directory at startup (its
+        // contents may be produced during the session).
+        let candidate_store_path = match &candidate_store {
+            Some(rel) => {
+                let path = resolve_inside(&root, rel, "--candidate-store")?;
+                if !path.is_dir() {
+                    return Err("--candidate-store REL must name a directory inside --root".into());
+                }
+                Some(path)
+            }
+            None => None,
+        };
         let store_path = match &store {
             Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
             Some(path) => root.join(path),
@@ -717,6 +766,7 @@ impl Config {
             provenance_digest,
             provenance_candidates,
             provenance_labels,
+            candidate_store: candidate_store_path,
         };
         config.validate_startup()?;
         Ok(config)
@@ -2740,7 +2790,9 @@ impl Config {
             isolated_compiled: cfg!(feature = "opensandbox"),
             isolated_endpoint: crate::discovery::isolated_endpoint_from_env(),
             isolated_verification: self.isolated_verification.clone(),
-            provenance_fixed: self.provenance.is_some(),
+            provenance_fixed: self.provenance.is_some()
+                || (self.jobs.is_some() && self.job_actions.status)
+                || self.candidate_store.is_some(),
             provenance_digest: self.provenance_digest.clone(),
             provenance_digests: self
                 .provenance_candidates
@@ -2785,30 +2837,62 @@ impl Config {
                 .collect::<Vec<_>>(),
             "candidate_count": self.provenance_candidates.len(),
             "candidates": candidates,
+            "job_store": self.jobs.is_some() && self.job_actions.status,
+            "candidate_store": self.candidate_store.is_some(),
         })
     }
 
-    /// `media_provenance` (SAI-247, candidates SAI-255):
-    /// the bounded attributed summary of the one
-    /// host-fixed candidate whose pinned digest the call
-    /// references. The path never comes from the client;
-    /// foreign, stale and unavailable refusals keep their
-    /// stable codes (`crate::media_provenance`) and mutate
-    /// nothing. One session inspects each fixed candidate
-    /// by its own digest without reconfiguring.
+    /// `media_provenance` (SAI-247; fixed candidates
+    /// SAI-255; mid-session store references SAI-255
+    /// review): the bounded attributed summary of the one
+    /// artifact the emitted reference names — a fixed
+    /// candidate digest, a `job:<job_id>:<digest>` handle
+    /// resolved through the host-fixed jobs store under
+    /// this session's grant, or a
+    /// `candidate:<candidate_id>` resolved through the
+    /// host-fixed candidate store. Resolution happens at
+    /// call time, so artifacts produced during this
+    /// session inspect without reconfiguring; the path
+    /// never comes from the client. Foreign, stale and
+    /// unavailable refusals keep their stable codes
+    /// (`crate::media_provenance`) and mutate nothing.
     fn media_provenance_inspect(
         &self,
         args: &MediaProvenanceArgs,
     ) -> Result<Value, DomainError> {
-        if self.provenance_candidates.is_empty() {
+        let job_route = self.jobs.is_some() && self.job_actions.status;
+        if self.provenance_candidates.is_empty()
+            && !job_route
+            && self.candidate_store.is_none()
+        {
             return Err(DomainError::new(
                 crate::media_provenance::PROV_UNAVAILABLE,
-                "no provenance candidate is fixed for this session; \
-                 the host fixes candidates with --provenance before inspection is granted",
+                "no provenance candidate or store is fixed for this session; \
+                 the host fixes candidates with --provenance, the jobs store \
+                 with --jobs or the candidate store with --candidate-store \
+                 before inspection is granted",
             ));
         }
-        let summary = crate::media_provenance::inspect_granted_candidate(
-            &self.provenance_candidates,
+        let job_store = if job_route {
+            Some(self.jobs_store()?)
+        } else {
+            None
+        };
+        let grant = self.jobs_grant();
+        // The MCP host adapter injects the wall date once,
+        // exactly as the CLI adapter does, for the job
+        // handle expiry re-verification.
+        let today = today_utc_yyyy_mm_dd();
+        let stores = crate::media_provenance::GrantedProvenanceStores {
+            fixed: &self.provenance_candidates,
+            jobs: job_store
+                .as_ref()
+                .map(|store| (store, &grant, today.as_str())),
+            candidate_store: self.candidate_store.as_deref(),
+            candidate_job_base: self.jobs.as_deref(),
+        };
+        let summary = crate::media_provenance::inspect_granted_reference(
+            &stores,
             &args.reference,
             args.expected_digest.as_deref(),
         )?;
@@ -6168,6 +6252,7 @@ mod tests {
             provenance_digest: None,
             provenance_candidates: Vec::new(),
             provenance_labels: Vec::new(),
+            candidate_store: None,
         }
     }
 
@@ -6201,6 +6286,7 @@ mod tests {
             provenance_digest: None,
             provenance_candidates: Vec::new(),
             provenance_labels: Vec::new(),
+            candidate_store: None,
         }
     }
 
@@ -7254,6 +7340,254 @@ mod tests {
         assert_eq!(block["candidates"][0]["name"], "cand-a.png");
         assert_eq!(block["candidates"][1]["name"], "cand-b.png");
         assert_eq!(block["candidates"][1]["receipt_fixed"], true);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// SAI-255 review (MCP surface): in ONE session, a
+    /// job submitted and executed through this server's
+    /// own jobs endpoint (fake backend, labelled) inspects
+    /// by its emitted `job:<id>:<digest>` reference
+    /// without restarting or reconfiguring, beside the
+    /// fixed candidate and a rehearsal candidate from the
+    /// host-fixed candidate store. A wrong digest in a
+    /// job reference is stale; unknown job/candidate
+    /// references are foreign.
+    #[test]
+    fn discover_media_provenance_mid_session_job_and_candidate() {
+        use crate::operation::OperationContext;
+        let root = temp_store("provenance255-mid");
+        fs::create_dir_all(&root).expect("temp root");
+        let png_a = include_bytes!("../evidence/sai225-comfy-real.png");
+        let png_b = include_bytes!("../evidence/sai232-comfy-real.png");
+        fs::write(root.join("cand-a.png"), png_a).expect("fixed candidate copy");
+        let digest_a = crate::media_provenance::fixed_artifact_digest(&root.join("cand-a.png"))
+            .expect("digest A");
+        fs::write(
+            root.join("receipt-a.json"),
+            serde_json::to_vec(&json!({
+                "job_id": "job-5b6dba5a9108c3ec09b62ebf5a350bea",
+                "backend": "comfy-image-v1",
+                "seed": 42,
+                "blake3_hex": digest_a, "size_bytes": png_a.len(),
+            }))
+            .expect("receipt A json"),
+        )
+        .expect("receipt A copy");
+        // Candidate store inside the root, with one sealed
+        // candidate whose bytes sit beside its record.
+        let cand_store = root.join("candstore");
+        fs::create_dir_all(&cand_store).expect("candidate store dir");
+        let digest_b = blake3::hash(png_b).to_hex().to_string();
+        assert_eq!(
+            digest_b,
+            "1b8b4c8be24adc135c8ef2593af030c3cad8b5fec5fba0754444b547ffd4ea50"
+        );
+        fs::write(cand_store.join("cand-b.bin"), png_b).expect("candidate bytes");
+        let requested = crate::rehearsal_exchange::RequestedFacts {
+            source_revision: "revision-sai255".to_string(),
+            pack_digest: "d".repeat(64),
+            shot: "shot-1".to_string(),
+            montage_frame: 0,
+            local_frame: 0,
+            world_frame: 0,
+            fps: 24,
+            width: 256,
+            height: 256,
+            pose_digest: "e".repeat(64),
+            shot_dependency_digest: "f".repeat(64),
+        };
+        let candidate = crate::rehearsal_exchange::MediaCandidate {
+            schema: crate::rehearsal_exchange::CANDIDATE_SCHEMA.to_string(),
+            candidate_id: String::new(),
+            source_revision: requested.source_revision.clone(),
+            pack_digest: requested.pack_digest.clone(),
+            shot: requested.shot.clone(),
+            montage_frame: 0,
+            local_frame: 0,
+            world_frame: 0,
+            fps: 24,
+            width: 256,
+            height: 256,
+            pose_digest: requested.pose_digest.clone(),
+            shot_dependency_digest: requested.shot_dependency_digest.clone(),
+            artifact_digest: digest_b.clone(),
+            reference: "cand-b.bin".to_string(),
+            backend: "sai255-test-bytes".to_string(),
+            receipt: crate::rehearsal_exchange::CandidateReceipt {
+                schema: crate::rehearsal_exchange::CANDIDATE_RECEIPT_SCHEMA.to_string(),
+                requested: requested.clone(),
+                effective: crate::rehearsal_exchange::EffectiveFacts {
+                    backend: "sai255-test-bytes".to_string(),
+                    reference: "cand-b.bin".to_string(),
+                    width: 256,
+                    height: 256,
+                },
+                artifact_digest: digest_b.clone(),
+                evidence_scope: "sai255 test candidate".to_string(),
+            },
+            candidate_digest: String::new(),
+        };
+        let mut candidate = candidate;
+        candidate.candidate_id = candidate.compute_id();
+        candidate.candidate_digest = candidate.compute_digest();
+        let candidate_id = candidate.candidate_id.clone();
+        crate::rehearsal_exchange::store_candidate(&cand_store, &candidate)
+            .expect("candidate stored");
+
+        // The job this session will produce: its emitted
+        // reference is deterministic (intention-bound id,
+        // fake-renderer bytes), computed here only so the
+        // scripted session can present it after submit.
+        let canonical_root = fs::canonicalize(&root).expect("canonical root");
+        let input = crate::jobs::RenderInput {
+            frame: 72,
+            count: 960,
+            fps: 24,
+            end_cm: 550,
+            seed: None,
+        };
+        let intention = crate::jobs::JobIntention {
+            project_id: jobs_project(&canonical_root),
+            owner: JOB_PRINCIPAL.to_string(),
+            idempotency_key: "sai255-mid-1".to_string(),
+            base_revision: "revision-puerto-v1".to_string(),
+            backend: "fake-render-v1".to_string(),
+            input,
+            input_digest: crate::jobs::input_digest(&input),
+            quota: crate::budget::Amount {
+                amount_value: 120,
+                unit: "frames".to_string(),
+            },
+            expires_on: "2999-12-31".to_string(),
+        };
+        let job_id = crate::jobs::job_id_for(&intention);
+        let mut backend = crate::jobs::backend_by_name("fake-render-v1").expect("fake backend");
+        let job_bytes = backend
+            .render(&input, &OperationContext::with_default_budget())
+            .expect("fake render");
+        let job_digest = blake3::hash(&job_bytes).to_hex().to_string();
+        let job_ref = format!("job:{job_id}:{job_digest}");
+
+        let args: Vec<String> = [
+            "--root",
+            &root.display().to_string(),
+            "--provenance",
+            "cand-a.png",
+            "--provenance-receipt",
+            "receipt-a.json",
+            "--jobs",
+            "jobs",
+            "--candidate-store",
+            "candstore",
+        ]
+        .iter()
+        .map(|part| part.to_string())
+        .collect();
+        let config = Config::parse(&args).expect("mid-session config parses");
+        let responses = run_session(
+            &config,
+            &lines(&[
+                call(
+                    1,
+                    "saiakera_discover",
+                    json!({"topic": "media provenance artifact digest"}),
+                ),
+                call(
+                    2,
+                    "saiakera_job_submit",
+                    json!({
+                        "idempotency_key": "sai255-mid-1",
+                        "base_revision": "revision-puerto-v1",
+                        "backend": "fake-render-v1",
+                        "frame": 72, "count": 960, "fps": 24, "end_cm": 550,
+                        "quota_amount": 120, "quota_unit": "frames",
+                        "expires_on": "2999-12-31", "date": "2026-12-24"
+                    }),
+                ),
+                call(
+                    3,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": job_ref}}),
+                ),
+                call(
+                    4,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": digest_a}}),
+                ),
+                call(
+                    5,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": format!("candidate:{candidate_id}")}}),
+                ),
+                call(
+                    6,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": format!("job:{job_id}:{}", "2".repeat(64))}}),
+                ),
+                call(
+                    7,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": format!("job:job-unknown:{job_digest}")}}),
+                ),
+                call(
+                    8,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": format!("candidate:{}", "3".repeat(64))}}),
+                ),
+                call(9, "saiakera_discover", json!({})),
+            ]),
+        );
+        // The submit inside this session really produced the job.
+        let submit_wire = by_id(&responses, 2).to_string();
+        assert!(submit_wire.contains(&job_id), "submit produced {job_id}: {responses:?}");
+        assert!(submit_wire.contains(&job_digest), "submit pinned digest: {responses:?}");
+
+        let topic = &by_id(&responses, 1)["result"]["structuredContent"];
+        let entry = topic["results"]
+            .as_array()
+            .expect("topic results")
+            .iter()
+            .find(|entry| entry["name"] == "media-provenance")
+            .expect("provenance topic entry");
+        assert_eq!(entry["available"], true, "{topic}");
+        assert_eq!(entry["provenance_digests"], json!([digest_a]));
+
+        let job_summary = &by_id(&responses, 3)["result"]["structuredContent"];
+        assert_eq!(job_summary["artifact_digest"]["value"], json!(job_digest), "{responses:?}");
+        assert_eq!(job_summary["job_id"]["value"], json!(job_id));
+        assert_eq!(job_summary["backend"]["value"], json!("fake-render-v1"));
+        assert_eq!(job_summary["backend"]["status"], "declared");
+        assert_eq!(job_summary["prompt_text"]["status"], "unknown");
+        assert_eq!(job_summary["seed"]["status"], "unknown");
+        assert_eq!(job_summary["cinematic_approval"], false);
+
+        let fixed_summary = &by_id(&responses, 4)["result"]["structuredContent"];
+        assert_eq!(fixed_summary["artifact_digest"]["value"], json!(digest_a));
+
+        let cand_summary = &by_id(&responses, 5)["result"]["structuredContent"];
+        assert_eq!(cand_summary["artifact_digest"]["value"], json!(digest_b), "{responses:?}");
+        assert_eq!(cand_summary["backend"]["value"], json!("sai255-test-bytes"));
+        assert_eq!(cand_summary["artifact_digest_matches_inspected"]["value"], true);
+
+        assert_eq!(
+            by_id(&responses, 6)["error"]["data"]["code"],
+            "provenance_stale_reference",
+            "wrong digest in job ref: {responses:?}"
+        );
+        assert_eq!(
+            by_id(&responses, 7)["error"]["data"]["code"],
+            "provenance_foreign_reference",
+            "unknown job: {responses:?}"
+        );
+        assert_eq!(
+            by_id(&responses, 8)["error"]["data"]["code"],
+            "provenance_foreign_reference",
+            "unknown candidate: {responses:?}"
+        );
+        let block = &by_id(&responses, 9)["result"]["structuredContent"]["media_provenance"];
+        assert_eq!(block["job_store"], true);
+        assert_eq!(block["candidate_store"], true);
+        assert_eq!(block["artifact_digests"], json!([digest_a]));
         let _ = fs::remove_dir_all(&root);
     }
 

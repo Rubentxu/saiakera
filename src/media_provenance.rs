@@ -121,25 +121,41 @@
 //! and discovery publishes those digests as the references
 //! a granted call may present — the same digest-reference
 //! vocabulary SAI-247 already used for one artifact, now
-//! emitted per candidate. [`inspect_granted_candidate`]
-//! resolves a reference only against that fixed set, under
-//! the current session's grant, re-verifying the pinned
-//! digest over the bytes before publishing: a digest of
-//! another session or project, a path-like value or any
-//! unknown digest is foreign, moved bytes or a mismatched
-//! `expected_digest` are stale, and a deleted candidate is
-//! unavailable. No client-named path is ever read and no
-//! second artifact store is created; the single-artifact
+//! emitted per candidate.
+//!
+//! **Mid-session store references (SAI-255 review).** The
+//! host that owns the stores (the MCP process, a Code
+//! Mode binding) may also grant resolution by the
+//! references those stores already emitted, so an
+//! artifact produced *during* the session — a job the
+//! jobs endpoint just ran, a candidate just stored — is
+//! inspectable without restarting or reconfiguring the
+//! surface: `job:<job_id>:<digest>` resolves through the
+//! job store under the session's job grant (status view,
+//! then the handle's own project/expiry/digest
+//! re-verification in
+//! [`crate::jobs::JobStore::open_artifact`], the digest
+//! in the reference checked against the digest pinned in
+//! the handle before any inspection), and
+//! `candidate:<candidate_id>` resolves the sealed
+//! rehearsal record and its referenced bytes inside a
+//! host-fixed store directory. Facts the job publication
+//! does not carry (prompt, versions, duration) publish
+//! `unknown` per field through the usual receipt shaping
+//! — absence of a fact is attribution, never a refusal
+//! of the reference. A reference naming another
+//! project/session's store content, an unknown id or a
+//! path-like value is foreign; moved bytes, an expired
+//! or superseded handle, a tampered candidate record or
+//! a digest disagreement is stale; a deleted artifact or
+//! a store the session never fixed is unavailable. No
+//! client-named path is ever read and no second artifact
+//! store is created; the single-artifact
 //! [`inspect_granted_artifact`] path is preserved verbatim
-//! for compatibility. The job store's handle vocabulary
-//! was not reused for the reference because its publication
-//! receipt carries no generation facts (seed, prompt,
-//! versions) this summary publishes and its opening is
-//! gated by owner/expiry rules of the jobs endpoint, while
-//! the rehearsal candidate store keeps records without
-//! artifact bytes; the digest reference the granted
-//! surfaces already mint and validate is the sufficient,
-//! already-emitted vocabulary.
+//! for compatibility, and the fixed candidate set above
+//! remains available beside the store references.
+//! [`inspect_granted_reference`] is the one dispatch the
+//! granted surfaces call.
 
 use crate::media_comfy::{blake3_hex, canonical_json};
 use crate::media_deps::ComfyRuntimeLock;
@@ -2933,15 +2949,38 @@ pub fn inspect_granted_artifact(
             Some("reference"),
         ));
     }
+    let receipt = match receipt_path {
+        Some(path) => Some(load_generation_receipt(path)?),
+        None => None,
+    };
+    // SAI-255 review: the reference matched the fixed
+    // digest above, so the pinned-digest core publishes
+    // exactly the SAI-247 inspection.
+    inspect_pinned_digest(fixed, artifact_path, receipt, expected_digest)
+}
+
+/// The pinned-digest inspection core (SAI-255 review):
+/// inspects the artifact at a host-resolved path only
+/// when its freshly measured digest equals the digest
+/// pinned by the granting reference (a fixed candidate,
+/// a job handle or a sealed candidate record), with the
+/// already-parsed generation receipt shaping attribution.
+/// Unreadable bytes are unavailable; moved bytes and a
+/// mismatched `expected_digest` are stale; nothing is
+/// published on refusal and nothing mutates.
+fn inspect_pinned_digest(
+    pinned_digest: &str,
+    artifact_path: &Path,
+    receipt: Option<GenerationReceipt>,
+    expected_digest: Option<&str>,
+) -> ProvenanceResult<ProvenanceSurfaceSummary> {
     let mut inputs = InspectionInputs::default();
-    if let Some(path) = receipt_path {
-        inputs.receipt = Some(load_generation_receipt(path)?);
-    }
+    inputs.receipt = receipt;
     let report = inspect_artifact(artifact_path, &inputs).map_err(|e| {
         if e.code == PROV_ARTIFACT_UNREADABLE {
             ProvenanceError::new(
                 PROV_UNAVAILABLE,
-                "the host-fixed provenance artifact is not available to read; \
+                "the granted provenance artifact is not available to read; \
                  nothing was inspected",
                 Some("artifact"),
             )
@@ -2954,14 +2993,14 @@ pub fn inspect_granted_artifact(
         .value
         .clone()
         .unwrap_or_default();
-    if measured != reference {
+    if measured != pinned_digest {
         return Err(ProvenanceError::new(
             PROV_STALE_REFERENCE,
             format!(
-                "reference `{}` was the fixed digest, but the artifact bytes measured \
-                 `{}` in this inspection; the reference is stale and nothing is published",
-                reference_echo(reference),
-                reference_echo(&measured)
+                "the artifact bytes measured `{}` in this inspection, which does not \
+                 match the pinned digest `{}`; the reference is stale and nothing is published",
+                reference_echo(&measured),
+                reference_echo(pinned_digest)
             ),
             Some("reference"),
         ));
@@ -3082,6 +3121,418 @@ pub fn inspect_granted_candidate(
         reference,
         expected_digest,
     )
+}
+
+/// One granted provenance reference (SAI-255 review), in
+/// the only shapes the stores already emit:
+///
+/// - a bare Blake3 digest ([`GrantedReference::Digest`]):
+///   a host-fixed candidate of this session (SAI-247/255);
+/// - `job:<job_id>:<digest>` ([`GrantedReference::Job`]):
+///   the job store handle binding (job id plus the digest
+///   pinned in its [`crate::jobs::ArtifactHandle`]);
+/// - `candidate:<candidate_id>` ([`GrantedReference::Candidate`]):
+///   the sealed rehearsal-exchange candidate identifier.
+///
+/// Anything else — path-like included — parses to `None`
+/// and refuses foreign at dispatch; no shape carries a
+/// filesystem path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantedReference {
+    /// Bare digest of a host-fixed candidate.
+    Digest(String),
+    /// Job-store reference: record id plus handle digest.
+    Job {
+        /// Job record id (`job-…` or a `-gN` generation).
+        job_id: String,
+        /// Digest the caller binds from the emitted handle.
+        digest: String,
+    },
+    /// Rehearsal candidate identifier (64 lowercase hex).
+    Candidate(String),
+}
+
+/// Parses one granted provenance reference (SAI-255
+/// review; see [`GrantedReference`]). Malformed values —
+/// empty, path-like, wrong digest shape, identifiers with
+/// whitespace, controls or path separators — return
+/// `None` and read foreign, never as a filesystem request.
+pub fn parse_granted_reference(reference: &str) -> Option<GrantedReference> {
+    if is_digest_reference(reference) {
+        return Some(GrantedReference::Digest(reference.to_string()));
+    }
+    if let Some(rest) = reference.strip_prefix("job:") {
+        let (job_id, digest) = rest.rsplit_once(':')?;
+        let valid_id = !job_id.is_empty()
+            && job_id.len() <= 128
+            && job_id
+                .chars()
+                .all(|c| !c.is_whitespace() && !c.is_control() && c != '/' && c != '\\' && c != ':');
+        if valid_id && is_digest_reference(digest) {
+            return Some(GrantedReference::Job {
+                job_id: job_id.to_string(),
+                digest: digest.to_string(),
+            });
+        }
+        return None;
+    }
+    if let Some(rest) = reference.strip_prefix("candidate:") {
+        if is_digest_reference(rest) {
+            return Some(GrantedReference::Candidate(rest.to_string()));
+        }
+        return None;
+    }
+    None
+}
+
+/// Bounds every artifact byte read through a resolved
+/// store reference inside one of its host-fixed roots
+/// (SAI-255 review): the candidate's declared reference
+/// must be relative and its canonical destination must
+/// stay under the canonical store root. Returns the
+/// resolved path, or `None` when no base contains it.
+fn resolve_inside_store(reference: &str, bases: &[&Path]) -> Option<PathBuf> {
+    let relative = Path::new(reference);
+    if relative.is_absolute() {
+        return None;
+    }
+    for base in bases {
+        let Ok(canonical_base) = fs::canonicalize(base) else {
+            continue;
+        };
+        let Ok(canonical) = fs::canonicalize(base.join(relative)) else {
+            continue;
+        };
+        if canonical.starts_with(&canonical_base) && canonical.is_file() {
+            return Some(canonical);
+        }
+    }
+    None
+}
+
+/// Resolves one job-store reference (SAI-255 review):
+/// `job:<job_id>:<digest>` against the host's job store
+/// under the session's job grant. The digest in the
+/// reference must equal the digest pinned in the job's
+/// published handle, and
+/// [`crate::jobs::JobStore::open_artifact`] re-verifies
+/// project, owner grant, handle currency, expiry and
+/// bytes before the inspection reads them. The receipt
+/// shaping the summary comes from the handle and status
+/// view (backend, job/base ids, project, seed when the
+/// intention bound one, artifact digest and size); facts
+/// a job publication never carried stay `unknown` per
+/// field. Refusals keep the stable provenance codes and
+/// mutate nothing: unknown job, another project's or
+/// owner's job reads foreign; a superseded or expired
+/// handle or a digest disagreement reads stale; a
+/// deleted artifact reads unavailable.
+pub fn inspect_job_reference(
+    store: &crate::jobs::JobStore,
+    grant: &crate::jobs::JobGrant,
+    today: &str,
+    job_id: &str,
+    reference_digest: &str,
+    expected_digest: Option<&str>,
+) -> ProvenanceResult<ProvenanceSurfaceSummary> {
+    use crate::jobs::{DIGEST_MISMATCH, HANDLE_EXPIRED, HANDLE_INVALID, JOB_NOT_FOUND};
+    let foreign = |message: String| {
+        ProvenanceError::new(PROV_FOREIGN_REFERENCE, message, Some("reference"))
+    };
+    let view = store.status(job_id, grant).map_err(|e| match e.code {
+        JOB_NOT_FOUND | crate::jobs::PERMISSION_DENIED | crate::jobs::PROJECT_MISMATCH => {
+            foreign(format!(
+                "reference names no job artifact granted to this session; \
+                 only jobs of this session's store project and owner may be inspected"
+            ))
+        }
+        _ => ProvenanceError::new(
+            PROV_UNAVAILABLE,
+            format!("the job store cannot answer for this reference ({})", e.code),
+            Some("reference"),
+        ),
+    })?;
+    let Some(handle) = view.artifact.clone() else {
+        return Err(ProvenanceError::new(
+            PROV_STALE_REFERENCE,
+            format!(
+                "job `{job_id}` has no published artifact handle; \
+                 the reference is stale and nothing is published"
+            ),
+            Some("reference"),
+        ));
+    };
+    if handle.blake3_hex != reference_digest {
+        return Err(ProvenanceError::new(
+            PROV_STALE_REFERENCE,
+            format!(
+                "reference digest `{}` disagrees with the digest pinned in the job \
+                 handle `{}`; the reference is stale and nothing is published",
+                reference_echo(reference_digest),
+                reference_echo(&handle.blake3_hex)
+            ),
+            Some("reference"),
+        ));
+    }
+    let path = store.open_artifact(&handle, grant, today).map_err(|e| match e.code {
+        JOB_NOT_FOUND | crate::jobs::PERMISSION_DENIED | crate::jobs::PROJECT_MISMATCH => {
+            foreign(
+                "reference names no job artifact granted to this session; \
+                 only jobs of this session's store project and owner may be inspected"
+                    .to_string(),
+            )
+        }
+        HANDLE_INVALID | HANDLE_EXPIRED => ProvenanceError::new(
+            PROV_STALE_REFERENCE,
+            format!(
+                "the job handle no longer resolves as current ({})",
+                e.code
+            ),
+            Some("reference"),
+        ),
+        DIGEST_MISMATCH => {
+            let resolved = store
+                .ledger_path()
+                .parent()
+                .map(|dir| dir.join(&handle.path))
+                .unwrap_or_default();
+            if resolved.is_file() {
+                ProvenanceError::new(
+                    PROV_STALE_REFERENCE,
+                    "the job artifact bytes no longer match the digest pinned \
+                     in its handle; the reference is stale and nothing is published"
+                        .to_string(),
+                    Some("reference"),
+                )
+            } else {
+                ProvenanceError::new(
+                    PROV_UNAVAILABLE,
+                    "the job artifact is not available to read; nothing was inspected"
+                        .to_string(),
+                    Some("artifact"),
+                )
+            }
+        }
+        _ => ProvenanceError::new(
+            PROV_UNAVAILABLE,
+            format!("the job store cannot answer for this reference ({})", e.code),
+            Some("reference"),
+        ),
+    })?;
+    let receipt = GenerationReceipt {
+        job_id: Some(handle.job_id.clone()),
+        base_id: Some(handle.base_id.clone()),
+        backend: Some(view.backend.clone()),
+        project_id: Some(handle.project_id.clone()),
+        seed: view.input.seed.map(|seed| serde_json::json!(seed.get())),
+        artifact_digest: Some(handle.blake3_hex.clone()),
+        size_bytes: Some(handle.size_bytes),
+        ..GenerationReceipt::default()
+    };
+    inspect_pinned_digest(
+        &handle.blake3_hex,
+        &path,
+        Some(receipt),
+        expected_digest,
+    )
+}
+
+/// Resolves one rehearsal candidate reference (SAI-255
+/// review): `candidate:<candidate_id>` loads the sealed
+/// record from the host-fixed candidate store (re-verifying
+/// its digests), then resolves the artifact reference the
+/// record declares inside the candidate store itself or
+/// the host-fixed job store directory — never a
+/// client-named path — and inspects the bytes only when
+/// they still measure the record's pinned artifact
+/// digest. The candidate record, through the usual
+/// receipt parser, shapes attribution (backend, pack,
+/// shot, source revision, artifact digest; generation
+/// facts the candidate never carried stay `unknown`).
+/// Refusals keep the stable provenance codes and mutate
+/// nothing: an unknown candidate id is foreign, a record
+/// that no longer re-verifies is stale, and a record
+/// whose bytes are in no host-fixed store (for example a
+/// labelled fake reference) is unavailable.
+pub fn inspect_candidate_reference(
+    candidate_store: &Path,
+    job_store_dir: Option<&Path>,
+    candidate_id: &str,
+    expected_digest: Option<&str>,
+) -> ProvenanceResult<ProvenanceSurfaceSummary> {
+    use crate::rehearsal_exchange::{CANDIDATE_CORRUPT, CANDIDATE_NOT_FOUND};
+    if !is_digest_reference(candidate_id) {
+        return Err(ProvenanceError::new(
+            PROV_FOREIGN_REFERENCE,
+            format!(
+                "reference `{}` is not a candidate identifier; \
+                 only a candidate granted to this session may be inspected",
+                reference_echo(candidate_id)
+            ),
+            Some("reference"),
+        ));
+    }
+    let candidate =
+        crate::rehearsal_exchange::load_candidate(candidate_store, candidate_id).map_err(|e| {
+            match e.code {
+                CANDIDATE_NOT_FOUND => ProvenanceError::new(
+                    PROV_FOREIGN_REFERENCE,
+                    format!(
+                        "reference names no candidate granted to this session; \
+                         only candidates of this session's fixed store may be inspected"
+                    ),
+                    Some("reference"),
+                ),
+                CANDIDATE_CORRUPT => ProvenanceError::new(
+                    PROV_STALE_REFERENCE,
+                    "the candidate record no longer re-verifies; \
+                     the reference is stale and nothing is published"
+                        .to_string(),
+                    Some("reference"),
+                ),
+                _ => ProvenanceError::new(
+                    PROV_UNAVAILABLE,
+                    format!(
+                        "the candidate store cannot answer for this reference ({})",
+                        e.code
+                    ),
+                    Some("reference"),
+                ),
+            }
+        })?;
+    let mut bases: Vec<&Path> = vec![candidate_store];
+    if let Some(dir) = job_store_dir {
+        bases.push(dir);
+    }
+    let Some(path) = resolve_inside_store(&candidate.reference, &bases) else {
+        return Err(ProvenanceError::new(
+            PROV_UNAVAILABLE,
+            format!(
+                "candidate `{}` is granted, but its artifact bytes are not present \
+                 in any host-fixed store of this session; nothing was inspected",
+                reference_echo(candidate_id)
+            ),
+            Some("artifact"),
+        ));
+    };
+    let receipt = serde_json::to_vec(&candidate)
+        .ok()
+        .and_then(|bytes| parse_generation_receipt(&bytes).ok());
+    inspect_pinned_digest(
+        &candidate.artifact_digest,
+        &path,
+        receipt,
+        expected_digest,
+    )
+}
+
+/// The stores one granted session may resolve references
+/// against (SAI-255 review): the host-fixed artifact set
+/// (SAI-247/255), the host's job store under the session
+/// job grant with its injected date, and the host-fixed
+/// rehearsal candidate store (with the job store
+/// directory as a second base for candidate artifact
+/// references). Every field is host state; clients
+/// present only emitted references.
+#[derive(Clone, Copy)]
+pub struct GrantedProvenanceStores<'a> {
+    /// Host-fixed candidates by pinned digest.
+    pub fixed: &'a [GrantedProvenanceCandidate],
+    /// Job store, session grant and injected date.
+    pub jobs: Option<(&'a crate::jobs::JobStore, &'a crate::jobs::JobGrant, &'a str)>,
+    /// Host-fixed rehearsal candidate store directory.
+    pub candidate_store: Option<&'a Path>,
+    /// Job store directory base for candidate references.
+    pub candidate_job_base: Option<&'a Path>,
+}
+
+impl GrantedProvenanceStores<'_> {
+    /// Whether any route is fixed for this session.
+    pub fn any_route(&self) -> bool {
+        !self.fixed.is_empty()
+            || self.jobs.is_some()
+            || self.candidate_store.is_some()
+    }
+}
+
+/// The one granted dispatch (SAI-255 review): parses the
+/// reference with [`parse_granted_reference`] and resolves
+/// it against the session's fixed candidates and/or
+/// host-fixed stores under the current grant, per
+/// [`inspect_granted_candidate`], [`inspect_job_reference`]
+/// and [`inspect_candidate_reference`]. A reference form
+/// whose store this session never fixed reads
+/// unavailable; a session with no route at all reads
+/// unavailable for every form; anything unparseable or
+/// naming another session's content reads foreign.
+pub fn inspect_granted_reference(
+    stores: &GrantedProvenanceStores<'_>,
+    reference: &str,
+    expected_digest: Option<&str>,
+) -> ProvenanceResult<ProvenanceSurfaceSummary> {
+    let Some(parsed) = parse_granted_reference(reference) else {
+        return Err(ProvenanceError::new(
+            PROV_FOREIGN_REFERENCE,
+            format!(
+                "reference `{}` is not a granted provenance reference of this \
+                 session; only emitted digests, job handles and candidate ids \
+                 may be inspected and no path is accepted",
+                reference_echo(reference)
+            ),
+            Some("reference"),
+        ));
+    };
+    if !stores.any_route() {
+        return Err(ProvenanceError::new(
+            PROV_UNAVAILABLE,
+            "no provenance candidate or store is fixed for this session; \
+             the host fixes candidates or stores before inspection is granted"
+                .to_string(),
+            Some("reference"),
+        ));
+    }
+    match parsed {
+        GrantedReference::Digest(digest) => {
+            if stores.fixed.is_empty() {
+                return Err(ProvenanceError::new(
+                    PROV_FOREIGN_REFERENCE,
+                    format!(
+                        "reference `{}` is not one of the host-fixed candidate \
+                         digests of this session; digest references address \
+                         the fixed set only",
+                        reference_echo(&digest)
+                    ),
+                    Some("reference"),
+                ));
+            }
+            inspect_granted_candidate(stores.fixed, &digest, expected_digest)
+        }
+        GrantedReference::Job { job_id, digest } => match stores.jobs {
+            Some((store, grant, today)) => {
+                inspect_job_reference(store, grant, today, &job_id, &digest, expected_digest)
+            }
+            None => Err(ProvenanceError::new(
+                PROV_UNAVAILABLE,
+                "no job store is fixed for this session; \
+                 job references cannot resolve here",
+                Some("reference"),
+            )),
+        },
+        GrantedReference::Candidate(candidate_id) => match stores.candidate_store {
+            Some(dir) => inspect_candidate_reference(
+                dir,
+                stores.candidate_job_base,
+                &candidate_id,
+                expected_digest,
+            ),
+            None => Err(ProvenanceError::new(
+                PROV_UNAVAILABLE,
+                "no rehearsal candidate store is fixed for this session; \
+                 candidate references cannot resolve here",
+                Some("reference"),
+            )),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -4237,6 +4688,312 @@ mod tests {
             .map(|path| blake3_hex(&fs::read(path).unwrap()))
             .collect();
         assert_eq!(hashes_before, hashes_after);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-255 review (library seam): a job produced
+    /// *after* the session's stores were fixed inspects by
+    /// its emitted `job:<id>:<digest>` reference in the
+    /// same session, through the handle-pinned digest and
+    /// the session job grant; facts the job publication
+    /// never carried publish unknown per field. Wrong
+    /// digest in the reference reads stale, an unknown or
+    /// other-project job reads foreign, moved bytes read
+    /// stale and a deleted artifact reads unavailable.
+    /// Candidate references: unknown id foreign, corrupt
+    /// record stale. Malformed references never parse.
+    #[test]
+    fn sai255_review_mid_session_job_and_candidate_references() {
+        use crate::budget::Amount;
+        use crate::jobs::{FakeRenderer, JobGrant, JobIntention, JobStore, RenderInput};
+        use crate::operation::OperationContext;
+        // Reference grammar: only emitted shapes parse.
+        let digest = "a".repeat(64);
+        assert_eq!(
+            parse_granted_reference(&digest),
+            Some(GrantedReference::Digest(digest.clone()))
+        );
+        assert_eq!(
+            parse_granted_reference(&format!("job:job-abc:{digest}")),
+            Some(GrantedReference::Job {
+                job_id: "job-abc".to_string(),
+                digest: digest.clone(),
+            })
+        );
+        assert_eq!(
+            parse_granted_reference(&format!("candidate:{digest}")),
+            Some(GrantedReference::Candidate(digest.clone()))
+        );
+        for malformed in [
+            "artifact.png",
+            "/tmp/artifact.png",
+            "job:job-abc",
+            "job::abc",
+            "job:../etc:abc",
+            "candidate:xyz",
+            "",
+        ] {
+            assert_eq!(parse_granted_reference(malformed), None, "{malformed}");
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "saiakera-prov255-mid-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = JobStore::open(
+            dir.join("jobs"),
+            "project-sai255",
+            crate::jobs::default_cap(),
+        )
+        .unwrap();
+        let grant = JobGrant::owner("alice");
+        let today = "2026-12-24";
+        // The session's stores are fixed BEFORE any job exists.
+        let stores = GrantedProvenanceStores {
+            fixed: &[],
+            jobs: Some((&store, &grant, today)),
+            candidate_store: None,
+            candidate_job_base: None,
+        };
+        assert!(stores.any_route());
+        let produce = |frame: u32, key: &str| {
+            let input = RenderInput {
+                frame,
+                count: 960,
+                fps: 24,
+                end_cm: 550,
+                seed: None,
+            };
+            let intention = JobIntention {
+                project_id: "project-sai255".to_string(),
+                owner: "alice".to_string(),
+                idempotency_key: key.to_string(),
+                base_revision: "revision-sai255".to_string(),
+                backend: crate::jobs::FAKE_BACKEND.to_string(),
+                input,
+                input_digest: crate::jobs::input_digest(&input),
+                quota: Amount {
+                    amount_value: 1,
+                    unit: "frames".to_string(),
+                },
+                expires_on: "2999-12-31".to_string(),
+            };
+            let submitted = store.submit(&intention, &grant, today).unwrap();
+            let mut backend = FakeRenderer;
+            let mut hook = |_: crate::jobs::ExecPoint| Ok(());
+            let ctx = OperationContext::with_default_budget();
+            let done = store
+                .execute(
+                    &submitted.view.job_id,
+                    &grant,
+                    &mut backend,
+                    &ctx,
+                    today,
+                    &mut hook,
+                )
+                .unwrap();
+            (done.handle.job_id.clone(), done.handle.blake3_hex.clone())
+        };
+        // Produced during the session, inspected in it.
+        let (job1, digest1) = produce(72, "sai255-mid-1");
+        let summary1 = inspect_granted_reference(
+            &stores,
+            &format!("job:{job1}:{digest1}"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(summary1.artifact_digest.value.as_deref(), Some(digest1.as_str()));
+        assert_eq!(summary1.job_id.value.as_deref(), Some(job1.as_str()));
+        assert_eq!(
+            summary1.backend.value.as_deref(),
+            Some(crate::jobs::FAKE_BACKEND)
+        );
+        assert_eq!(summary1.artifact_digest_matches_inspected.value, Some(true));
+        // Facts a job publication never carried stay unknown.
+        assert_eq!(summary1.prompt_text.status, STATUS_UNKNOWN);
+        assert_eq!(summary1.seed.status, STATUS_UNKNOWN);
+        assert_eq!(summary1.cinematic_approval, false);
+        // A second job produced later in the same session too.
+        let (job2, digest2) = produce(73, "sai255-mid-2");
+        assert_ne!(job1, job2);
+        let summary2 = inspect_job_reference(&store, &grant, today, &job2, &digest2, None).unwrap();
+        assert_eq!(summary2.artifact_digest.value.as_deref(), Some(digest2.as_str()));
+        // Stale: digest in the reference disagrees with the handle.
+        let err = inspect_granted_reference(
+            &stores,
+            &format!("job:{job1}:{digest2}"),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, PROV_STALE_REFERENCE);
+        // Stale: expected_digest disagrees with measured.
+        let err = inspect_granted_reference(
+            &stores,
+            &format!("job:{job1}:{digest1}"),
+            Some(&digest2),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, PROV_STALE_REFERENCE);
+        // Foreign: unknown job, and a path-like value.
+        let err = inspect_granted_reference(
+            &stores,
+            &format!("job:job-unknown:{digest1}"),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, PROV_FOREIGN_REFERENCE);
+        let err = inspect_granted_reference(&stores, "artifacts/job1.bin", None).unwrap_err();
+        assert_eq!(err.code, PROV_FOREIGN_REFERENCE);
+        // Foreign: a job of another project's store.
+        let other_dir = dir.join("other-jobs");
+        let other = JobStore::open(&other_dir, "project-other", crate::jobs::default_cap()).unwrap();
+        let foreign_input = RenderInput {
+            frame: 1,
+            count: 960,
+            fps: 24,
+            end_cm: 550,
+            seed: None,
+        };
+        let foreign_intention = JobIntention {
+            project_id: "project-other".to_string(),
+            owner: "alice".to_string(),
+            idempotency_key: "foreign-1".to_string(),
+            base_revision: "revision-other".to_string(),
+            backend: crate::jobs::FAKE_BACKEND.to_string(),
+            input: foreign_input,
+            input_digest: crate::jobs::input_digest(&foreign_input),
+            quota: Amount {
+                amount_value: 1,
+                unit: "frames".to_string(),
+            },
+            expires_on: "2999-12-31".to_string(),
+        };
+        let foreign_done = {
+            let submitted = other.submit(&foreign_intention, &grant, today).unwrap();
+            let mut backend = FakeRenderer;
+            let mut hook = |_: crate::jobs::ExecPoint| Ok(());
+            let ctx = OperationContext::with_default_budget();
+            other
+                .execute(
+                    &submitted.view.job_id,
+                    &grant,
+                    &mut backend,
+                    &ctx,
+                    today,
+                    &mut hook,
+                )
+                .unwrap()
+        };
+        let err = inspect_granted_reference(
+            &stores,
+            &format!(
+                "job:{}:{}",
+                foreign_done.handle.job_id, foreign_done.handle.blake3_hex
+            ),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, PROV_FOREIGN_REFERENCE);
+        // Unavailable: job route not fixed in a fixed-only session.
+        let fixed_only = GrantedProvenanceStores {
+            fixed: &[],
+            jobs: None,
+            candidate_store: None,
+            candidate_job_base: None,
+        };
+        assert!(!fixed_only.any_route());
+        let err = inspect_granted_reference(
+            &fixed_only,
+            &format!("job:{job1}:{digest1}"),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, PROV_UNAVAILABLE);
+        // Stale: bytes moved; unavailable: artifact deleted.
+        let artifact1 = dir.join("jobs").join(format!("artifacts/{job1}.bin"));
+        let bytes1 = fs::read(&artifact1).unwrap();
+        fs::write(&artifact1, b"tampered").unwrap();
+        let err =
+            inspect_job_reference(&store, &grant, today, &job1, &digest1, None).unwrap_err();
+        assert_eq!(err.code, PROV_STALE_REFERENCE);
+        fs::write(&artifact1, &bytes1).unwrap();
+        fs::remove_file(&artifact1).unwrap();
+        let err =
+            inspect_job_reference(&store, &grant, today, &job1, &digest1, None).unwrap_err();
+        assert_eq!(err.code, PROV_UNAVAILABLE);
+        fs::write(&artifact1, &bytes1).unwrap();
+        // Candidate references: unknown id foreign, corrupt record stale.
+        let cand_dir = dir.join("candidates");
+        fs::create_dir_all(cand_dir.join("candidates")).unwrap();
+        let unknown_id = "c".repeat(64);
+        let err = inspect_candidate_reference(&cand_dir, None, &unknown_id, None).unwrap_err();
+        assert_eq!(err.code, PROV_FOREIGN_REFERENCE);
+        fs::write(
+            cand_dir.join("candidates").join(format!("{unknown_id}.json")),
+            b"not json",
+        )
+        .unwrap();
+        let err = inspect_candidate_reference(&cand_dir, None, &unknown_id, None).unwrap_err();
+        assert_eq!(err.code, PROV_STALE_REFERENCE);
+        // Unavailable: a sealed candidate whose declared
+        // reference is a labelled fake (no bytes in any
+        // host-fixed store) resolves the record but no bytes.
+        let fake_requested = crate::rehearsal_exchange::RequestedFacts {
+            source_revision: "revision-sai255".to_string(),
+            pack_digest: "d".repeat(64),
+            shot: "shot-1".to_string(),
+            montage_frame: 0,
+            local_frame: 0,
+            world_frame: 0,
+            fps: 24,
+            width: 256,
+            height: 256,
+            pose_digest: "e".repeat(64),
+            shot_dependency_digest: "f".repeat(64),
+        };
+        let mut fake = crate::rehearsal_exchange::MediaCandidate {
+            schema: crate::rehearsal_exchange::CANDIDATE_SCHEMA.to_string(),
+            candidate_id: String::new(),
+            source_revision: fake_requested.source_revision.clone(),
+            pack_digest: fake_requested.pack_digest.clone(),
+            shot: fake_requested.shot.clone(),
+            montage_frame: 0,
+            local_frame: 0,
+            world_frame: 0,
+            fps: 24,
+            width: 256,
+            height: 256,
+            pose_digest: fake_requested.pose_digest.clone(),
+            shot_dependency_digest: fake_requested.shot_dependency_digest.clone(),
+            artifact_digest: "a".repeat(64),
+            reference: "deterministic-fake://deadbeef".to_string(),
+            backend: crate::rehearsal_exchange::FAKE_BACKEND.to_string(),
+            receipt: crate::rehearsal_exchange::CandidateReceipt {
+                schema: crate::rehearsal_exchange::CANDIDATE_RECEIPT_SCHEMA.to_string(),
+                requested: fake_requested.clone(),
+                effective: crate::rehearsal_exchange::EffectiveFacts {
+                    backend: crate::rehearsal_exchange::FAKE_BACKEND.to_string(),
+                    reference: "deterministic-fake://deadbeef".to_string(),
+                    width: 256,
+                    height: 256,
+                },
+                artifact_digest: "a".repeat(64),
+                evidence_scope: "sai255 fake candidate".to_string(),
+            },
+            candidate_digest: String::new(),
+        };
+        fake.candidate_id = fake.compute_id();
+        fake.candidate_digest = fake.compute_digest();
+        let fake_id = fake.candidate_id.clone();
+        crate::rehearsal_exchange::store_candidate(&cand_dir, &fake).unwrap();
+        let err = inspect_candidate_reference(&cand_dir, None, &fake_id, None).unwrap_err();
+        assert_eq!(err.code, PROV_UNAVAILABLE);
         let _ = fs::remove_dir_all(&dir);
     }
 }

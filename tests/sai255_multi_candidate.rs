@@ -518,3 +518,242 @@ fn sai255_codemode_inspects_two_candidates_one_session() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Bytes executor for the mid-session candidate leg: a
+/// labelled test double that returns pre-existing bytes
+/// (the committed SAI-232 PNG) under a store-relative
+/// reference, so the bytes land in the candidate store
+/// the host fixed — the shape a comfy handle candidate
+/// takes (`ProducedArtifact::from_comfy_handle`).
+struct BytesExecutor;
+
+impl saiakera::rehearsal_exchange::CandidateExecutor for BytesExecutor {
+    fn produce(
+        &self,
+        request: &saiakera::rehearsal_exchange::ConditionedMediaRequest,
+    ) -> saiakera::rehearsal_exchange::ExchangeResult<saiakera::rehearsal_exchange::ProducedArtifact>
+    {
+        Ok(saiakera::rehearsal_exchange::ProducedArtifact::from_bytes(
+            "cand-b.bin",
+            PNG_B,
+            request.width,
+            request.height,
+            "sai255-test-bytes",
+        ))
+    }
+}
+
+/// SAI-255 review (Code Mode surface): with the job store
+/// and candidate store fixed in the binding, artifacts
+/// produced *during* the guest session — a fake-render
+/// job executed by the host store owner after `discover`,
+/// and a rehearsal candidate stored after `discover` —
+/// inspect by their emitted `job:`/`candidate:`
+/// references in the same session, beside the fixed
+/// candidates. The MOCK media executor is never invoked
+/// by provenance (0 calls throughout).
+#[test]
+fn sai255_codemode_mid_session_produced_job_and_candidate() {
+    use saiakera::budget::Amount;
+    use saiakera::jobs::{
+        default_cap, FakeRenderer, JobGrant, JobIntention, JobStore, RenderInput,
+    };
+    use saiakera::media_provenance::inspect_job_reference;
+    use saiakera::operation::OperationContext;
+    use saiakera::rehearsal_exchange as exchange;
+
+    let dir = tmpdir("mid");
+    let fixed = stage_both(&dir);
+    let jobs_dir = tmpdir("midjobs");
+    let store = JobStore::open(&jobs_dir, "project-sai255", default_cap()).expect("job store");
+    let grant = JobGrant::owner("host-a");
+    let today = "2026-12-24";
+    let cand_store = tmpdir("midcand");
+    let exec_calls = Arc::new(AtomicUsize::new(0));
+    let binding = MediaBinding::snapshot_less(mock_executor(exec_calls.clone()))
+        .with_provenance_artifact(&fixed[0].artifact_path, fixed[0].receipt_path.as_deref())
+        .with_provenance_candidate(&fixed[1].artifact_path, fixed[1].receipt_path.as_deref())
+        .with_provenance_job_store(store.clone(), grant.clone(), today)
+        .with_provenance_candidate_store(&cand_store);
+    let core = core_with(orrery_grant().with_media_binding(binding));
+    let mut client = Client::new(core.clone());
+
+    let found = client.discover();
+    assert_eq!(
+        found["result"]["media"]["provenance_job_store"], true,
+        "{found}"
+    );
+    assert_eq!(
+        found["result"]["media"]["provenance_candidate_store"], true,
+        "{found}"
+    );
+    assert_eq!(
+        found["result"]["media"]["provenance_digests"],
+        json!([DIGEST_A, DIGEST_B])
+    );
+
+    // The host produces a job DURING the guest session.
+    let produce_job = |frame: u32, key: &str| {
+        let input = RenderInput {
+            frame,
+            count: 960,
+            fps: 24,
+            end_cm: 550,
+            seed: None,
+        };
+        let intention = JobIntention {
+            project_id: "project-sai255".to_string(),
+            owner: "host-a".to_string(),
+            idempotency_key: key.to_string(),
+            base_revision: "revision-sai255".to_string(),
+            backend: saiakera::jobs::FAKE_BACKEND.to_string(),
+            input,
+            input_digest: saiakera::jobs::input_digest(&input),
+            quota: Amount {
+                amount_value: 1,
+                unit: "frames".to_string(),
+            },
+            expires_on: "2999-12-31".to_string(),
+        };
+        let submitted = store.submit(&intention, &grant, today).expect("submit");
+        let mut backend = FakeRenderer;
+        let mut hook = |_: saiakera::jobs::ExecPoint| Ok(());
+        let ctx = OperationContext::with_default_budget();
+        store
+            .execute(
+                &submitted.view.job_id,
+                &grant,
+                &mut backend,
+                &ctx,
+                today,
+                &mut hook,
+            )
+            .expect("execute")
+    };
+    let done1 = produce_job(72, "sai255-cm-mid-1");
+    let job_ref = format!("job:{}:{}", done1.handle.job_id, done1.handle.blake3_hex);
+    let ok = client.call("media_provenance", json!({"ref": job_ref}));
+    assert_eq!(ok["ok"], true, "{ok}");
+    let mut job_summary = ok["result"].clone();
+    job_summary
+        .as_object_mut()
+        .expect("object")
+        .remove("budget");
+    let library_job = inspect_job_reference(
+        &store,
+        &grant,
+        today,
+        &done1.handle.job_id,
+        &done1.handle.blake3_hex,
+        None,
+    )
+    .expect("library job inspection")
+    .bounded_value();
+    assert_eq!(job_summary, library_job, "Code Mode job summary == library");
+    assert_eq!(
+        job_summary["backend"]["value"],
+        json!(saiakera::jobs::FAKE_BACKEND)
+    );
+    assert_eq!(job_summary["prompt_text"]["status"], "unknown");
+
+    // The host stores a rehearsal candidate DURING the
+    // session; its bytes sit in the candidate store.
+    let doc = orrery_grant().document;
+    let pack = exchange::export_conditioning_pack(&doc).expect("pack");
+    let sample = exchange::condition_sample(&doc, 0).expect("sample at frame 0");
+    let request = exchange::conditioned_request(&pack, &sample).expect("conditioned request");
+    let candidate =
+        exchange::produce_candidate(&pack, &request, &BytesExecutor).expect("candidate produced");
+    assert_eq!(candidate.artifact_digest, DIGEST_B);
+    std::fs::write(cand_store.join("cand-b.bin"), PNG_B).expect("candidate bytes");
+    exchange::store_candidate(&cand_store, &candidate).expect("candidate stored");
+    let cand_ref = format!("candidate:{}", candidate.candidate_id);
+    let ok = client.call("media_provenance", json!({"ref": cand_ref}));
+    assert_eq!(ok["ok"], true, "{ok}");
+    let mut cand_summary = ok["result"].clone();
+    cand_summary
+        .as_object_mut()
+        .expect("object")
+        .remove("budget");
+    assert_eq!(cand_summary["artifact_digest"]["value"], json!(DIGEST_B));
+    assert_eq!(cand_summary["backend"]["value"], json!("sai255-test-bytes"));
+    assert_eq!(
+        cand_summary["artifact_digest_matches_inspected"]["value"],
+        true
+    );
+
+    // Fixed candidates still inspect in the same session.
+    let ok = client.call("media_provenance", json!({"ref": DIGEST_A}));
+    assert_eq!(ok["ok"], true, "{ok}");
+
+    // Negatives: wrong digest in job ref is stale; unknown
+    // job and candidate references are foreign.
+    let stale = client.call(
+        "media_provenance",
+        json!({"ref": format!("job:{}:{}", done1.handle.job_id, DIGEST_A)}),
+    );
+    assert_eq!(stale["code"], "provenance_stale_reference", "{stale}");
+    let foreign_job = client.call(
+        "media_provenance",
+        json!({"ref": format!("job:job-unknown:{}", done1.handle.blake3_hex)}),
+    );
+    assert_eq!(
+        foreign_job["code"], "provenance_foreign_reference",
+        "{foreign_job}"
+    );
+    let foreign_cand = client.call(
+        "media_provenance",
+        json!({"ref": format!("candidate:{}", "3".repeat(64))}),
+    );
+    assert_eq!(
+        foreign_cand["code"], "provenance_foreign_reference",
+        "{foreign_cand}"
+    );
+
+    // A second job produced later in the same session too,
+    // then its artifact deleted: unavailable.
+    let done2 = produce_job(73, "sai255-cm-mid-2");
+    let ok = client.call(
+        "media_provenance",
+        json!({"ref": format!("job:{}:{}", done2.handle.job_id, done2.handle.blake3_hex)}),
+    );
+    assert_eq!(ok["ok"], true, "{ok}");
+    let artifact2 = jobs_dir.join(format!("artifacts/{}.bin", done2.handle.job_id));
+    std::fs::remove_file(&artifact2).expect("delete job2 artifact");
+    let unavailable = client.call(
+        "media_provenance",
+        json!({"ref": format!("job:{}:{}", done2.handle.job_id, done2.handle.blake3_hex)}),
+    );
+    assert_eq!(
+        unavailable["code"], "provenance_unavailable",
+        "{unavailable}"
+    );
+
+    assert_eq!(
+        exec_calls.load(Ordering::SeqCst),
+        0,
+        "provenance never executes"
+    );
+    let snapshot = core.snapshot();
+    assert_eq!(snapshot.calls_by_fn.get("media_provenance"), Some(&8));
+    assert_eq!(snapshot.media_submissions, 0);
+    evidence(
+        "codemode_mid_session",
+        json!({
+            "verdict": "PASS",
+            "executor": "MOCK (records calls, never invoked by provenance)",
+            "executor_calls": exec_calls.load(Ordering::SeqCst),
+            "job_summary": job_summary,
+            "candidate_summary": cand_summary,
+            "negatives": {
+                "stale_wrong_digest_in_job_ref": stale["code"],
+                "foreign_unknown_job": foreign_job["code"],
+                "foreign_unknown_candidate": foreign_cand["code"],
+                "unavailable_deleted_job_artifact": unavailable["code"],
+            },
+        }),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&jobs_dir);
+    let _ = std::fs::remove_dir_all(&cand_store);
+}

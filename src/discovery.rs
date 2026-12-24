@@ -720,7 +720,7 @@ pub const CINEMATIC_OPERATIONS: &[CinematicOpSpec] = &[
 pub const MCP_TOOLS: &[McpToolSpec] = &[
     McpToolSpec {
         name: "saiakera_discover",
-        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep, and with comfy_catalog_search or comfy_catalog_describe, one bounded paginated page or one card of the host-adopted local ComfyUI node/model catalog under its catalog revision (declared, observed, installed, obtainable, compatible, verified and authorized stay separate; unknown custom types are preserved verbatim), and with comfy_recipe_describe or comfy_recipe_plan, the versioned media-recipe descriptor with runtime requirements and readiness or a compiled declarative recipe plan over the host-fixed adopted endpoint (the comfy-image capability stays distinct from the recipe; execution stays on the CLI/SDK job transports), and with media_provenance, the bounded attributed provenance summary of any host-fixed candidate artifact of this session (up to eight, SAI-255) named by its Blake3 digest reference from topic provenance_digests (SAI-247; measured, declared, observed_historical and unknown stay separate, never approval, never a client-supplied path; absent host-fixed --provenance candidates the operation is unavailable). Read-only.",
+        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep, and with comfy_catalog_search or comfy_catalog_describe, one bounded paginated page or one card of the host-adopted local ComfyUI node/model catalog under its catalog revision (declared, observed, installed, obtainable, compatible, verified and authorized stay separate; unknown custom types are preserved verbatim), and with comfy_recipe_describe or comfy_recipe_plan, the versioned media-recipe descriptor with runtime requirements and readiness or a compiled declarative recipe plan over the host-fixed adopted endpoint (the comfy-image capability stays distinct from the recipe; execution stays on the CLI/SDK job transports), and with media_provenance, the bounded attributed provenance summary by emitted reference (host-fixed candidate digests from topic provenance_digests, job:<job_id>:<digest> handles and candidate:<candidate_id> references resolved at call time against host-fixed stores, so artifacts produced during the session inspect without reconfiguring; SAI-247/255; measured, declared, observed_historical and unknown stay separate, never approval, never a client-supplied path; absent any host-fixed candidate or store the operation is unavailable). Read-only.",
         mirrors: "capabilities + schema",
         read_only: true,
     },
@@ -3992,7 +3992,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "saiakera_media_provenance",
             "provenance",
         ],
-        summary: "Read-only media provenance inspection of any host-fixed candidate artifact of this session by its Blake3 digest reference (up to eight candidates per session, SAI-255): bounded attributed summary (measured, declared, observed_historical and unknown kept separate, report seal cited), never approval and never a client-supplied path",
+        summary: "Read-only media provenance inspection by emitted reference: a host-fixed candidate digest (up to eight per session), a job:<job_id>:<digest> handle reference, or a candidate:<candidate_id> reference resolved at call time against the host-fixed stores, so artifacts produced during this session inspect without reconfiguring (SAI-255): bounded attributed summary (measured, declared, observed_historical and unknown kept separate, report seal cited), never approval and never a client-supplied path",
         keywords: &[
             "comfyui",
             "media",
@@ -4003,7 +4003,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "receipt",
             "seed",
         ],
-        scope: "the host-fixed media artifacts (at most eight per session) and their host-fixed generation receipts only; the full report stays on the library/CLI surfaces",
+        scope: "the host-fixed media artifacts (at most eight per session) and their host-fixed generation receipts, plus artifacts resolved at call time from the host-fixed job and rehearsal candidate stores under this session grant; the full report stays on the library/CLI surfaces",
         surface: "library",
         requires_feature: None,
         requires_grant: "provenance",
@@ -4015,7 +4015,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
                 None,
                 true,
                 Some(
-                    "64 lowercase hex Blake3 digest of one host-fixed candidate of this session (topic provenance_digests or discovery); any other value, path-like and another session's digest included, is provenance_foreign_reference",
+                    "emitted reference of this session: 64 lowercase hex Blake3 digest of a host-fixed candidate (topic provenance_digests), or job:<job_id>:<digest> from a jobs handle, or candidate:<candidate_id> from the rehearsal candidate store; any other value, path-like and another session's reference included, is provenance_foreign_reference",
                 ),
             ),
             input(
@@ -4031,7 +4031,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
         outputs: &[
             "saiakera.media-provenance-summary.v1 (bounded attributed summary of the one referenced candidate, at most 8192 compact bytes; the Code Mode view adds only its budget block)",
         ],
-        effects: "read-only; inspects the referenced host-fixed candidate bytes and receipt in memory, writes and mutates nothing",
+        effects: "read-only; resolves the emitted reference against the host-fixed candidates/stores under this session grant and inspects those bytes and receipt in memory, writes and mutates nothing",
         errors: &[
             "provenance_foreign_reference",
             "provenance_stale_reference",
@@ -5825,7 +5825,7 @@ pub fn operation_availability(
         return (
             false,
             Some(
-                "requires a host-fixed provenance artifact this session does not have (mcp --provenance REL)"
+                "requires a host-fixed provenance candidate or store this session does not have (mcp --provenance REL, --jobs DIR or --candidate-store DIR)"
                     .to_string(),
             ),
         );

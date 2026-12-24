@@ -172,6 +172,18 @@ export interface CodeModeDiscoverView {
      * present in this session. Empty when none is fixed.
      */
     readonly provenance_digests: readonly string[];
+    /**
+     * Whether mid-session `job:<job_id>:<digest>`
+     * provenance references resolve against the host job
+     * store in this session (SAI-255 review).
+     */
+    readonly provenance_job_store: boolean;
+    /**
+     * Whether `candidate:<candidate_id>` provenance
+     * references resolve against the host-fixed
+     * rehearsal candidate store in this session.
+     */
+    readonly provenance_candidate_store: boolean;
   } | null;
   readonly budget: CodeModeBudgetView;
 }
