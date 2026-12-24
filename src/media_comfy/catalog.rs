@@ -3,15 +3,15 @@
 //! the live `/object_info` fetch over the facade transport.
 //! Extracted from `media_comfy.rs` in SAI-261 behind the
 //! unchanged `media_comfy` facade; the HTTP transport itself
-//! stays in the facade until SAI-262.
+//! lives in `super::transport` since SAI-262.
 
+use super::transport::{ComfyConfig, ErrKind, HttpClient, parse_json_body, probe_system_stats};
 use super::{
     COMFY_BACKEND_UNAVAILABLE, COMFY_CATALOG_ENDPOINT_ABSENT, COMFY_CATALOG_OVERSIZED,
     COMFY_CATALOG_STALE, COMFY_DIAGNOSTIC_MODEL_MISSING, COMFY_DIAGNOSTIC_NODE_PACKAGE_MISSING,
     COMFY_DIAGNOSTIC_NODE_UNAVAILABLE, COMFY_INCOMPATIBLE, COMFY_INVALID_CATALOG_REQUEST,
-    COMFY_NODE_UNAVAILABLE, ComfyConfig, ErrKind,
-    HttpClient, MAX_JSON_BYTES, blake3_hex, builtin_workflow, canonical_json, job_err,
-    parse_json_body, probe_system_stats,
+    COMFY_NODE_UNAVAILABLE, MAX_JSON_BYTES, blake3_hex, builtin_workflow, canonical_json,
+    job_err,
 };
 use crate::jobs::JobError;
 use schemars::JsonSchema;

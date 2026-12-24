@@ -1,0 +1,169 @@
+{
+ "schema": "saiakera.sai262-comfy-execution-split-evidence.v1",
+ "task": "SAI-262 (DT-03) — Split Comfy HTTP transport, job execution/reconciliation and variation/cache observation out of media_comfy.rs behind the existing facade",
+ "date": "2026-12-24",
+ "base_revision": "80c668306bfda04ada3c93bcea43d798f80a27db (origin/main, SAI-266)",
+ "branch": "feat/sai-262 (worktree saiakera/.worktrees/sai-262, CPU only, no push)",
+ "design": {
+  "summary": "src/media_comfy.rs (4501 lines at base) keeps module docs, error/schema constants, job_err/ambiguous helpers, canonical_json/blake3_hex, ImageParams, SENTINELS/builtin_workflow/ComfyImageMaterial, load_workflow_file/reader and the verbatim unit tests, and stays the facade: private `mod catalog; mod execution; mod transport; mod variations; mod workflow;` plus `pub use` re-exports. transport.rs holds endpoint adoption (ComfyConfig + loopback parsing), the bounded std-socket HTTP/1.1 client, /system_stats + checkpoint probes, and the read-only doctor. execution.rs holds history parsing (parse_history/HistoryVerdict/NamedImageRef), search-before-submit reconciliation (find_existing_prompt), ComfyEvidence/ComfyOutputEvidence, the comfy sidecar, ComfyRenderer (RenderBackend submit/poll/download) and submit_intention/submit_and_execute/resume_execute. variations.rs holds SAI-236: derive_variation(s), select_output_targets, classify_graph_inputs/InputClass, affinity_of/affinity_relation, ComfyRunObservation/observe_variation_run, compare_runs and execute_variation (delegating to execution::submit_and_execute, no second scheduler). Submodules are private (no pub mod): no new public path; pub mod media_comfy and all 138 public names at media_comfy::* unchanged. catalog.rs/workflow.rs from SAI-261 are not moved; catalog.rs only repoints its transport imports to super::transport and updates its stale header line.",
+  "seam": "Moves verbatim except internal visibility widening (pub(super) only, visible to media_comfy descendants, never public API) and import/doc-link adjustments in the new submodule headers. Transport owns MAX_HEAD_BYTES; execution owns MAX_POLL_FAILURES. Facade drops the now-orphaned `use catalog::node_output_types` (variations imports it from super::catalog) and prunes imports only used by moved code (TcpStream/ToSocketAddrs/Write, OperationContext/WorkUnits, ExecPoint/JobGrant/JobStore/SubmitOutcome, Duration/Instant, PathBuf). Facade tests gain two import lines (super::execution::{HistoryVerdict, parse_history}, super::transport::try_parse); test bodies verbatim. No consumer file (main.rs/media_cli.rs/discovery.rs/mcp.rs/codemode.rs) touched. No new crate, feature, job manager or semantic change.",
+  "before": {
+   "files": ["src/media_comfy.rs", "src/media_comfy/catalog.rs (SAI-261)", "src/media_comfy/workflow.rs (SAI-261)"],
+   "facade_lines": 4501,
+   "facade_bytes": 180048,
+   "public_items": 138,
+   "layers_mixed_in_facade": [
+    "ComfyConfig endpoint adoption",
+    "bounded HTTP transport",
+    "doctor/probes",
+    "history parsing + reconciliation",
+    "evidence/sidecar",
+    "renderer/submit/resume",
+    "SAI-236 variations/observation/cache-affinity",
+    "unit tests"
+   ]
+  },
+  "after": {
+   "facade": {
+    "path": "src/media_comfy.rs",
+    "lines": 1935,
+    "bytes": 85332,
+    "non_test_lines": 835,
+    "role": "module docs + constants/helpers + core material/params (ImageParams, ComfyImageMaterial, builtin_workflow, load_workflow_*) + private mod declarations + pub use re-exports (96 names) + verbatim unit tests (from line 836)"
+   },
+   "transport.rs": {
+    "path": "src/media_comfy/transport.rs",
+    "lines": 665,
+    "bytes": 22966,
+    "free_public_items": 3,
+    "symbols": ["ComfyConfig", "ComfyDoctorReport", "doctor"],
+    "also_holds_private": ["parse_loopback_endpoint/split_authority/is_loopback_host/refuse_transport", "ErrKind/HttpError/HttpResponse/HttpClient + try_parse/decode_chunked/percent_encode/parse_json_body", "ServerProbe/probe_system_stats/fetch_checkpoint_names", "MAX_HEAD_BYTES"]
+   },
+   "execution.rs": {
+    "path": "src/media_comfy/execution.rs",
+    "lines": 835,
+    "bytes": 31772,
+    "free_public_items": 7,
+    "symbols": ["ComfyEvidence", "ComfyOutcome", "ComfyOutputEvidence", "ComfyRenderer", "resume_execute", "submit_and_execute", "submit_intention"],
+    "also_holds_private": ["PollOutcome/ImageRef/NamedImageRef/HistoryVerdict + parse_cached_nodes/excerpt/parse_history", "extra_client_id/find_existing_prompt (reconciliation)", "ComfySidecar/sidecar_path/write_sidecar/load_sidecar", "ComfyRenderer::submit_once/poll_until_done", "MAX_POLL_FAILURES"]
+   },
+   "variations.rs": {
+    "path": "src/media_comfy/variations.rs",
+    "lines": 1147,
+    "bytes": 43658,
+    "free_public_items": 25,
+    "symbols": [
+     "COMFY_COLD_WARM_SCHEMA", "COMFY_INPUT_CLASSIFICATION_SCHEMA", "COMFY_RUN_OBSERVATION_SCHEMA",
+     "MAX_VARIATIONS", "AffinityContext", "ClassifiedInput", "ComfyAffinity",
+     "ComfyColdWarmComparison", "ComfyOutputTarget", "ComfyRunObservation", "ComfyVariation",
+     "InputClass", "InputClassificationReport", "ParamOverride", "VariationOutcome",
+     "VariationSpec", "affinity_of", "affinity_relation", "classify_graph_inputs", "compare_runs",
+     "derive_variation", "derive_variations", "execute_variation", "observe_variation_run",
+     "select_output_targets"
+    ]
+   },
+   "catalog.rs_unchanged_size": {"lines": 1353, "bytes_before": 51694, "bytes_after": 51722, "note": "import repoint to super::transport + header line only"},
+   "workflow.rs_unchanged": {"lines": 2757, "bytes": 111606},
+   "internal_visibility_only": [
+    "transport: ErrKind, HttpError+fields, HttpResponse+fields, HttpClient+fields+request(), try_parse, percent_encode, parse_json_body, ServerProbe+fields, probe_system_stats, fetch_checkpoint_names -> pub(super)",
+    "execution: ImageRef+fields, NamedImageRef+fields, HistoryVerdict, parse_history -> pub(super)",
+    "variations: COMFY_INVALID_WORKFLOW import dropped (doc-only use); its 3 doc links qualified as super::COMFY_INVALID_WORKFLOW",
+    "facade tests: +use super::execution::{HistoryVerdict, parse_history}; +use super::transport::try_parse;",
+    "catalog.rs: ComfyConfig/ErrKind/HttpClient/parse_json_body/probe_system_stats now imported from super::transport (was super::)"
+   ]
+  },
+  "api_parity": {
+   "old_public_items": 138,
+   "new_public_items": 138,
+   "missing": [],
+   "added": [],
+   "method": "python set compare of ^pub (const|fn|struct|enum|trait|type) names plus names inside facade pub use blocks: git show 80c6683:src/media_comfy.rs (138) vs current facade own pub items (42) + pub use names (96); submodule free pub items 3+7+25=35 all covered by re-exports; no pub mod added"
+  }
+ },
+ "characterization": {
+  "note": "Identical mandated battery before (80c6683) and after; zero expectation changes, zero new/removed tests. All legs offline against local fake servers: zero GPU generations for this refactor.",
+  "before": {
+   "cargo test --lib -- media_comfy media_recipe jobs": "45 passed, 931 filtered",
+   "cargo test --test sai225_comfy": "8 passed",
+   "cargo test --test sai227_comfy_catalog": "7 passed",
+   "cargo test --test sai228_workflow": "4 passed",
+   "cargo test --test sai229_blueprint": "4 passed",
+   "cargo test --test sai231_recipe": "4 passed",
+   "cargo test --test sai236_variation": "6 passed",
+   "cargo test --test sai253_reuse": "1 passed",
+   "cargo test --test sai260_job_input": "5 passed"
+  },
+  "after": {
+   "cargo test --lib -- media_comfy media_recipe jobs": "45 passed, 931 filtered",
+   "cargo test --test sai225_comfy": "8 passed",
+   "cargo test --test sai227_comfy_catalog": "7 passed",
+   "cargo test --test sai228_workflow": "4 passed",
+   "cargo test --test sai229_blueprint": "4 passed",
+   "cargo test --test sai231_recipe": "4 passed",
+   "cargo test --test sai236_variation": "6 passed",
+   "cargo test --test sai253_reuse": "1 passed",
+   "cargo test --test sai260_job_input": "5 passed",
+   "cargo build --release --locked": "ok, 0 warnings (re-run on final tree after two whitespace-only formatting edits)",
+   "cargo check --lib": "ok, 0 warnings"
+  }
+ },
+ "probe_change_measurement": {
+  "probe": "Append the bounded client id to the reconciliation-search ambiguity diagnostic in find_existing_prompt: 'reconcile search over {what} failed ({detail}); refusing to submit blindly' gains 'for client {client_id}'. Applied for real on the monolith facade (1 insertion, 1 deletion; cargo test --test sai225_comfy disconnect_after_submit_reconciles_without_a_second_post green; git checkout reverted) and re-applied verbatim to src/media_comfy/execution.rs (same single test green, then restored byte-identical from pre-probe copy, cmp clean). NOT kept in the deliverable: pure-split purity wins over the marginal diagnostic gain; evidence only.",
+  "before_monolith": {
+   "files_touched": 1,
+   "file": "src/media_comfy.rs",
+   "lines_changed": "1 insertion, 1 deletion (git diff --stat: 2 +-)",
+   "git_diff_bytes": 555,
+   "git_diff_lines": 13,
+   "file_context_lines": 4501,
+   "file_context_bytes": 180048,
+   "edit_line": 1491
+  },
+  "after_split": {
+   "files_touched": 1,
+   "file": "src/media_comfy/execution.rs",
+   "lines_changed": "1 insertion, 1 deletion (diff -u vs pre-probe copy)",
+   "diff_bytes": 566,
+   "diff_lines": 11,
+   "file_context_lines": 835,
+   "file_context_bytes": 31772,
+   "edit_line": 204,
+   "note": "pre-split size measured on final execution.rs (835 lines / 31772 bytes)"
+  },
+  "reading": "Files and changed lines touched by a reconciliation change are unchanged (honest bound, same shape as SAI-261); the context that must be loaded to make it drops 4501->835 lines (-81%, 180048->31772 bytes, -82%), and the edit site moves from line 1491/4501 to 204/835. Probe kept: no (reverted both sides).",
+  "reproducible_from": "git show 80c6683:src/media_comfy.rs | wc -l -c (4501/180048); wc -l -c src/media_comfy/execution.rs (835/31772); grep -n 'reconcile search over' in both revisions (1491 vs 204)"
+ },
+ "hygiene": {
+  "rustc_warnings": "cargo check --lib and cargo build --release --locked: 0 warnings on final tree (one transient unused-import warning for COMFY_INVALID_WORKFLOW in variations.rs fixed during the split by dropping the doc-only import).",
+  "clippy": "cargo clippy --lib run on the split tree: 29 warnings total (same count as SAI-261 base record), 0 referencing media_comfy*. Two whitespace-only formatting edits (blank line in facade, try_parse signature line split) were made after that run; lib tests were re-run on the final tree. Global clippy not chased beyond touched files per task.",
+  "rustfmt": "NOT_RUN as a gate: base tree is not fmt-clean globally (stated in task). A scoped `rustfmt --edition 2024 --check` on the touched files was run and showed only import/pub-use wrapping diffs in hand-written glue (the pre-existing SAI-261 catalog pub-use block in the facade deviates on base too); verbatim moved sections are fmt-clean apart from the widened try_parse signature, which was split to satisfy the width. Recorded, not claimed PASS.",
+  "full_lib_suite": "NOT_RUN: the mandated battery above (lib media_comfy+media_recipe+jobs plus sai225/227/228/229/231/236/253/260) covers the touched surface identically before/after; full --lib run was out of the mandated method. Recorded NOT_RUN, not PASS.",
+  "generated_ts": "untouched (no public API/schema change; git status shows only src/media_comfy.rs, src/media_comfy/{catalog,execution,transport,variations}.rs and this evidence)",
+  "gpu": "zero generations: characterization runs against local fake ComfyUI servers in the test suites only",
+  "push": "none"
+ },
+ "limits": [
+  "Facade remains 1935 lines (835 non-test): module docs, error constants, core material/params binding and load_workflow_* stay in the facade by design as the shared core every submodule imports via super::; the 25 SAI-261 facade unit tests stay verbatim in the facade (only two import lines added).",
+  "Three new submodules instead of the suggested two: transport (adoption+HTTP+probes+doctor), execution (history/reconciliation+renderer+submit/resume+sidecar) and variations (SAI-236 derivation/observation/affinity, delegating execution to execution.rs). Splitting doctor into transport (endpoint probing) was judged more coherent than leaving it in the facade; variations was kept separate from execution so a cache-affinity change loads ~1147 lines instead of ~1982.",
+  "workflow.rs imports ComfyConfig via the facade re-export (super::ComfyConfig) unchanged; catalog.rs imports transport items directly from super::transport. Both compile with only pub(super) widening inside the crate; no pub mod and no new public path.",
+  "No new public API: facade re-exports exactly the former 138 names; API parity verified by set comparison (above)."
+ ],
+ "files_changed": [
+  "src/media_comfy.rs (facade: docs/constants/core kept; transport/execution/variations sections removed; mod/pub use glue; imports pruned; tests +2 import lines)",
+  "src/media_comfy/transport.rs (new: ComfyConfig, HTTP client, probes, doctor)",
+  "src/media_comfy/execution.rs (new: history/reconciliation, evidence/sidecar, renderer, submit/resume)",
+  "src/media_comfy/variations.rs (new: SAI-236 variations/observation/affinity)",
+  "src/media_comfy/catalog.rs (import repoint to super::transport + header line)",
+  "evidence/sai262-comfy-execution-split.json (this file)"
+ ],
+ "commands_run": [
+  "cargo test --lib -- media_comfy media_recipe jobs  (before: 45 passed; after: 45 passed; re-run on final tree after whitespace edits: 45 passed)",
+  "cargo test --test sai225_comfy --test sai236_variation --test sai227_comfy_catalog --test sai228_workflow --test sai229_blueprint --test sai231_recipe --test sai253_reuse --test sai260_job_input  (before and after: 8/6/7/4/4/4/1/5 passed; sai225+sai236 and the rest re-run on final tree: same counts)",
+  "probe before: edit facade reconcile-search message -> cargo test --test sai225_comfy disconnect_after_submit_reconciles_without_a_second_post (1 passed) -> git checkout revert",
+  "probe after: same edit in src/media_comfy/execution.rs:204 -> same single test (1 passed) -> restored byte-identical (cmp clean)",
+  "API parity: python set compare 138 == 138, missing [], added []",
+  "cargo check --lib (0 warnings), cargo build --release --locked (ok, 0 warnings, final tree)",
+  "cargo clippy --lib (29 warnings, 0 media_comfy refs, pre-whitespace-edit tree)",
+  "rustfmt --edition 2024 --check on touched files (scoped; only glue wrapping diffs, recorded above)"
+ ]
+}
