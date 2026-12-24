@@ -63,9 +63,9 @@ use saiakera::headless_encode::{
     EncodeProfile, FfmpegEncoder, decode_all_frames, discover_encoder, encode_intention,
 };
 use saiakera::jobs::{
-    DIGEST_MISMATCH, ExecPoint, FAKE_BACKEND, FakeRenderer, HANDLE_EXPIRED, IDEMPOTENCY_CONFLICT,
-    JobError, JobGrant, JobIntention, PERMISSION_DENIED, RenderBackend, RenderInput,
-    input_digest,
+    CinematicInput, DIGEST_MISMATCH, ExecPoint, FAKE_BACKEND, FakeRenderer, HANDLE_EXPIRED,
+    IDEMPOTENCY_CONFLICT, JobError, JobGrant, JobInput, JobIntention, PERMISSION_DENIED,
+    RenderBackend, job_input_digest,
 };
 use saiakera::modules::ResolvedCamera;
 use saiakera::modules::meshview::{
@@ -1111,7 +1111,7 @@ fn frames(value: u64) -> Amount {
 #[derive(Clone, Default)]
 struct CountingBackend {
     calls: Arc<AtomicUsize>,
-    inputs: Arc<Mutex<Vec<RenderInput>>>,
+    inputs: Arc<Mutex<Vec<JobInput>>>,
 }
 
 impl CountingBackend {
@@ -1124,7 +1124,7 @@ impl RenderBackend for CountingBackend {
     fn name(&self) -> &str {
         FAKE_BACKEND
     }
-    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+    fn render(&mut self, input: &JobInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inputs.lock().unwrap().push(*input);
         FakeRenderer.render(input, ctx).map_err(|e| JobError {
@@ -1140,13 +1140,12 @@ fn no_hook() -> impl FnMut(ExecPoint) -> Result<(), JobError> {
 }
 
 fn job_intention(key: &str, base_revision: &str, frame: u32) -> JobIntention {
-    let input = RenderInput {
-        seed: None,
+    let input = JobInput::Cinematic(CinematicInput {
         frame,
         count: 960,
         fps: 24,
         end_cm: 550,
-    };
+    });
     JobIntention {
         project_id: "sai180-journey".to_string(),
         owner: PRODUCER.to_string(),
@@ -1154,7 +1153,7 @@ fn job_intention(key: &str, base_revision: &str, frame: u32) -> JobIntention {
         base_revision: base_revision.to_string(),
         backend: FAKE_BACKEND.to_string(),
         input,
-        input_digest: input_digest(&input),
+        input_digest: job_input_digest(&input),
         quota: frames(120),
         expires_on: EXPIRES.to_string(),
     }
@@ -1305,14 +1304,15 @@ impl RenderBackend for OverlayCompositeBackend {
     fn name(&self) -> &str {
         &self.backend_name
     }
-    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+    fn render(&mut self, input: &JobInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let total = input.count as usize;
+        let clock = input.cinematic_fields().expect("cinematic input");
+        let total = clock.count as usize;
         assert_eq!(
             total, self.profile.frames as usize,
             "movie frame count must match the encode profile"
         );
-        assert_eq!(input.fps, self.profile.fps);
+        assert_eq!(clock.fps, self.profile.fps);
         ctx.charge_work(WorkUnits {
             pixels: (self.profile.width as u64) * (self.profile.height as u64) * total as u64,
             ..WorkUnits::default()
@@ -1560,13 +1560,12 @@ fn sai180_ac4_trusted_choice_recomposites_one_sample() {
         "sai180-ac4-key",
         &source_before,
         &profile,
-        RenderInput {
-            seed: None,
+        JobInput::Cinematic(CinematicInput {
             frame: panel.shot_range[0],
             count: total_frames as u32,
             fps: 24,
             end_cm: 550,
-        },
+        }),
         frames(120),
         EXPIRES,
     );

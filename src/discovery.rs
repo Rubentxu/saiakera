@@ -2567,7 +2567,32 @@ pub const OPERATIONS: &[OperationSpec] = &[
                 "integer",
                 None,
                 false,
-                Some("0..65535 in v1 (generative seed field, media route; omitted on cinematic and legacy media inputs)"),
+                Some(
+                    "0..65535 in v1 (generative seed field; required with the media flag set below, omitted on cinematic inputs, legacy flat identity when declared beside the cinematic flags)",
+                ),
+            ),
+            input(
+                "steps",
+                "integer",
+                None,
+                false,
+                Some(
+                    ">= 1 (media domain alternative: steps/width/height/seed instead of frame/count/fps/end_cm)",
+                ),
+            ),
+            input(
+                "width",
+                "integer",
+                Some("px"),
+                false,
+                Some("16..8192 (media domain alternative)"),
+            ),
+            input(
+                "height",
+                "integer",
+                Some("px"),
+                false,
+                Some("16..8192 (media domain alternative)"),
             ),
             input(
                 "quota",

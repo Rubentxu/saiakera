@@ -3217,6 +3217,108 @@ test("job seed field is separate from frame on the wire (SAI-252)", async () => 
   assert.equal(legacy.input.seed, undefined, "legacy view stays seedless on the wire");
 });
 
+// SAI-260: job inputs are a discriminated union. A media
+// submission sends only media flags (steps/width/height/seed,
+// never frame/count/fps/end-cm) and a media view parses by
+// kind into widthPx/heightPx; a cinematic submission sends
+// only view-clock flags and parses with kind "cinematic".
+// The legacy flat forms keep reading exactly as before
+// (covered by the SAI-252 test above).
+test("job input union: media and cinematic domains travel separately (SAI-260)", async () => {
+  const wire = (input) => ({
+    schema: "saiakera.jobs-report.v1",
+    job_id: "job-260",
+    base_id: "base-260",
+    project_id: "project-260",
+    state: "accepted",
+    generation: 0,
+    owner: "local-owner",
+    idempotency_key: "k260",
+    base_revision: "rev",
+    backend: "fake-render-v1",
+    input,
+    input_digest: "d".repeat(64),
+    quota: { cantidad: 1, unidad: "frames" },
+    expires_on: "2026-12-31",
+    history: [],
+  });
+  const runs = [];
+  let current = wire({ kind: "media", seed: 42, steps: 20, width_px: 512, height_px: 512 });
+  const client = createSaiakeraClient({
+    jobsDir: "jobs-dir",
+    transport: {
+      async run(request) {
+        runs.push(request.args);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify(
+            request.args[1] === "status" ? current : { job: current, created: true },
+          ),
+          stderr: "",
+        };
+      },
+    },
+  });
+  const mediaView = await client.jobStatus("job-260");
+  assert.deepEqual(mediaView.input, {
+    kind: "media",
+    seed: 42,
+    steps: 20,
+    widthPx: 512,
+    heightPx: 512,
+  });
+  current = wire({ kind: "cinematic", frame: 72, count: 960, fps: 24, end_cm: 550 });
+  const cinematicView = await client.jobStatus("job-260");
+  assert.deepEqual(cinematicView.input, {
+    kind: "cinematic",
+    frame: 72,
+    count: 960,
+    fps: 24,
+    endCm: 550,
+  });
+
+  const base = {
+    idempotencyKey: "k260",
+    baseRevision: "rev",
+    backend: "fake-render-v1",
+    quota: { amount: 1, unit: "frames" },
+    expiresOn: "2026-12-31",
+  };
+  await client.submitJob({
+    ...base,
+    input: { kind: "media", seed: 42, steps: 20, widthPx: 512, heightPx: 512 },
+  });
+  const mediaArgs = runs.at(-1);
+  for (const flag of ["--steps=20", "--width=512", "--height=512", "--seed=42"]) {
+    assert.ok(mediaArgs.includes(flag), `media flag ${flag} sent`);
+  }
+  for (const flag of ["--frame=72", "--count=", "--fps=", "--end-cm="]) {
+    assert.ok(
+      !mediaArgs.some((arg) => arg.startsWith(flag)),
+      `no cinematic flag ${flag} on the media route`,
+    );
+  }
+  await client.submitJob({
+    ...base,
+    input: { kind: "cinematic", frame: 72, count: 960, fps: 24, endCm: 550 },
+  });
+  const cinematicArgs = runs.at(-1);
+  assert.ok(cinematicArgs.includes("--frame=72"));
+  assert.ok(!cinematicArgs.some((arg) => arg.startsWith("--seed=")), "cinematic carries no seed");
+  assert.ok(!cinematicArgs.some((arg) => arg.startsWith("--steps=")), "cinematic carries no steps");
+
+  const before = runs.length;
+  await assert.rejects(
+    client.submitJob({
+      ...base,
+      input: { kind: "media", seed: 65536, steps: 20, widthPx: 512, heightPx: 512 },
+    }),
+    (error) => error instanceof SaiakeraInputError && error.code === "seed_out_of_range",
+    "media seed above the v1 bound refuses whole",
+  );
+  assert.equal(runs.length, before, "refused with zero transport runs");
+});
+
 test("comfy builder runtime validation mirrors Rust codes with zero execution (AC3)", () => {
   let runs = 0;
   const client = createSaiakeraClient({

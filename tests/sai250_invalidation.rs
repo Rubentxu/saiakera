@@ -392,7 +392,9 @@ struct Counters {
 }
 
 fn client_of(variation: &ComfyVariation) -> String {
-    variation.material.client_id(&variation.params.to_input())
+    variation
+        .material
+        .client_id(&variation.params.to_job_input())
 }
 
 fn bound_ckpt(variation: &ComfyVariation) -> String {

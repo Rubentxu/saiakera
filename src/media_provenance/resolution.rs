@@ -629,7 +629,13 @@ pub fn inspect_job_reference(
         base_id: Some(handle.base_id.clone()),
         backend: Some(view.backend.clone()),
         project_id: Some(handle.project_id.clone()),
-        seed: view.input.seed.map(|seed| serde_json::json!(seed.get())),
+        seed: match &view.input {
+            crate::jobs::JobInput::Media(media) => Some(serde_json::json!(media.seed.get())),
+            crate::jobs::JobInput::Legacy(legacy) => {
+                legacy.seed.map(|seed| serde_json::json!(seed.get()))
+            }
+            crate::jobs::JobInput::Cinematic(_) => None,
+        },
         artifact_digest: Some(handle.blake3_hex.clone()),
         size_bytes: Some(handle.size_bytes),
         ..GenerationReceipt::default()
@@ -1046,7 +1052,9 @@ mod tests {
     #[test]
     fn sai255_review_mid_session_job_and_candidate_references() {
         use crate::budget::Amount;
-        use crate::jobs::{FakeRenderer, JobGrant, JobIntention, JobStore, RenderInput};
+        use crate::jobs::{
+            CinematicInput, FakeRenderer, JobGrant, JobInput, JobIntention, JobStore,
+        };
         use crate::operation::OperationContext;
         // Reference grammar: only emitted shapes parse.
         let digest = "a".repeat(64);
@@ -1104,13 +1112,12 @@ mod tests {
         };
         assert!(stores.any_route());
         let produce = |frame: u32, key: &str| {
-            let input = RenderInput {
+            let input = JobInput::Cinematic(CinematicInput {
                 frame,
                 count: 960,
                 fps: 24,
                 end_cm: 550,
-                seed: None,
-            };
+            });
             let intention = JobIntention {
                 project_id: "project-sai255".to_string(),
                 owner: "alice".to_string(),
@@ -1118,7 +1125,7 @@ mod tests {
                 base_revision: "revision-sai255".to_string(),
                 backend: crate::jobs::FAKE_BACKEND.to_string(),
                 input,
-                input_digest: crate::jobs::input_digest(&input),
+                input_digest: crate::jobs::job_input_digest(&input),
                 quota: Amount {
                     amount_value: 1,
                     unit: "frames".to_string(),
@@ -1186,13 +1193,12 @@ mod tests {
         let other_dir = dir.join("other-jobs");
         let other =
             JobStore::open(&other_dir, "project-other", crate::jobs::default_cap()).unwrap();
-        let foreign_input = RenderInput {
+        let foreign_input = JobInput::Cinematic(CinematicInput {
             frame: 1,
             count: 960,
             fps: 24,
             end_cm: 550,
-            seed: None,
-        };
+        });
         let foreign_intention = JobIntention {
             project_id: "project-other".to_string(),
             owner: "alice".to_string(),
@@ -1200,7 +1206,7 @@ mod tests {
             base_revision: "revision-other".to_string(),
             backend: crate::jobs::FAKE_BACKEND.to_string(),
             input: foreign_input,
-            input_digest: crate::jobs::input_digest(&foreign_input),
+            input_digest: crate::jobs::job_input_digest(&foreign_input),
             quota: Amount {
                 amount_value: 1,
                 unit: "frames".to_string(),

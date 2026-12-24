@@ -787,7 +787,7 @@ impl saiakera::jobs::RenderBackend for StubBackend {
     }
     fn render(
         &mut self,
-        _input: &saiakera::jobs::RenderInput,
+        _input: &saiakera::jobs::JobInput,
         _ctx: &OperationContext,
     ) -> Result<Vec<u8>, saiakera::jobs::JobError> {
         self.renders.fetch_add(1, Ordering::SeqCst);
@@ -1056,20 +1056,20 @@ fn sai197_lesson_identity_binds_pod_cues_and_font() {
         idempotency_key: key.into(),
         base_revision: "rev-generic".into(),
         backend: saiakera::jobs::FAKE_BACKEND.into(),
-        input: saiakera::jobs::RenderInput {
-            seed: None,
-            frame: 0,
-            count: 10,
-            fps: 24,
-            end_cm: 0,
-        },
-        input_digest: saiakera::jobs::input_digest(&saiakera::jobs::RenderInput {
-            seed: None,
+        input: saiakera::jobs::JobInput::Cinematic(saiakera::jobs::CinematicInput {
             frame: 0,
             count: 10,
             fps: 24,
             end_cm: 0,
         }),
+        input_digest: saiakera::jobs::job_input_digest(&saiakera::jobs::JobInput::Cinematic(
+            saiakera::jobs::CinematicInput {
+                frame: 0,
+                count: 10,
+                fps: 24,
+                end_cm: 0,
+            },
+        )),
         quota: saiakera::budget::Amount {
             amount_value: 10,
             unit: "frame".into(),
@@ -1224,13 +1224,12 @@ fn encode_lesson_movie(brief: &LessonBrief, fonts: FontSet, dest: &Path) {
     let ctx = OperationContext::unlimited();
     let bytes = backend
         .render(
-            &saiakera::jobs::RenderInput {
-                seed: None,
+            &saiakera::jobs::JobInput::Cinematic(saiakera::jobs::CinematicInput {
                 frame: 0,
                 count: lesson::FRAMES,
                 fps: 24,
                 end_cm: 0,
-            },
+            }),
             &ctx,
         )
         .expect("lesson renders and encodes");

@@ -892,14 +892,27 @@ impl Config {
         let args: JobSubmitArgs = args_of(arguments)?;
         let store = self.jobs_store()?;
         let grant = self.jobs_grant();
-        let input = crate::jobs::RenderInput {
-            frame: args.frame,
-            count: args.count,
-            fps: args.fps,
-            end_cm: args.end_cm,
-            seed: args.seed.map(crate::jobs::ExecutableSeed),
+        // SAI-260: the preserved flat MCP argument contract
+        // maps onto the discriminated union here — seedless
+        // submissions are evolved cinematic inputs (own
+        // versioned digest); a declared seed keeps the exact
+        // SAI-252 flat identity as a legacy input.
+        let input = match args.seed {
+            Some(seed) => crate::jobs::JobInput::Legacy(crate::jobs::RenderInput {
+                frame: args.frame,
+                count: args.count,
+                fps: args.fps,
+                end_cm: args.end_cm,
+                seed: Some(crate::jobs::ExecutableSeed(seed)),
+            }),
+            None => crate::jobs::JobInput::Cinematic(crate::jobs::CinematicInput {
+                frame: args.frame,
+                count: args.count,
+                fps: args.fps,
+                end_cm: args.end_cm,
+            }),
         };
-        let digest = crate::jobs::input_digest(&input);
+        let digest = crate::jobs::job_input_digest(&input);
         if let Some(declared) = &args.input_digest
             && declared != &digest
         {
@@ -7439,13 +7452,12 @@ mod tests {
         // fake-renderer bytes), computed here only so the
         // scripted session can present it after submit.
         let canonical_root = fs::canonicalize(&root).expect("canonical root");
-        let input = crate::jobs::RenderInput {
+        let input = crate::jobs::JobInput::Cinematic(crate::jobs::CinematicInput {
             frame: 72,
             count: 960,
             fps: 24,
             end_cm: 550,
-            seed: None,
-        };
+        });
         let intention = crate::jobs::JobIntention {
             project_id: jobs_project(&canonical_root),
             owner: JOB_PRINCIPAL.to_string(),
@@ -7453,7 +7465,7 @@ mod tests {
             base_revision: "revision-puerto-v1".to_string(),
             backend: "fake-render-v1".to_string(),
             input,
-            input_digest: crate::jobs::input_digest(&input),
+            input_digest: crate::jobs::job_input_digest(&input),
             quota: crate::budget::Amount {
                 amount_value: 120,
                 unit: "frames".to_string(),

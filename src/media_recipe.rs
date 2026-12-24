@@ -666,14 +666,16 @@ impl ComfyRecipeRequest {
             width: self.width,
             height: self.height,
         };
-        // `from_input` re-runs the shared bounds validation.
-        ImageParams::from_input(&params.to_input()).map_err(|error| {
+        // The shared bounds validation, directly on the
+        // typed parameters (SAI-260: no job-input round-trip).
+        params.validate().map_err(|error| {
             recipe_err(
                 COMFY_RECIPE_INVALID_REQUEST,
                 format!("recipe parameters are invalid: {}", error.message),
                 Some("params"),
             )
-        })
+        })?;
+        Ok(params)
     }
 }
 

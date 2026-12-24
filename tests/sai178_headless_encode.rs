@@ -16,7 +16,8 @@ use saiakera::headless_encode::{
     ColorRange, EncodeProfile, FfmpegEncoder, decode_all_frames, discover_encoder, encode_intention,
 };
 use saiakera::jobs::{
-    IDEMPOTENCY_CONFLICT, JobGrant, JobState, RenderBackend, RenderInput, verify_receipt,
+    CinematicInput, IDEMPOTENCY_CONFLICT, JobGrant, JobInput, JobState, RenderBackend,
+    verify_receipt,
 };
 use saiakera::operation::{CancellationToken, OperationContext};
 use std::path::{Path, PathBuf};
@@ -49,14 +50,13 @@ fn open(dir: &Path) -> saiakera::jobs::JobStore {
         .expect("open the job store")
 }
 
-fn encode_input() -> RenderInput {
-    RenderInput {
-        seed: None,
+fn encode_input() -> JobInput {
+    JobInput::Cinematic(CinematicInput {
         frame: 0,
         count: 24,
         fps: 24,
         end_cm: 500,
-    }
+    })
 }
 
 fn intention_for(profile: &EncodeProfile, key: &str) -> saiakera::jobs::JobIntention {
@@ -102,14 +102,17 @@ impl RenderBackend for SlowBackend {
     }
     fn render(
         &mut self,
-        input: &RenderInput,
+        input: &JobInput,
         ctx: &OperationContext,
     ) -> Result<Vec<u8>, saiakera::jobs::JobError> {
         if !self.session_started {
             self.session_started = true;
             self.sessions.fetch_add(1, Ordering::SeqCst);
         }
-        assert_eq!(input.count as usize, self.frames_per_attempt);
+        assert_eq!(
+            input.cinematic_fields().expect("cinematic input").count as usize,
+            self.frames_per_attempt
+        );
         let mut bytes = Vec::new();
         for frame in 0..self.frames_per_attempt {
             // A pending readback at this point is where the

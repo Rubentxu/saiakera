@@ -38,7 +38,7 @@
 //! adapter are the whole interface, and [`EncodeReport`]
 //! carries the schema a future transport would serialize.
 use crate::budget::Amount;
-use crate::jobs::{JobError, JobIntention, RenderInput, input_digest};
+use crate::jobs::{JobError, JobInput, JobIntention, job_input_digest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -371,7 +371,7 @@ pub fn encode_intention(
     idempotency_key: impl Into<String>,
     base_revision: impl Into<String>,
     profile: &EncodeProfile,
-    input: RenderInput,
+    input: JobInput,
     quota: Amount,
     expires_on: impl Into<String>,
 ) -> JobIntention {
@@ -382,7 +382,7 @@ pub fn encode_intention(
         base_revision: base_revision.into(),
         backend: profile.backend_name(),
         input,
-        input_digest: input_digest(&input),
+        input_digest: job_input_digest(&input),
         quota,
         expires_on: expires_on.into(),
     }
@@ -4302,13 +4302,12 @@ mod tests {
     #[test]
     fn encode_intention_binds_the_profile_into_the_job_backend() {
         let profile = EncodeProfile::h264_broadcast_24();
-        let input = RenderInput {
-            seed: None,
+        let input = JobInput::Cinematic(crate::jobs::CinematicInput {
             frame: 0,
             count: 24,
             fps: 24,
             end_cm: 500,
-        };
+        });
         let quota = Amount {
             amount_value: 24,
             unit: "frames".to_string(),
@@ -4324,7 +4323,7 @@ mod tests {
             "2027-06-30",
         );
         assert_eq!(intention.backend, profile.backend_name());
-        assert_eq!(intention.input_digest, input_digest(&input));
+        assert_eq!(intention.input_digest, job_input_digest(&input));
         let mut other_profile = profile.clone();
         other_profile.range = ColorRange::Full;
         let other = encode_intention(

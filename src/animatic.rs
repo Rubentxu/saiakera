@@ -49,7 +49,7 @@
 use crate::budget::Amount;
 use crate::film::FrameRate;
 use crate::headless_encode::{ColorRange, PixelFormat, discover_encoder};
-use crate::jobs::{JobIntention, RenderInput, input_digest};
+use crate::jobs::{CinematicInput, JobInput, JobIntention, job_input_digest};
 use crate::operation::OperationContext;
 use crate::storyboard::{BoardPanel, StoryboardSession};
 use schemars::JsonSchema;
@@ -1264,20 +1264,19 @@ pub fn animatic_intention(
             .unwrap_or(u16::MAX)
             .max(1)
     };
-    let input = RenderInput {
-        seed: None,
+    let input = JobInput::Cinematic(CinematicInput {
         frame: 0,
         count: manifest.output_frames,
         fps: nominal_fps,
         end_cm: 0,
-    };
+    });
     JobIntention {
         project_id: project_id.into(),
         owner: owner.into(),
         idempotency_key: idempotency_key.into(),
         base_revision: base_revision.into(),
         backend: profile.backend_name(&manifest.manifest_digest),
-        input_digest: input_digest(&input),
+        input_digest: job_input_digest(&input),
         input,
         quota,
         expires_on: expires_on.into(),
@@ -1986,16 +1985,20 @@ impl AnimaticBackend {
 impl AnimaticBackend {
     fn render_animatic(
         &mut self,
-        input: &RenderInput,
+        input: &JobInput,
         ctx: &OperationContext,
     ) -> Result<Vec<u8>, AnimaticError> {
-        if input.count != self.manifest.output_frames {
+        let declared_count = input.cinematic_fields().map(|clock| clock.count);
+        if declared_count != Some(self.manifest.output_frames) {
             return Err(AnimaticError::at(
                 crate::jobs::INVALID_INTENTION,
-                format!(
-                    "job input declares {} frames but the bound timeline covers {} output frames",
-                    input.count, self.manifest.output_frames
-                ),
+                match declared_count {
+                    Some(count) => format!(
+                        "job input declares {count} frames but the bound timeline covers {} output frames",
+                        self.manifest.output_frames
+                    ),
+                    None => "job input is not a cinematic frame-count declaration".to_string(),
+                },
                 "input.count",
                 "submit the intention built by animatic_intention for this timeline",
             ));
@@ -2058,7 +2061,7 @@ impl crate::jobs::RenderBackend for AnimaticBackend {
     }
     fn render(
         &mut self,
-        input: &RenderInput,
+        input: &JobInput,
         ctx: &OperationContext,
     ) -> Result<Vec<u8>, crate::jobs::JobError> {
         self.render_animatic(input, ctx)

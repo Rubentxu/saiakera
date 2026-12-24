@@ -2453,13 +2453,12 @@ impl LessonBackend {
         base_revision: impl Into<String>,
         expires_on: impl Into<String>,
     ) -> crate::jobs::JobIntention {
-        let input = crate::jobs::RenderInput {
-            seed: None,
+        let input = crate::jobs::JobInput::Cinematic(crate::jobs::CinematicInput {
             frame: 0,
             count: FRAMES,
             fps: 24,
             end_cm: 0,
-        };
+        });
         let mut intention = crate::headless_encode::encode_intention(
             project_id,
             owner,
@@ -2485,11 +2484,14 @@ impl crate::jobs::RenderBackend for LessonBackend {
     }
     fn render(
         &mut self,
-        input: &crate::jobs::RenderInput,
+        input: &crate::jobs::JobInput,
         ctx: &crate::operation::OperationContext,
     ) -> Result<Vec<u8>, crate::jobs::JobError> {
         use crate::vector::render::{FrameBuffer, VelloCpuDevice, render_plan};
-        if input.count != self.profile.frames || input.fps != self.profile.fps || input.frame != 0 {
+        let clock_ok = input.cinematic_fields().is_some_and(|clock| {
+            clock.count == self.profile.frames && clock.fps == self.profile.fps && clock.frame == 0
+        });
+        if !clock_ok {
             return Err(crate::jobs::JobError {
                 code: crate::jobs::INVALID_INTENTION,
                 message: "the lesson backend requires the full [0, 1440) @24fps input its profile declares".into(),

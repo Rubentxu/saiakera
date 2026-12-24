@@ -556,7 +556,7 @@ impl saiakera::rehearsal_exchange::CandidateExecutor for BytesExecutor {
 fn sai255_codemode_mid_session_produced_job_and_candidate() {
     use saiakera::budget::Amount;
     use saiakera::jobs::{
-        default_cap, FakeRenderer, JobGrant, JobIntention, JobStore, RenderInput,
+        CinematicInput, FakeRenderer, JobGrant, JobInput, JobIntention, JobStore, default_cap,
     };
     use saiakera::media_provenance::inspect_job_reference;
     use saiakera::operation::OperationContext;
@@ -594,13 +594,12 @@ fn sai255_codemode_mid_session_produced_job_and_candidate() {
 
     // The host produces a job DURING the guest session.
     let produce_job = |frame: u32, key: &str| {
-        let input = RenderInput {
+        let input = JobInput::Cinematic(CinematicInput {
             frame,
             count: 960,
             fps: 24,
             end_cm: 550,
-            seed: None,
-        };
+        });
         let intention = JobIntention {
             project_id: "project-sai255".to_string(),
             owner: "host-a".to_string(),
@@ -608,7 +607,7 @@ fn sai255_codemode_mid_session_produced_job_and_candidate() {
             base_revision: "revision-sai255".to_string(),
             backend: saiakera::jobs::FAKE_BACKEND.to_string(),
             input,
-            input_digest: saiakera::jobs::input_digest(&input),
+            input_digest: saiakera::jobs::job_input_digest(&input),
             quota: Amount {
                 amount_value: 1,
                 unit: "frames".to_string(),

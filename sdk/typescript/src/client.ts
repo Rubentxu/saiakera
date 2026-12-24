@@ -383,24 +383,58 @@ export interface JobAmount {
 }
 
 /**
- * Declared render input of a job: one view's clock coordinates
- * plus, on the generative (media) route only, the seed in its
- * own field (SAI-252).
+ * Evolved cinematic job input (SAI-260): one view's clock
+ * coordinates, nothing generative — a seed can never ride
+ * here.
  */
-export interface JobRenderInput {
-  /** Cinematic view-clock frame (0..=65535); no generative meaning. */
+export interface JobCinematicInput {
+  kind: "cinematic";
+  /** Cinematic view-clock frame (0..=65535). */
   frame: number;
   count: number;
   fps: number;
   endCm: number;
-  /**
-   * Generative seed (media route): 0..=65535 in v1, carried by
-   * its own field — never by `frame`. Absent on cinematic
-   * inputs and on legacy v1 media inputs, whose seed the media
-   * backend still reads from `frame`.
-   */
+}
+
+/**
+ * Evolved media job input (SAI-260): the generative parameters
+ * under their own names and units. No cinematic field is
+ * present: steps never travel as `count`, width never as
+ * `fps`, height never as `endCm`.
+ */
+export interface JobMediaInput {
+  kind: "media";
+  /** KSampler seed (0..=65535 in v1, its own field). */
+  seed: number;
+  /** Sampling steps. */
+  steps: number;
+  /** Width in pixels. */
+  widthPx: number;
+  /** Height in pixels. */
+  heightPx: number;
+}
+
+/**
+ * Legacy flat v1 job input, read back from stores saved
+ * before the union (SAI-260): the pre-SAI-252 form carries
+ * no seed (the media backend reads it from `frame` through
+ * the legacy adapter only); the SAI-252 form carries `seed`
+ * beside an untouched `frame`. No evolved route submits
+ * this shape as a new declaration.
+ */
+export interface JobLegacyInput {
+  frame: number;
+  count: number;
+  fps: number;
+  endCm: number;
   seed?: number;
 }
+
+/** Declared render input of a job: one discriminated union. */
+export type JobInput = JobCinematicInput | JobMediaInput | JobLegacyInput;
+
+/** Backward-compatible alias for the job input union. */
+export type JobRenderInput = JobInput;
 
 /** Durable rendered draft evidence (never a valid product alone). */
 export interface JobDraftView {
@@ -452,7 +486,7 @@ export interface JobStatusView {
   idempotencyKey: string;
   baseRevision: string;
   backend: string;
-  input: JobRenderInput;
+  input: JobInput;
   inputDigest: string;
   quota: JobAmount;
   expiresOn: string;
@@ -470,8 +504,8 @@ export interface JobSubmission {
   baseRevision: string;
   /** Local backend (`fake-render-v1` or `cpu-render-v1`). */
   backend: string;
-  /** Declared render input (one view). */
-  input: JobRenderInput;
+  /** Declared render input (one discriminated domain input). */
+  input: JobInput;
   /** Exact quota reserved against the store cap. */
   quota: JobAmount;
   /** Bounded artifact expiry (`AAAA-MM-DD`, inclusive). */
@@ -1445,19 +1479,55 @@ export class SaiakeraClient {
     submission: JobSubmission,
     options: JobCallOptions & { run?: boolean } = {},
   ): Promise<JobSubmitResult> {
-    // SAI-252: the generative seed field is refused whole,
-    // before any transport run, with the stable
+    // SAI-252/SAI-260: the generative seed field is refused
+    // whole, before any transport run, with the stable
     // `seed_out_of_range` code (Rust re-checks at parse).
-    const inputSeed = submission.input.seed;
-    if (
-      inputSeed !== undefined &&
-      (!Number.isSafeInteger(inputSeed) || inputSeed < 0 || BigInt(inputSeed) > EXECUTABLE_SEED_MAX)
-    ) {
-      throw new SaiakeraInputError(
-        "seed_out_of_range",
-        `seed ${String(inputSeed)} exceeds the v1 executable range 0..=65535 (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=65535 — nothing was sent`,
-        "seed",
-      );
+    // The flag set follows the declared domain exactly: a
+    // media input sends steps/width/height/seed and never a
+    // cinematic flag; a cinematic input sends the view clock
+    // and never a seed; a legacy flat input keeps the
+    // pre-union flag shape (the legacy adapter on the wire).
+    const input = submission.input;
+    const refuseSeed = (value: unknown): void => {
+      if (
+        value !== undefined &&
+        (!Number.isSafeInteger(value) ||
+          (value as number) < 0 ||
+          BigInt(value as number) > EXECUTABLE_SEED_MAX)
+      ) {
+        throw new SaiakeraInputError(
+          "seed_out_of_range",
+          `seed ${String(value)} exceeds the v1 executable range 0..=65535 (generative seed field); exact u64 seeds stay valid in graph authoring and validation, but submission needs a seed within 0..=65535 — nothing was sent`,
+          "seed",
+        );
+      }
+    };
+    let domainFlags: string[];
+    if ("kind" in input && input.kind === "media") {
+      refuseSeed(input.seed);
+      domainFlags = [
+        `--steps=${input.steps}`,
+        `--width=${input.widthPx}`,
+        `--height=${input.heightPx}`,
+        `--seed=${input.seed}`,
+      ];
+    } else if ("kind" in input && input.kind === "cinematic") {
+      domainFlags = [
+        `--frame=${input.frame}`,
+        `--count=${input.count}`,
+        `--fps=${input.fps}`,
+        `--end-cm=${input.endCm}`,
+      ];
+    } else {
+      const legacy = input as JobLegacyInput;
+      refuseSeed(legacy.seed);
+      domainFlags = [
+        `--frame=${legacy.frame}`,
+        `--count=${legacy.count}`,
+        `--fps=${legacy.fps}`,
+        `--end-cm=${legacy.endCm}`,
+        ...(legacy.seed === undefined ? [] : [`--seed=${legacy.seed}`]),
+      ];
     }
     const dir = this.#jobsDirOrThrow(options);
     const args = [
@@ -1467,11 +1537,7 @@ export class SaiakeraClient {
       `--backend=${submission.backend}`,
       `--base-revision=${submission.baseRevision}`,
       `--idempotency-key=${submission.idempotencyKey}`,
-      `--frame=${submission.input.frame}`,
-      `--count=${submission.input.count}`,
-      `--fps=${submission.input.fps}`,
-      `--end-cm=${submission.input.endCm}`,
-      ...(inputSeed === undefined ? [] : [`--seed=${inputSeed}`]),
+      ...domainFlags,
       `--quota=${submission.quota.amount}:${submission.quota.unit}`,
       `--expires=${submission.expiresOn}`,
       ...this.#jobCommonFlags(options),
@@ -2036,6 +2102,49 @@ export class SaiakeraClient {
  * break, never a rounded value. Absent stays absent (cinematic
  * and legacy media inputs).
  */
+function jobInputFromWire(inputRaw: Record<string, unknown>): JobInput {
+  // SAI-260: the tagged domain forms parse by kind; a flat
+  // object without one is the legacy v1 form, read exactly
+  // as before (seed beside frame, or seedless pre-252).
+  const kind = inputRaw["kind"];
+  if (kind === "cinematic") {
+    return {
+      kind: "cinematic",
+      frame: numberField(inputRaw, "frame", "job input"),
+      count: numberField(inputRaw, "count", "job input"),
+      fps: numberField(inputRaw, "fps", "job input"),
+      endCm: numberField(inputRaw, "end_cm", "job input"),
+    };
+  }
+  if (kind === "media") {
+    // The seed crosses exact: `protectBigIntegers` quotes it,
+    // so it arrives as decimal text, never as a bare number.
+    const seedExact = seedFromField(inputRaw["seed"]);
+    if (seedExact === undefined || seedExact > EXECUTABLE_SEED_MAX) {
+      throw new SaiakeraTransportError(
+        `job input seed ${String(inputRaw["seed"])} is outside the v1 executable range 0..=65535`,
+      );
+    }
+    return {
+      kind: "media",
+      seed: Number(seedExact),
+      steps: numberField(inputRaw, "steps", "job input"),
+      widthPx: numberField(inputRaw, "width_px", "job input"),
+      heightPx: numberField(inputRaw, "height_px", "job input"),
+    };
+  }
+  if (kind !== undefined) {
+    throw new SaiakeraTransportError(`job input declares unknown kind "${String(kind)}"`);
+  }
+  return {
+    frame: numberField(inputRaw, "frame", "job input"),
+    count: numberField(inputRaw, "count", "job input"),
+    fps: numberField(inputRaw, "fps", "job input"),
+    endCm: numberField(inputRaw, "end_cm", "job input"),
+    ...jobSeedFromWire(inputRaw["seed"]),
+  };
+}
+
 function jobSeedFromWire(value: unknown): { seed?: number } {
   if (value === undefined) return {};
   const exact = seedFromField(value);
@@ -2107,13 +2216,7 @@ function jobViewFromWire(value: Record<string, unknown>): JobStatusView {
     idempotencyKey: stringField(value, "idempotency_key", "job view"),
     baseRevision: stringField(value, "base_revision", "job view"),
     backend: stringField(value, "backend", "job view"),
-    input: {
-      frame: numberField(inputRaw, "frame", "job input"),
-      count: numberField(inputRaw, "count", "job input"),
-      fps: numberField(inputRaw, "fps", "job input"),
-      endCm: numberField(inputRaw, "end_cm", "job input"),
-      ...jobSeedFromWire(inputRaw["seed"]),
-    },
+    input: jobInputFromWire(inputRaw),
     inputDigest: stringField(value, "input_digest", "job view"),
     quota: jobAmountFromWire(quotaRaw, "job quota"),
     expiresOn: stringField(value, "expires_on", "job view"),

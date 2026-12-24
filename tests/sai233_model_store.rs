@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use saiakera::budget::Amount;
 use saiakera::jobs::{
-    JobGrant, JobIntention, JobStore, MaintenanceGrant, RenderInput, input_digest,
+    JobGrant, JobInput, JobIntention, JobStore, MaintenanceGrant, RenderInput, job_input_digest,
 };
 use saiakera::media_models::{
     ExternalModelRequest, MODEL_BUDGET_EXCEEDED, MODEL_DIGEST_MISMATCH, MODEL_DOWNLOAD_INTERRUPTED,
@@ -648,20 +648,22 @@ fn frames(value: u64) -> Amount {
 
 fn submit_comfy_job(store_dir: &Path, key: &str, expires_on: &str, submit_date: &str) {
     let jobs = JobStore::open(store_dir.to_path_buf(), "project-x", frames(1_000)).unwrap();
-    let input = RenderInput {
+    // A pre-union flat comfy job, as saved stores hold it: the
+    // lease fixture keeps the exact legacy form and digest.
+    let input = JobInput::Legacy(RenderInput {
         seed: None,
         frame: 1,
         count: 10,
         fps: 24,
         end_cm: 100,
-    };
+    });
     let intention = JobIntention {
         project_id: "project-x".to_string(),
         owner: "alice".to_string(),
         idempotency_key: key.to_string(),
         base_revision: "revision-x-v1".to_string(),
         backend: "comfy-image-v1+wf-aaaaaaaaaaaaaaaa-mt-bbbbbbbbbbbbbbbb".to_string(),
-        input_digest: input_digest(&input),
+        input_digest: job_input_digest(&input),
         input,
         quota: frames(10),
         expires_on: expires_on.to_string(),

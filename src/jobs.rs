@@ -503,13 +503,377 @@ pub fn input_digest(input: &RenderInput) -> String {
     blake3::hash(bytes.as_bytes()).to_hex().to_string()
 }
 
+/// Cinematic domain input (SAI-260): one view of the local
+/// scene under the view clock. This is the evolved cinematic
+/// contract — the same four view-clock coordinates the legacy
+/// flat [`RenderInput`] carried, with no generative field: a
+/// seed can never ride here, and a cinematic value can never
+/// be read as image parameters. Its digest is versioned by
+/// domain (see [`job_input_digest`]); legacy flat inputs keep
+/// their pre-union digests through [`JobInput::Legacy`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CinematicInput {
+    /// Frame index inside the declared count (`0..=65535`).
+    pub frame: u32,
+    /// Total frames of the declared clip.
+    pub count: u32,
+    /// Declared rate denominator unit (`fps` numerator over 1).
+    pub fps: u16,
+    /// Camera end in centimeters.
+    pub end_cm: u16,
+}
+
+impl CinematicInput {
+    fn validate(&self, path: &str) -> Result<(), JobError> {
+        if self.frame > u32::from(u16::MAX) || self.count > u32::from(u16::MAX) {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "frame and count must fit the v1 view clock (0..=65535)",
+                format!("{path}.frame"),
+            ));
+        }
+        if self.count == 0 {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "count cannot be zero: the view clock needs at least one frame",
+                format!("{path}.count"),
+            ));
+        }
+        if self.fps == 0 {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "fps cannot be zero",
+                format!("{path}.fps"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Media (generative image) domain input (SAI-260): the
+/// parameters live under their own names and units — a
+/// sampling step count, pixel dimensions, and the dedicated
+/// generative seed — never under cinematic view-clock names.
+/// No field here is a frame, a frame rate or a camera
+/// position, and no cinematic field carries generative
+/// meaning on this route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaInput {
+    /// KSampler seed (`0..=65535` in v1, owned by
+    /// [`ExecutableSeed`]; over-bound values refuse whole at
+    /// validation, never truncated).
+    pub seed: ExecutableSeed,
+    /// Sampling steps (`1..=`; zero refuses).
+    pub steps: u32,
+    /// Width in pixels (`16..=8192`).
+    pub width_px: u16,
+    /// Height in pixels (`16..=8192`).
+    pub height_px: u16,
+}
+
+impl MediaInput {
+    fn validate(&self, path: &str) -> Result<(), JobError> {
+        if self.seed.get() > ExecutableSeed::MAX {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                format!(
+                    "seed {} exceeds the v1 executable range 0..=65535 (generative seed field); \
+                     exact u64 seeds stay valid in graph authoring and validation, but \
+                     submission needs a seed within 0..=65535 — nothing was submitted",
+                    self.seed.get()
+                ),
+                format!("{path}.seed"),
+            ));
+        }
+        if self.steps == 0 {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "steps cannot be zero",
+                format!("{path}.steps"),
+            ));
+        }
+        if !(16..=8192).contains(&u32::from(self.width_px))
+            || !(16..=8192).contains(&u32::from(self.height_px))
+        {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "width_px and height_px must be within 16..=8192 pixels",
+                format!("{path}.width_px"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The discriminated job input (SAI-260): one job manager,
+/// two domain contracts, plus the legacy reading.
+///
+/// - [`JobInput::Cinematic`] is the evolved cinematic route:
+///   view-clock coordinates only, semantically unchanged.
+/// - [`JobInput::Media`] is the evolved media route: image
+///   parameters under their own names/units; it never writes
+///   `count`/`fps`/`end_cm` (or `frame`) with generative
+///   meaning.
+/// - [`JobInput::Legacy`] is the flat v1 wire/store form
+///   ([`RenderInput`], including pre-SAI-252 frame-seeded
+///   inputs and SAI-252 seed-field inputs). It is read for
+///   compatibility only: no evolved route constructs it, and
+///   interpreting a legacy media value (seed from `frame`,
+///   steps from `count`, …) happens exclusively in the media
+///   legacy adapter (`media_comfy::ImageParams::from_legacy_input`).
+///
+/// Wire form: cinematic and media inputs are internally
+/// tagged (`{"kind":"cinematic",…}` / `{"kind":"media",…}`);
+/// a legacy input keeps its exact flat shape (no `kind`), so
+/// stores and views written before this union round-trip
+/// byte-for-byte at the value level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobInput {
+    /// Evolved cinematic input (view clock only).
+    Cinematic(CinematicInput),
+    /// Evolved media input (generative parameters only).
+    Media(MediaInput),
+    /// Legacy flat v1 input, read-only compatibility form.
+    Legacy(RenderInput),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CinematicWire {
+    #[serde(rename = "kind")]
+    _kind: CinematicKind,
+    frame: u32,
+    count: u32,
+    fps: u16,
+    end_cm: u16,
+}
+
+#[derive(Deserialize)]
+enum CinematicKind {
+    #[serde(rename = "cinematic")]
+    Cinematic,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaWire {
+    #[serde(rename = "kind")]
+    _kind: MediaKind,
+    seed: ExecutableSeed,
+    steps: u32,
+    width_px: u16,
+    height_px: u16,
+}
+
+#[derive(Deserialize)]
+enum MediaKind {
+    #[serde(rename = "media")]
+    Media,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum JobInputWire {
+    Cinematic(CinematicWire),
+    Media(MediaWire),
+    Legacy(RenderInput),
+}
+
+impl Serialize for JobInput {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            JobInput::Cinematic(input) => {
+                let mut map = serializer.serialize_map(Some(5))?;
+                map.serialize_entry("kind", "cinematic")?;
+                map.serialize_entry("frame", &input.frame)?;
+                map.serialize_entry("count", &input.count)?;
+                map.serialize_entry("fps", &input.fps)?;
+                map.serialize_entry("end_cm", &input.end_cm)?;
+                map.end()
+            }
+            JobInput::Media(input) => {
+                let mut map = serializer.serialize_map(Some(5))?;
+                map.serialize_entry("kind", "media")?;
+                map.serialize_entry("seed", &input.seed.get())?;
+                map.serialize_entry("steps", &input.steps)?;
+                map.serialize_entry("width_px", &input.width_px)?;
+                map.serialize_entry("height_px", &input.height_px)?;
+                map.end()
+            }
+            JobInput::Legacy(input) => input.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for JobInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match JobInputWire::deserialize(deserializer)? {
+            JobInputWire::Cinematic(wire) => Ok(JobInput::Cinematic(CinematicInput {
+                frame: wire.frame,
+                count: wire.count,
+                fps: wire.fps,
+                end_cm: wire.end_cm,
+            })),
+            JobInputWire::Media(wire) => Ok(JobInput::Media(MediaInput {
+                seed: wire.seed,
+                steps: wire.steps,
+                width_px: wire.width_px,
+                height_px: wire.height_px,
+            })),
+            JobInputWire::Legacy(input) => Ok(JobInput::Legacy(input)),
+        }
+    }
+}
+
+impl JsonSchema for JobInput {
+    fn inline_schema() -> bool {
+        true
+    }
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("JobInput")
+    }
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        fn tagged(schema: Schema, kind: &str) -> serde_json::Value {
+            let mut value = schema.to_value();
+            if let Some(object) = value.as_object_mut() {
+                if let Some(properties) =
+                    object.get_mut("properties").and_then(|p| p.as_object_mut())
+                {
+                    properties.insert(
+                        "kind".to_string(),
+                        serde_json::json!({"const": kind, "type": "string"}),
+                    );
+                }
+                match object.get_mut("required").and_then(|r| r.as_array_mut()) {
+                    Some(required) => required.insert(0, serde_json::json!("kind")),
+                    None => {
+                        object.insert("required".to_string(), serde_json::json!(["kind"]));
+                    }
+                }
+            }
+            value
+        }
+        serde_json::from_value(serde_json::json!({
+            "oneOf": [
+                tagged(CinematicInput::json_schema(generator), "cinematic"),
+                tagged(MediaInput::json_schema(generator), "media"),
+                RenderInput::json_schema(generator).to_value(),
+            ]
+        }))
+        .expect("the job input union schema is a valid schema")
+    }
+}
+
+impl JobInput {
+    /// Validates the input under its own domain's rules and
+    /// path vocabulary (`{path}.frame` cinematic, `{path}.seed`/
+    /// `{path}.steps`/`{path}.width_px` media, the unchanged
+    /// legacy paths for [`JobInput::Legacy`]).
+    pub fn validate(&self, path: &str) -> Result<(), JobError> {
+        match self {
+            JobInput::Cinematic(input) => input.validate(path),
+            JobInput::Media(input) => input.validate(path),
+            JobInput::Legacy(input) => input.validate(path),
+        }
+    }
+
+    /// Blake3 of this input's canonical form (see
+    /// [`job_input_digest`]).
+    pub fn digest(&self) -> String {
+        job_input_digest(self)
+    }
+
+    /// The cinematic payload, when this input is cinematic.
+    pub fn as_cinematic(&self) -> Option<&CinematicInput> {
+        match self {
+            JobInput::Cinematic(input) => Some(input),
+            JobInput::Media(_) | JobInput::Legacy(_) => None,
+        }
+    }
+
+    /// The media payload, when this input is media.
+    pub fn as_media(&self) -> Option<&MediaInput> {
+        match self {
+            JobInput::Media(input) => Some(input),
+            JobInput::Cinematic(_) | JobInput::Legacy(_) => None,
+        }
+    }
+
+    /// The legacy flat payload, when this input was read from
+    /// the v1 flat form.
+    pub fn as_legacy(&self) -> Option<&RenderInput> {
+        match self {
+            JobInput::Legacy(input) => Some(input),
+            JobInput::Cinematic(_) | JobInput::Media(_) => None,
+        }
+    }
+
+    /// The view-clock coordinates this input declares, for
+    /// cinematic backends: the cinematic payload itself, or
+    /// the flat coordinates of a legacy input (its seed, if
+    /// any, carries no view meaning and is dropped here, as
+    /// the pre-union cpu renderer already ignored it). A media
+    /// input declares no view clock and yields `None`.
+    pub fn cinematic_fields(&self) -> Option<CinematicInput> {
+        match self {
+            JobInput::Cinematic(input) => Some(*input),
+            JobInput::Legacy(input) => Some(CinematicInput {
+                frame: input.frame,
+                count: input.count,
+                fps: input.fps,
+                end_cm: input.end_cm,
+            }),
+            JobInput::Media(_) => None,
+        }
+    }
+}
+
+/// Blake3 (lowercase hex) of a job input's canonical form.
+///
+/// Legacy inputs keep the exact pre-union digest
+/// ([`input_digest`], SAI-252 property included: the `seed`
+/// key joins only when present), so saved stores verify and
+/// resume unchanged. Cinematic and media inputs digest under
+/// their own explicit versioned canonical forms
+/// (`{"domain":"cinematic","v":1,…}` /
+/// `{"domain":"media","v":1,…}`), which cannot collide with
+/// the legacy flat form or with each other: the same field
+/// values submitted through different domains bind different
+/// jobs.
+pub fn job_input_digest(input: &JobInput) -> String {
+    let canonical = match input {
+        JobInput::Legacy(legacy) => return input_digest(legacy),
+        JobInput::Cinematic(c) => serde_json::json!({
+            "domain": "cinematic",
+            "v": 1,
+            "frame": c.frame,
+            "count": c.count,
+            "fps": c.fps,
+            "end_cm": c.end_cm,
+        }),
+        JobInput::Media(m) => serde_json::json!({
+            "domain": "media",
+            "v": 1,
+            "seed": m.seed.get(),
+            "steps": m.steps,
+            "width_px": m.width_px,
+            "height_px": m.height_px,
+        }),
+    };
+    let bytes = canonical.to_string();
+    blake3::hash(bytes.as_bytes()).to_hex().to_string()
+}
+
 /// The exact intention a submission stays bound to. Any change
 /// to a bound field (base revision, backend, input digest,
 /// quota, owner, project) under a reused idempotency key is a
 /// conflict; `expires_on` is the artifact handle's bounded
 /// expiry and is not part of the identity (the first
 /// submission's date wins on a replay). `input_digest` must be
-/// [`input_digest`] of `input`.
+/// [`job_input_digest`] of `input`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobIntention {
@@ -524,9 +888,13 @@ pub struct JobIntention {
     pub base_revision: String,
     /// Backend name (`fake-render-v1`, `cpu-render-v1`, …).
     pub backend: String,
-    /// Declared render input.
-    pub input: RenderInput,
-    /// Blake3 of the canonical input (see [`input_digest`]).
+    /// Declared render input: the discriminated domain
+    /// contract (SAI-260), or the legacy flat form when read
+    /// back from a v1 store.
+    pub input: JobInput,
+    /// Blake3 of the canonical input (see [`job_input_digest`];
+    /// for [`JobInput::Legacy`] this is exactly the pre-union
+    /// [`input_digest`]).
     pub input_digest: String,
     /// Exact quota reserved against the store cap, with unit.
     pub quota: Amount,
@@ -712,7 +1080,7 @@ fn validate_intention(intention: &JobIntention) -> Result<(), JobError> {
             format!("{path}.input_digest"),
         ));
     }
-    if intention.input_digest != input_digest(&intention.input) {
+    if intention.input_digest != job_input_digest(&intention.input) {
         return Err(JobError::with_path(
             INVALID_INTENTION,
             "input_digest does not correspond to the declared input",
@@ -1010,8 +1378,10 @@ pub struct JobView {
     pub base_revision: String,
     /// Declared backend name.
     pub backend: String,
-    /// Declared render input.
-    pub input: RenderInput,
+    /// Declared render input (discriminated domain contract,
+    /// SAI-260; legacy flat form for jobs read back from v1
+    /// stores).
+    pub input: JobInput,
     /// Bound input digest.
     pub input_digest: String,
     /// Reserved quota with unit.
@@ -1081,7 +1451,7 @@ pub trait RenderBackend {
     /// Declared backend name, bound into the intention.
     fn name(&self) -> &str;
     /// Render the complete artifact bytes for `input`.
-    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError>;
+    fn render(&mut self, input: &JobInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError>;
 }
 
 /// Deterministic fake renderer (`fake-render-v1`): expands the
@@ -1097,9 +1467,9 @@ impl RenderBackend for FakeRenderer {
     fn name(&self) -> &str {
         FAKE_BACKEND
     }
-    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+    fn render(&mut self, input: &JobInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
         ctx.charge(1)?;
-        let seed = input_digest(input);
+        let seed = job_input_digest(input);
         let mut bytes = Vec::with_capacity(8192);
         let mut counter = 0u32;
         while bytes.len() < 8192 {
@@ -1125,14 +1495,21 @@ impl RenderBackend for CpuRenderer {
     fn name(&self) -> &str {
         CPU_BACKEND
     }
-    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+    fn render(&mut self, input: &JobInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+        let Some(clock) = input.cinematic_fields() else {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "cpu-render-v1 requires a cinematic input (a view clock); a media input declares generative parameters, not a view",
+                "input.kind",
+            ));
+        };
         let pixels = (crate::scene::W * crate::scene::H) as u64;
         ctx.charge_work(crate::operation::WorkUnits::pixels(pixels))?;
         let view = crate::scene::View::new(
-            input.frame as u16,
-            input.count as u16,
-            input.fps,
-            input.end_cm,
+            clock.frame as u16,
+            clock.count as u16,
+            clock.fps,
+            clock.end_cm,
         );
         Ok(crate::render::rgb(&view))
     }
@@ -2759,13 +3136,12 @@ mod tests {
     const PROFILE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
     fn intention(backend: String) -> JobIntention {
-        let input = RenderInput {
-            seed: None,
+        let input = JobInput::Cinematic(CinematicInput {
             frame: 72,
             count: 960,
             fps: 24,
             end_cm: 550,
-        };
+        });
         JobIntention {
             project_id: "project-puerto".to_string(),
             owner: "alice".to_string(),
@@ -2773,7 +3149,7 @@ mod tests {
             base_revision: "revision-puerto-v1".to_string(),
             backend,
             input,
-            input_digest: input_digest(&input),
+            input_digest: job_input_digest(&input),
             quota: Amount {
                 amount_value: 120,
                 unit: "frames".to_string(),
@@ -2902,6 +3278,164 @@ mod tests {
             .validate("intencion.input")
             .expect_err("frame bound still refuses");
         assert_eq!(err.path.as_deref(), Some("intencion.input.frame"));
+    }
+
+    /// SAI-260: the flat v1 forms (pre-SAI-252 without a seed
+    /// key, and the SAI-252 form with one) read as
+    /// [`JobInput::Legacy`] with digests byte-identical to the
+    /// pre-union [`input_digest`], and serialize back flat.
+    #[test]
+    fn legacy_flat_inputs_keep_byte_identical_digests() {
+        for (wire, seed_key) in [
+            (r#"{"frame":42,"count":20,"fps":512,"end_cm":512}"#, None),
+            (
+                r#"{"frame":24,"count":20,"fps":512,"end_cm":512,"seed":65535}"#,
+                Some(65_535u64),
+            ),
+        ] {
+            let input: JobInput = serde_json::from_str(wire).expect("legacy flat reads");
+            let legacy = input.as_legacy().expect("flat form is the legacy variant");
+            let mut canonical = serde_json::json!({
+                "frame": legacy.frame,
+                "count": legacy.count,
+                "fps": legacy.fps,
+                "end_cm": legacy.end_cm,
+            });
+            if let Some(seed) = legacy.seed {
+                canonical["seed"] = serde_json::json!(seed.get());
+            }
+            let expected = blake3::hash(canonical.to_string().as_bytes())
+                .to_hex()
+                .to_string();
+            assert_eq!(
+                job_input_digest(&input),
+                expected,
+                "legacy digest unchanged"
+            );
+            assert_eq!(input.digest(), input_digest(legacy));
+            let back: serde_json::Value = serde_json::from_str(wire).expect("fixture parses");
+            assert_eq!(
+                serde_json::to_value(input).expect("legacy serializes"),
+                back,
+                "legacy wire shape round-trips flat, no kind tag"
+            );
+            assert_eq!(legacy.seed.map(|s| s.get()), seed_key);
+        }
+    }
+
+    /// SAI-260: cinematic and media inputs carry their own
+    /// tagged wire forms, own-name fields and own versioned
+    /// digests that collide neither with legacy nor with each
+    /// other.
+    #[test]
+    fn cinematic_and_media_inputs_are_domain_differentiated() {
+        let cinematic = JobInput::Cinematic(CinematicInput {
+            frame: 42,
+            count: 20,
+            fps: 512,
+            end_cm: 512,
+        });
+        let wire = serde_json::to_string(&cinematic).expect("cinematic serializes");
+        let value: serde_json::Value = serde_json::from_str(&wire).expect("wire parses");
+        assert_eq!(value["kind"], "cinematic");
+        assert!(value.get("seed").is_none() && value.get("steps").is_none());
+        let back: JobInput = serde_json::from_str(&wire).expect("cinematic reads back");
+        assert_eq!(back, cinematic);
+        let expected = blake3::hash(
+            r#"{"count":20,"domain":"cinematic","end_cm":512,"fps":512,"frame":42,"v":1}"#
+                .as_bytes(),
+        )
+        .to_hex()
+        .to_string();
+        assert_eq!(job_input_digest(&cinematic), expected);
+        let legacy_same_fields: JobInput =
+            serde_json::from_str(r#"{"frame":42,"count":20,"fps":512,"end_cm":512}"#)
+                .expect("legacy reads");
+        assert_ne!(
+            job_input_digest(&cinematic),
+            job_input_digest(&legacy_same_fields),
+            "evolved cinematic never collides with legacy flat"
+        );
+
+        let media = JobInput::Media(MediaInput {
+            seed: ExecutableSeed::new(42).expect("seed inside"),
+            steps: 20,
+            width_px: 512,
+            height_px: 512,
+        });
+        let wire = serde_json::to_string(&media).expect("media serializes");
+        let value: serde_json::Value = serde_json::from_str(&wire).expect("wire parses");
+        assert_eq!(value["kind"], "media");
+        for cinematic_key in ["frame", "count", "fps", "end_cm"] {
+            assert!(
+                value.get(cinematic_key).is_none(),
+                "media wire carries no {cinematic_key}: {wire}"
+            );
+        }
+        let back: JobInput = serde_json::from_str(&wire).expect("media reads back");
+        assert_eq!(back, media);
+        let expected = blake3::hash(
+            r#"{"domain":"media","height_px":512,"seed":42,"steps":20,"v":1,"width_px":512}"#
+                .as_bytes(),
+        )
+        .to_hex()
+        .to_string();
+        assert_eq!(job_input_digest(&media), expected);
+        assert_ne!(
+            job_input_digest(&media),
+            job_input_digest(&cinematic),
+            "same numbers, different domain, different job"
+        );
+    }
+
+    /// SAI-260: each domain validates under its own field
+    /// names/paths; unknown or cross-domain fields refuse.
+    #[test]
+    fn domain_inputs_validate_under_their_own_names() {
+        let media = |seed: u64, steps: u32, width_px: u16| {
+            JobInput::Media(MediaInput {
+                seed: ExecutableSeed(seed),
+                steps,
+                width_px,
+                height_px: 512,
+            })
+        };
+        let err = media(42, 0, 512)
+            .validate("intencion.input")
+            .expect_err("zero steps refuses");
+        assert_eq!(err.path.as_deref(), Some("intencion.input.steps"));
+        let err = media(42, 20, 15)
+            .validate("intencion.input")
+            .expect_err("width below the pixel bound refuses");
+        assert_eq!(err.path.as_deref(), Some("intencion.input.width_px"));
+        let err = media(65_536, 20, 512)
+            .validate("intencion.input")
+            .expect_err("over-bound media seed refuses whole");
+        assert_eq!(err.path.as_deref(), Some("intencion.input.seed"));
+        assert!(err.message.contains("seed 65536 exceeds"));
+
+        let cinematic = JobInput::Cinematic(CinematicInput {
+            frame: 0,
+            count: 0,
+            fps: 24,
+            end_cm: 550,
+        });
+        let err = cinematic
+            .validate("intencion.input")
+            .expect_err("zero count refuses");
+        assert_eq!(err.path.as_deref(), Some("intencion.input.count"));
+
+        for wire in [
+            r#"{"kind":"cinematic","frame":1,"count":2,"fps":24,"end_cm":550,"seed":42}"#,
+            r#"{"kind":"media","seed":42,"steps":20,"width_px":512,"height_px":512,"frame":42}"#,
+            r#"{"kind":"bogus","frame":42,"count":20,"fps":512,"end_cm":512}"#,
+            r#"{"frame":42,"count":20,"fps":512,"end_cm":512,"steps":20}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<JobInput>(wire).is_err(),
+                "cross-domain or unknown wire refuses: {wire}"
+            );
+        }
     }
 
     /// SAI-214: a bound backend name mints and parses back,

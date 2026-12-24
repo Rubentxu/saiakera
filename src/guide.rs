@@ -8025,8 +8025,9 @@ mod tests {
     #[test]
     fn sai216_apply_job_interleave_and_offline_rollback() {
         use crate::jobs::{
-            FAKE_BACKEND, JobGrant, JobIntention, JobStore, RenderInput, backend_by_name,
-            provider_binding_of_backend, provider_bound_backend_name, verify_receipt,
+            CinematicInput, FAKE_BACKEND, JobGrant, JobInput, JobIntention, JobStore,
+            backend_by_name, provider_binding_of_backend, provider_bound_backend_name,
+            verify_receipt,
         };
         let Some(fx) = sai215_fixture("sai216-apply", None) else {
             eprintln!("NOT_RUN sai216_apply: no real pair");
@@ -8042,20 +8043,18 @@ mod tests {
             idempotency_key: key.to_string(),
             base_revision: "revision-sai216-v1".to_string(),
             backend,
-            input: RenderInput {
-                seed: None,
-                frame: 0,
-                count: 12,
-                fps: 24,
-                end_cm: 100,
-            },
-            input_digest: crate::jobs::input_digest(&RenderInput {
-                seed: None,
+            input: JobInput::Cinematic(CinematicInput {
                 frame: 0,
                 count: 12,
                 fps: 24,
                 end_cm: 100,
             }),
+            input_digest: crate::jobs::job_input_digest(&JobInput::Cinematic(CinematicInput {
+                frame: 0,
+                count: 12,
+                fps: 24,
+                end_cm: 100,
+            })),
             quota: crate::budget::Amount {
                 amount_value: 100,
                 unit: "frames".to_string(),
@@ -8402,8 +8401,8 @@ mod tests {
     #[test]
     fn sai217_shared_version_unreachable_lease_then_remove_and_restore() {
         use crate::jobs::{
-            FAKE_BACKEND, JobGrant, JobIntention, JobStore, RenderInput, backend_by_name,
-            provider_bound_backend_name,
+            CinematicInput, FAKE_BACKEND, JobGrant, JobInput, JobIntention, JobStore,
+            backend_by_name, provider_bound_backend_name,
         };
         let Some(fx) = sai215_fixture("sai217-first", None) else {
             eprintln!("NOT_RUN sai217_first: no real ffmpeg/ffprobe on PATH");
@@ -8436,20 +8435,18 @@ mod tests {
             idempotency_key: key.to_string(),
             base_revision: revision.to_string(),
             backend,
-            input: RenderInput {
-                seed: None,
-                frame: 0,
-                count: 12,
-                fps: 24,
-                end_cm: 100,
-            },
-            input_digest: crate::jobs::input_digest(&RenderInput {
-                seed: None,
+            input: JobInput::Cinematic(CinematicInput {
                 frame: 0,
                 count: 12,
                 fps: 24,
                 end_cm: 100,
             }),
+            input_digest: crate::jobs::job_input_digest(&JobInput::Cinematic(CinematicInput {
+                frame: 0,
+                count: 12,
+                fps: 24,
+                end_cm: 100,
+            })),
             quota: crate::budget::Amount {
                 amount_value: 100,
                 unit: "frames".to_string(),

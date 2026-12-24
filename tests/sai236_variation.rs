@@ -455,7 +455,7 @@ fn derivation_is_immutable_deterministic_and_bounded() {
     assert_eq!(intention.backend, base.backend_name());
     assert_eq!(
         intention.input_digest,
-        saiakera::jobs::input_digest(&seed_var.params.to_input())
+        saiakera::jobs::job_input_digest(&seed_var.params.to_job_input())
     );
 
     // Batch bounds and duplicates.

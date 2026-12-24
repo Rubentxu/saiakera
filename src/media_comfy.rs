@@ -61,15 +61,18 @@
 //! `comfy-image-v1+wf-<16>-mt-<16>` (workflow and material
 //! fingerprints, the SAI-214 precedent) so a changed prompt,
 //! model or template is a different job while the input
-//! digest proves the unchanged parameters. The declared
-//! [`crate::jobs::RenderInput`] carries the image parameters
-//! for this backend: since SAI-252 the generative seed rides
-//! its own field (`seed`, `0..=65535` in v1, the SAI-245 bound
-//! now owned by the seed field) while `frame` stays a pure
-//! view-clock coordinate with no generative meaning;
-//! `count`=steps, `fps`=width, `end_cm`=height. Inputs written
-//! before SAI-252 have no seed field and keep the legacy
-//! reading `seed <- frame` in this backend only. Prompt material that cannot
+//! digest proves the unchanged parameters. Since SAI-260 the
+//! declared [`crate::jobs::JobInput::Media`] carries the image
+//! parameters for this backend under their own names
+//! (`seed` — `0..=65535` in v1, the SAI-245 bound owned by the
+//! seed field — `steps`, `width_px`, `height_px`); no
+//! cinematic field carries generative meaning on this route.
+//! Flat v1 inputs written before the union (with or without
+//! the SAI-252 seed field) keep their legacy reading —
+//! `seed <- frame`, `count`=steps, `fps`=width,
+//! `end_cm`=height — exclusively in the legacy adapter
+//! [`ImageParams::from_legacy_input`], so saved stores still
+//! verify and resume. Prompt material that cannot
 //! live in the input (prompt and negative text, checkpoint
 //! name, cfg) binds through the fingerprints above and is
 //! persisted beside the store (the comfy sidecar) so a resume
@@ -156,8 +159,8 @@
 //! each variation is an independent job, and affinity is a
 //! measured label on its evidence, never a sharing channel.
 use crate::jobs::{
-    ExecPoint, JobError, JobGrant, JobIntention, JobStore, OUTCOME_UNKNOWN, RenderBackend,
-    RenderInput, SubmitOutcome, input_digest,
+    ExecPoint, JobError, JobGrant, JobInput, JobIntention, JobStore, MediaInput, OUTCOME_UNKNOWN,
+    RenderBackend, RenderInput, SubmitOutcome, job_input_digest,
 };
 use crate::operation::{OperationContext, WorkUnits};
 use schemars::JsonSchema;
@@ -493,8 +496,9 @@ pub struct ImageParams {
 /// The stable over-bound seed refusal (SAI-245, wording owned
 /// by the SAI-252 seed field): whole value named, exact-graph
 /// alternative stated, nothing submitted. Shared by
-/// [`ImageParams::from_input`] (values past `u32`) and
-/// validation, so every execution seam refuses identically.
+/// [`ImageParams::from_job_input`] and the legacy adapter
+/// (values past `u32`) and validation, so every execution
+/// seam refuses identically.
 fn seed_bound_error(value: u64) -> JobError {
     JobError {
         code: crate::jobs::INVALID_INTENTION,
@@ -508,33 +512,74 @@ fn seed_bound_error(value: u64) -> JobError {
 }
 
 impl ImageParams {
-    /// The shared job input carrying these parameters. The
-    /// seed travels in the input's dedicated seed field
-    /// (SAI-252); `frame` is the neutral view-clock origin and
-    /// carries no generative meaning on this route. The raw
-    /// seed value is carried unchecked, exactly as before, so
-    /// validation at submission still refuses an over-bound
-    /// seed whole with its stable diagnostic.
-    pub fn to_input(self) -> RenderInput {
-        RenderInput {
-            frame: 0,
-            count: self.steps,
-            fps: self.width,
-            end_cm: self.height,
-            seed: Some(crate::jobs::ExecutableSeed(u64::from(self.seed))),
+    /// The evolved job input carrying these parameters
+    /// (SAI-260): a [`JobInput::Media`] under the parameters'
+    /// own names and units (`seed`, `steps`, `width_px`,
+    /// `height_px`). No cinematic field is written: there is
+    /// no `frame=0` placeholder and no `count`/`fps`/`end_cm`
+    /// carrying steps or pixels. The raw seed value is
+    /// carried unchecked, exactly as before, so validation at
+    /// submission still refuses an over-bound seed whole with
+    /// its stable diagnostic.
+    pub fn to_job_input(self) -> JobInput {
+        JobInput::Media(MediaInput {
+            seed: crate::jobs::ExecutableSeed(u64::from(self.seed)),
+            steps: self.steps,
+            width_px: self.width,
+            height_px: self.height,
+        })
+    }
+
+    /// Reads the parameters back from an evolved media job
+    /// input, field by own name, re-running the shared bounds
+    /// validation. A legacy flat input is delegated to the
+    /// legacy adapter ([`Self::from_legacy_input`]) — the only
+    /// place the v1 aliasing is interpreted. A cinematic
+    /// input declares no image parameters and refuses.
+    ///
+    /// # Errors
+    /// [`crate::jobs::INVALID_INTENTION`] when the input is
+    /// cinematic, a field cannot be an image parameter (zero
+    /// steps or size) or the seed exceeds the v1 executable
+    /// range.
+    pub fn from_job_input(input: &JobInput) -> Result<Self, JobError> {
+        match input {
+            JobInput::Media(media) => {
+                let seed_value = media.seed.get();
+                let seed = u32::try_from(seed_value).map_err(|_| seed_bound_error(seed_value))?;
+                let params = Self {
+                    seed,
+                    steps: media.steps,
+                    width: media.width_px,
+                    height: media.height_px,
+                };
+                params.validate()?;
+                Ok(params)
+            }
+            JobInput::Legacy(legacy) => Self::from_legacy_input(legacy),
+            JobInput::Cinematic(_) => Err(JobError {
+                code: crate::jobs::INVALID_INTENTION,
+                message: "a cinematic job input declares no image parameters (seed/steps/width_px/height_px); the comfy backend requires a media input".to_string(),
+                path: Some("input.kind".to_string()),
+            }),
         }
     }
 
-    /// Reads the parameters back from a bound job input. The
-    /// seed comes from the dedicated seed field when present;
-    /// legacy v1 inputs without it keep the documented reading
-    /// `seed <- frame` (this backend only).
+    /// Legacy adapter (SAI-260): reads the parameters from a
+    /// flat v1 job input, the only surviving interpretation
+    /// of the old aliasing — steps from `count`, width from
+    /// `fps`, height from `end_cm`, and the seed from the
+    /// dedicated seed field when present, otherwise `seed <-
+    /// frame` (pre-SAI-252 inputs, this backend only). No
+    /// evolved route writes this form; it exists so stores
+    /// saved before the union still verify, resume and render
+    /// byte-identically (legacy digests are unchanged).
     ///
     /// # Errors
     /// [`crate::jobs::INVALID_INTENTION`] when a field cannot
     /// be an image parameter (zero steps or size) or the seed
     /// exceeds the v1 executable range.
-    pub fn from_input(input: &RenderInput) -> Result<Self, JobError> {
+    pub fn from_legacy_input(input: &RenderInput) -> Result<Self, JobError> {
         let seed_value = input.generative_seed();
         let seed = u32::try_from(seed_value).map_err(|_| seed_bound_error(seed_value))?;
         let params = Self {
@@ -547,7 +592,7 @@ impl ImageParams {
         Ok(params)
     }
 
-    fn validate(self) -> Result<(), JobError> {
+    pub(crate) fn validate(self) -> Result<(), JobError> {
         let bad = |message: &str| JobError {
             code: crate::jobs::INVALID_INTENTION,
             message: message.to_string(),
@@ -739,13 +784,13 @@ impl ComfyImageMaterial {
     /// same workflow, material and parameters always present
     /// the same id, which is what makes search-before-submit
     /// reconciliation possible across processes.
-    pub fn client_id(&self, input: &RenderInput) -> String {
+    pub fn client_id(&self, input: &JobInput) -> String {
         blake3_hex(
             format!(
                 "saiakera-comfy-v1:{}:{}:{}",
                 self.workflow_digest(),
                 self.fingerprint(),
-                input_digest(input)
+                job_input_digest(input)
             )
             .as_bytes(),
         )
@@ -805,14 +850,15 @@ impl ComfyImageMaterial {
         quota: crate::budget::Amount,
         expires_on: impl Into<String>,
     ) -> JobIntention {
+        let input = params.to_job_input();
         JobIntention {
             project_id: project_id.into(),
             owner: owner.into(),
             idempotency_key: idempotency_key.into(),
             base_revision: self.base_revision(),
             backend: self.backend_name(),
-            input: params.to_input(),
-            input_digest: input_digest(&params.to_input()),
+            input_digest: job_input_digest(&input),
+            input,
             quota,
             expires_on: expires_on.into(),
         }
@@ -5867,9 +5913,9 @@ impl RenderBackend for ComfyRenderer {
         &self.backend
     }
 
-    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+    fn render(&mut self, input: &JobInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
         let started = Instant::now();
-        let params = ImageParams::from_input(input)?;
+        let params = ImageParams::from_job_input(input)?;
         self.material.validate()?;
         let graph = self.material.bind(params)?;
         let graph_canonical = canonical_json(&graph);
@@ -6417,7 +6463,7 @@ pub fn derive_variation(
             ParamOverride::Model(value) => material.model = value.clone(),
         }
     }
-    ImageParams::from_input(&params.to_input()).map_err(|error| {
+    params.validate().map_err(|error| {
         variation_err(
             format!("variation parameters are invalid: {}", error.message),
             Some("variation.params"),
@@ -7443,7 +7489,7 @@ mod tests {
     fn params_roundtrip_through_the_shared_input() {
         let p = params();
         assert_eq!(
-            ImageParams::from_input(&p.to_input()).expect("roundtrip"),
+            ImageParams::from_job_input(&p.to_job_input()).expect("roundtrip"),
             p
         );
         let zero = RenderInput {
@@ -7453,7 +7499,7 @@ mod tests {
             fps: 512,
             end_cm: 512,
         };
-        assert!(ImageParams::from_input(&zero).is_err());
+        assert!(ImageParams::from_legacy_input(&zero).is_err());
     }
 
     #[test]
@@ -7466,13 +7512,13 @@ mod tests {
         assert!(a.backend_name().starts_with("comfy-image-v1+wf-"));
         assert!(a.base_revision().starts_with("comfy-workflow-"));
         assert_eq!(a.base_revision().len(), "comfy-workflow-".len() + 64);
-        let input = params().to_input();
+        let input = params().to_job_input();
         assert_eq!(a.client_id(&input), a.client_id(&input));
         let other_seed = ImageParams {
             seed: 43,
             ..params()
         };
-        assert_ne!(a.client_id(&input), a.client_id(&other_seed.to_input()));
+        assert_ne!(a.client_id(&input), a.client_id(&other_seed.to_job_input()));
         assert!(is_comfy_backend(&a.backend_name()));
         assert!(!is_comfy_backend("cpu-render-v1"));
     }
@@ -7998,22 +8044,31 @@ mod tests {
             "u64 seed must not narrow or round at graph level"
         );
         // The declared v1 jobs tension stays explicit: the
-        // same seed through the shared job input's seed field
+        // same seed through the media job input's seed field
         // is capped at the v1 executable range (SAI-252), which
-        // SAI-228 does not widen. The seed no longer rides the
-        // frame: `frame` stays the neutral clock origin.
+        // SAI-228 does not widen. Since SAI-260 there is no
+        // cinematic frame on this route at all.
         let params = ImageParams {
             seed: 42,
             steps: 4,
             width: 64,
             height: 64,
         };
-        let input = params.to_input();
-        assert_eq!(input.frame, 0, "frame carries no generative meaning");
+        let input = params.to_job_input();
+        let media = input.as_media().expect("evolved media variant");
         assert_eq!(
-            input.seed,
-            Some(crate::jobs::ExecutableSeed::new(42).expect("seed inside the bound"))
+            media.seed,
+            crate::jobs::ExecutableSeed::new(42).expect("seed inside the bound")
         );
+        assert_eq!((media.steps, media.width_px, media.height_px), (4, 64, 64));
+        let wire = serde_json::to_value(input).expect("media input serializes");
+        assert_eq!(wire["kind"], "media");
+        for cinematic_key in ["frame", "count", "fps", "end_cm"] {
+            assert!(
+                wire.get(cinematic_key).is_none(),
+                "no {cinematic_key} on media wire"
+            );
+        }
     }
 
     #[test]
@@ -8038,10 +8093,10 @@ mod tests {
                 .validate()
                 .expect("seed inside the bound executes");
             assert_eq!(
-                ImageParams::from_input(&params(seed).to_input())
+                ImageParams::from_job_input(&params(seed).to_job_input())
                     .expect("seed inside the bound reads back"),
                 params(seed),
-                "seed {seed} round-trips the shared input exactly"
+                "seed {seed} round-trips the media input exactly"
             );
         }
         let err = params(65_536).validate().expect_err("seed 65536 refuses");
@@ -8058,39 +8113,45 @@ mod tests {
             "{}",
             err.message
         );
-        let err = ImageParams::from_input(&params(65_536).to_input())
-            .expect_err("the bound holds through the shared input too");
+        let err = ImageParams::from_job_input(&params(65_536).to_job_input())
+            .expect_err("the bound holds through the media input too");
         assert_eq!(err.code, crate::jobs::INVALID_INTENTION);
 
-        // SAI-252: the seed no longer depends on frame. A
-        // cinematic frame of 24 with seed 65535 reads back the
-        // seed exactly; a legacy input (no seed field) still
-        // reads its seed from frame, and an over-bound legacy
-        // frame refuses with the same stable diagnostic.
-        let mut evolved = params(65_535).to_input();
-        evolved.frame = 24;
+        // SAI-252/SAI-260: the evolved media seed never
+        // depends on a frame (there is none). The legacy
+        // adapter keeps both flat readings: the SAI-252 form
+        // (dedicated seed field beside an untouched frame)
+        // and the pre-SAI-252 form (seed read from frame),
+        // and an over-bound legacy frame refuses with the
+        // same stable diagnostic.
+        let flat_252 = RenderInput {
+            frame: 24,
+            count: 4,
+            fps: 64,
+            end_cm: 64,
+            seed: Some(crate::jobs::ExecutableSeed(65_535)),
+        };
         assert_eq!(
-            ImageParams::from_input(&evolved).expect("frame-independent seed reads"),
+            ImageParams::from_legacy_input(&flat_252).expect("seed-field seed reads"),
             params(65_535),
             "frame=24 must not mask seed=65535"
         );
         let legacy = RenderInput {
-            seed: None,
-            ..params(42).to_input()
-        };
-        let legacy = RenderInput {
             frame: 42,
-            ..legacy
+            count: 4,
+            fps: 64,
+            end_cm: 64,
+            seed: None,
         };
         assert_eq!(
-            ImageParams::from_input(&legacy).expect("legacy seed reads from frame"),
+            ImageParams::from_legacy_input(&legacy).expect("legacy seed reads from frame"),
             params(42)
         );
         let legacy_over = RenderInput {
             frame: 65_536,
             ..legacy
         };
-        let err = ImageParams::from_input(&legacy_over)
+        let err = ImageParams::from_legacy_input(&legacy_over)
             .expect_err("legacy over-bound seed refuses whole");
         assert_eq!(err.code, crate::jobs::INVALID_INTENTION);
         assert!(
@@ -8103,10 +8164,14 @@ mod tests {
         // with exact digits — never rounded to ...992, never
         // truncated into the bound.
         for value in [9_007_199_254_740_993u64, u64::MAX] {
-            let mut wire = params(42).to_input();
-            wire.seed = Some(crate::jobs::ExecutableSeed(value));
-            let err = ImageParams::from_input(&wire)
-                .expect_err("over-u32 wire seed refuses whole");
+            let wire = JobInput::Media(crate::jobs::MediaInput {
+                seed: crate::jobs::ExecutableSeed(value),
+                steps: 4,
+                width_px: 64,
+                height_px: 64,
+            });
+            let err =
+                ImageParams::from_job_input(&wire).expect_err("over-u32 wire seed refuses whole");
             assert_eq!(err.code, crate::jobs::INVALID_INTENTION);
             assert!(
                 err.message.contains(&value.to_string()),

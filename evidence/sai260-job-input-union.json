@@ -1,0 +1,149 @@
+{
+ "schema": "saiakera.sai260-job-input-union-evidence.v1",
+ "task": "SAI-260 (DT-01) — Give jobs domain-differentiated CinematicInput and MediaInput contracts",
+ "date": "2026-12-24",
+ "base_revision": "cb3ac1586ce1443d5624fc12bdc6fb98a3345aaf (origin/main); branch feat/sai-260 in .worktrees/sai-260, single commit, no push. CPU only; no GPU path exercised.",
+ "design": {
+  "union": "jobs::JobInput::{Cinematic(CinematicInput{frame,count,fps,end_cm}), Media(MediaInput{seed:ExecutableSeed,steps,width_px,height_px}), Legacy(RenderInput)} — Legacy is the flat v1 RenderInput unchanged, read-only compatibility form.",
+  "wire_form": "Cinematic/Media serialize internally tagged: {kind:cinematic,frame,count,fps,end_cm} / {kind:media,seed,steps,width_px,height_px}. Legacy serializes flat exactly as v1 (seed key only when present), so pre-union stores/views round-trip at value level. Deserialization is untagged-adaptive: tagged forms first, flat form last; unknown/cross-domain fields refuse (deny_unknown_fields per wire struct).",
+  "digest": {
+   "legacy": "job_input_digest(JobInput::Legacy(r)) == input_digest(r) byte-identical to pre-union, including the SAI-252 rule (seed key joins the canonical JSON only when present). Verified against independently written canonical literals in jobs::tests and sai260 store test.",
+   "cinematic_v1": "blake3 of {\"domain\":\"cinematic\",\"v\":1,\"frame\":N,\"count\":N,\"fps\":N,\"end_cm\":N} (serde_json sorted keys)",
+   "media_v1": "blake3 of {\"domain\":\"media\",\"v\":1,\"seed\":N,\"steps\":N,\"width_px\":N,\"height_px\":N}",
+   "collision": "domain+v keys make evolved digests disjoint from legacy flat and from each other; identical numbers in different domains bind different job ids (asserted)."
+  },
+  "legacy_adapter": "media_comfy::ImageParams::from_legacy_input is the ONLY surviving interpretation of the v1 aliasing (steps<-count, width<-fps, height<-end_cm, seed<-seed-field else frame). Read-only; no evolved route constructs Legacy except explicit legacy surfaces (CLI/MCP submit with a declared seed beside cinematic flags, which keep their exact SAI-252 flat identity; sai233 lease fixture simulating a saved store).",
+  "validation_owners": "CinematicInput::validate (frame/count<=65535, count>=1, fps>=1, legacy messages/paths preserved), MediaInput::validate (seed<=65535 whole-value refusal, steps>=1, width_px/height_px in 16..=8192 under media names/paths), ImageParams::validate unchanged for the comfy graph seam (same messages/paths as before)."
+ },
+ "surface_matrix": {
+  "jobs_store_view_digest": "v1: JobIntention.input/JobView.input = flat RenderInput, input_digest over flat canonical. NEW: input = JobInput union; legacy records keep flat wire + identical digest and verify/resume (sai260 store test reopens and executes a pre-252 cpu job to identical view bytes); new cinematic/media records use tagged wire + versioned digests.",
+  "backends": "RenderBackend::render(&JobInput). FakeRenderer digests by job_input_digest (legacy bytes unchanged). CpuRenderer draws cinematic_fields() (Cinematic or Legacy flat coordinates; identical view bytes; Media refuses INVALID_INTENTION input.kind). ComfyRenderer reads via ImageParams::from_job_input (Media by own name; Legacy only through adapter; Cinematic refuses input.kind). Animatic/Lesson backends read cinematic_fields.",
+  "media_comfy": "ImageParams::to_input/from_input REMOVED. Evolved: to_job_input()/from_job_input() (Media variant). Legacy: from_legacy_input() adapter only. ComfyImageMaterial::intention binds Media variant (one construction; previously called to_input twice). client_id now over &JobInput.",
+  "media_recipe_and_variations": "Recipe plan JSON unchanged (own seed/steps/width/height fields). params() and variation derivation validate ImageParams directly (params.validate) instead of round-tripping a job input; recipe/variation execution binds Media via intention().",
+  "cli_job_submit": "Cinematic flags (--frame/--count/--fps/--end-cm) preserved; without --seed they now submit the evolved Cinematic variant, with --seed they keep the exact SAI-252 Legacy flat identity. NEW media flag set (--steps/--width/--height/--seed, seed required) submits Media for any backend; with a comfy backend it feeds ImageParams directly, while the cinematic flag set still reaches comfy only through the legacy adapter. Mixing both sets refuses ('one input domain'). HELP/USAGE updated.",
+  "cli_media_image_recipe": "Flag surfaces unchanged (already media-named); stored job input is now Media (no count/fps/end_cm keys in jobs.json) via intention().",
+  "mcp_job_submit": "Argument contract preserved (flat frame/count/fps/end_cm + optional seed, backend enum fake/cpu). Mapping moved inside: seedless -> Cinematic (new versioned digest; a client-declared input_digest must match the new canonical), seed declared -> Legacy (exact SAI-252 identity preserved). Tool schema unchanged.",
+  "mcp_discovery": "discovery job-submit OperationSpec gains optional steps/width/height media inputs and a corrected seed note; example remains cinematic. Code Mode has no job-submit surface (grep: no job references in src/codemode.rs); its media describe/plan surfaces are unchanged and covered by discovery tests.",
+  "sdk_typescript": "JobRenderInput kept as alias of new JobInput union {JobCinematicInput(kind:cinematic), JobMediaInput(kind:media,seed,steps,widthPx,heightPx), JobLegacyInput(flat)}. submitJob sends exactly one domain's flags (media: --steps/--width/--height/--seed, never cinematic flags; cinematic: view clock, never seed; legacy flat: pre-union shape). jobViewFromWire parses tagged forms by kind and flat legacy exactly as before; media seed read through the exact-text seed codec (protectBigIntegers quotes it). Generated types regenerated (below)."
+ },
+ "characterization": {
+  "before": {
+   "lib_jobs": 7,
+   "lib_media_comfy": 25,
+   "lib_media_recipe": 8,
+   "sai159_jobs": 11,
+   "sai228_workflow": 4,
+   "sai243_media_journey": 1,
+   "sai236_variation": 6,
+   "total_battery": 62,
+   "note": "Run on cb3ac15 before any contract change (cargo test --release --locked, per-bin counts above)."
+  },
+  "after": {
+   "lib_jobs": 10,
+   "lib_media_comfy": 25,
+   "lib_media_recipe": 8,
+   "sai159_jobs": 11,
+   "sai228_workflow": 4,
+   "sai243_media_journey": 1,
+   "sai236_variation": 6,
+   "sai260_job_input_new": 5,
+   "total_same_battery_plus_new": 70,
+   "note": "Same battery after the change; +3 jobs unit tests (legacy digest identity, domain digests/wire, domain validation) and +5 sai260 integration tests are new coverage, not replacements. A single long battery invocation was terminated after ~15 min blocked on the shared cargo target lock (other agents building concurrently); every bin was then rerun individually on the final tree with the counts above."
+  },
+  "broader_runs_after": {
+   "lib_jobs+media_comfy+media_recipe+animatic+headless_encode+lesson+media_provenance": "82 tests: 81 passed, 1 transient failure (headless_encode probe ETXTBSY under parallel load) that passes isolated; that probe test does not touch job inputs",
+   "lib_guide+discovery": "72 passed",
+   "lib_mcp_features_mcp": "34 passed (includes the deterministic job reference test migrated to the cinematic digest)",
+   "bin_saiakera": "102 passed",
+   "discovery_integration": "7 passed (capabilities_match_the_registry_exactly covers the job-submit spec change)",
+   "mcp_stdio_trabajos_features_mcp": "2 passed (one transient server-exit failure in parallel, green isolated; shared-target binary replacement race)",
+   "sai176": 9,
+   "sai178": 3,
+   "sai180": 6,
+   "sai189": 7,
+   "sai225_comfy": 8,
+   "sai231_recipe": 4,
+   "sai233_model_store": 9,
+   "sai255_multi_candidate": 3,
+   "sai250_invalidation": 1,
+   "sai182_animatic": 6
+  },
+  "expectation_changes_justified_one_by_one": [
+   "jobs.rs unit helper intention(): RenderInput -> JobInput::Cinematic; digest helper input_digest -> job_input_digest. Behavior assertions unchanged; legacy digest identity asserted separately against literal canonical bytes.",
+   "media_comfy unit tests: to_input/from_input replaced by to_job_input/from_job_input; the SAI-252 frame-neutral assertion replaced by Media-variant fields plus absence of frame/count/fps/end_cm keys (stronger). Legacy adapter cases (pre-252 seed<-frame, 252 seed field, over-bound) preserved as explicit adapter tests.",
+   "tests/sai159_jobs.rs: input()/intention() and the four backend doubles migrate to JobInput::Cinematic; assertions are semantic (identity, quota, resume, conflict), none were golden digests.",
+   "tests/sai176/sai178/sai180/sai189/sai255: encode/job fixtures migrate RenderInput -> JobInput::Cinematic; sai178 SlowBackend and sai180 OverlayCompositeBackend read cinematic_fields() (same count/fps values asserted).",
+   "tests/sai233_model_store.rs: submit_comfy_job fixture intentionally JobInput::Legacy — it simulates a saved pre-union comfy lease, so its bytes/digest stay exactly the old flat form.",
+   "tests/sai236_variation.rs and sai250_invalidation.rs: params.to_input() -> to_job_input() in digest/client_id expectations (evolved media digest by design).",
+   "src/guide.rs sai216/sai217 fixtures: RenderInput -> Cinematic (lease/interleave semantics unchanged).",
+   "src/mcp.rs lib test: direct intention computation migrates to Cinematic + job_input_digest to match the evolved MCP mapping (the test's own comment already framed this as computing the deterministic reference the session must reproduce).",
+   "SDK tests: zero existing expectations changed (83/83 prior tests pass unchanged, including SAI-252 flat legacy submission and real-binary job flow, whose flat submission now lands as Cinematic on the wire and parses back by kind); +1 new SAI-260 union test."
+  ]
+ },
+ "benefit_measured_dod2": {
+  "semantic_mappings_removed_from_evolved_route": {
+   "before_writes_with_alien_meaning": {
+    "frame_equals_0_placeholder": 1,
+    "count_equals_steps": 1,
+    "fps_equals_width": 1,
+    "end_cm_equals_height": 1,
+    "total": 4
+   },
+   "before_reads_with_alien_meaning_in_evolved_path": {
+    "steps_from_count": 1,
+    "width_from_fps": 1,
+    "height_from_end_cm": 1,
+    "seed_from_frame_fallback": 1,
+    "total": 4
+   },
+   "after_evolved_route": {
+    "alien_writes": 0,
+    "alien_reads": 0,
+    "count_fps_end_cm_keys_in_media_contract": 0,
+    "note": "to_job_input/from_job_input map field-to-same-name only (seed->seed, steps->steps, width->width_px, height->height_px). Grep-verified: no count:steps/fps:width/end_cm:height writes remain in src/."
+   },
+   "surviving_only_in_legacy_adapter": "ImageParams::from_legacy_input (1 function, read-only): steps<-count, width<-fps, height<-end_cm, seed<-seed-field else frame. No evolved writer remains."
+  },
+  "validation_points_removed": {
+   "media_recipe_params_roundtrip": "params() validated via to_input->from_input round-trip; now direct params.validate() (1 point removed, same error wrapping)",
+   "media_comfy_variation_roundtrip": "derive_variation validated via to_input->from_input round-trip; now direct params.validate() (1 point removed)",
+   "intention_double_construction": "ComfyImageMaterial::intention called params.to_input() twice (input + digest); now builds once (1 redundant construction removed)",
+   "total_points_removed": 2,
+   "retained_layered_validation_note": "MediaInput::validate (store seam) and ImageParams::validate (comfy seam) both still enforce the seed/size bounds, mirroring the pre-existing RenderInput/ImageParams layering; messages at the comfy seam are unchanged, store-seam paths now use media names (intencion.input.steps/width_px)."
+  },
+  "surfaces_migrated": ["jobs store/view/digest", "Fake/Cpu/Comfy/Animatic/Lesson backends", "headless_encode::encode_intention", "media recipe + variation validation", "CLI job submit (new media flag set)", "CLI media image/recipe (via intention)", "MCP job_submit mapping", "discovery job-submit spec", "SDK types/submit/parser", "generated.ts regenerated"]
+ },
+ "contracts_regenerated": {
+  "binary": "cargo build --release --locked --features mcp from final src, copied to a private path (shared global target dir) before generation",
+  "generate": "node sdk/typescript/scripts/generate-types.mjs --binary <private-bin> -> 79 schemas",
+  "schema_fingerprint": "4db70b35ad584166a79542c9e7d3644282ba54209dacf15fdc7a8f1cf9230713",
+  "check_contracts": "PASS (contract check PASS fingerprint=4db70b... schemas=79, --self-test)",
+  "generated_diff_summary": "JobIntention/JobsLedger/JobView input becomes a oneOf union of three object shapes; cinematic and media members carry kind:\"cinematic\"/\"media\" literal discriminants (generator emits const properties after fixing the schema injection to land inside properties).",
+  "tsc": "tsc -p tsconfig.json PASS; tsc -p tsconfig.check.json PASS (SAIKERA_TSC=$HOME/.asdf/installs/nodejs/24.21.0/bin/tsc, version 7.0.2)",
+  "sdk_node_test": "node --test sdk/typescript/test/sdk.test.mjs with SAIKERA_BIN=<private mcp binary>: 84 tests, 84 pass, 0 fail (83 pre-existing unchanged + 1 new SAI-260 union test)"
+ },
+ "commands_run": [
+  "cargo test --release --locked --lib jobs:: (before 7/7; after 10/10)",
+  "cargo test --release --locked --lib media_comfy:: (25/25 both)",
+  "cargo test --release --locked --lib media_recipe:: (8/8 both)",
+  "cargo test --release --locked --test sai159_jobs (11/11 both)",
+  "cargo test --release --locked --test sai228_workflow (4/4 both)",
+  "cargo test --release --locked --test sai243_media_journey (1/1 both)",
+  "cargo test --release --locked --test sai236_variation (6/6 both)",
+  "cargo test --release --locked --test sai260_job_input (new, 5/5)",
+  "cargo test --release --locked --lib -- guide:: discovery:: (72/72)",
+  "cargo test --release --locked --features mcp --lib -- mcp:: (34/34)",
+  "cargo test --release --locked --bin saiakera (102/102)",
+  "cargo test --release --locked --test discovery (7/7)",
+  "cargo test --release --locked --features mcp --test mcp_stdio -- trabajos (2/2 isolated)",
+  "cargo build --release --locked [--features mcp] (clean)",
+  "node sdk/typescript/scripts/generate-types.mjs --binary <bin>; node sdk/typescript/scripts/check-contracts.mjs --binary <bin> --self-test (PASS)",
+  "tsc -p tsconfig.json; tsc -p tsconfig.check.json; SAIKERA_BIN=<bin> node --test sdk/typescript/test/sdk.test.mjs (84/84)"
+ ],
+ "limits": [
+  "No real ComfyUI server was started (CPU-only assignment): comfy execution is covered by the existing mock-server suites (sai225/sai228/sai231/sai243) exactly as at base; GPU/comfy hardware paths NOT_RUN.",
+  "cargo clippy --locked --all-targets -- -D warnings reports 41 lib errors, all in regions untouched by this change (lesson Bounds clone_on_copy, media_models/deps/install, media_provenance pre-existing lines) under rustc/clippy 1.99 — pre-existing base debt (gates.sh g0 documents fmt/clippy prongs failing at base). Zero clippy errors in touched hunks; the 4 needless-borrow warnings in new/edited test code were fixed. cargo fmt --check is likewise dirty across the base tree; all hunks touched by SAI-260 were formatted to rustfmt form and tests/sai260_job_input.rs is rustfmt-clean.",
+  "Shared global cargo target dir caused two transient flakes under parallel agents (ETXTBSY in an encoder-probe test; an MCP stdio server-exit failure) — both green isolated, neither touches job-input code paths.",
+  "Forward compatibility: stores written by this change (tagged cinematic/media inputs) cannot be read by the previous binary; AC1 direction (old stores read by new code) is fully preserved and tested. MCP clients that pre-compute the old flat digest and pass input_digest for seedless submissions must recompute under the cinematic v1 canonical (documented contract evolution); seed-declared submissions keep the exact old digest."
+ ]
+}

@@ -54,7 +54,7 @@ use saiakera::headless_encode::{
     DeviceInfo, ENCODER_UNAVAILABLE, EncodeProfile, FfmpegEncoder, SOFTWARE_FALLBACK_REJECTED,
     assess_hardware_device, discover_encoder, encode_intention,
 };
-use saiakera::jobs::{JobGrant, JobState, JobStore, RenderInput};
+use saiakera::jobs::{CinematicInput, JobGrant, JobInput, JobState, JobStore};
 use saiakera::modules::rehearsal::{PreparedRehearsal, Rehearsal, subject_screen_position};
 use saiakera::motion::bake::BakeLimits;
 use saiakera::motion::evade_fall::{
@@ -913,13 +913,12 @@ fn sai176_ac3_camera_palette_recover_cancel_and_unsupported() {
         "sai176-cancel-key",
         "revision-sai176-v1",
         &profile,
-        RenderInput {
-            seed: None,
+        JobInput::Cinematic(CinematicInput {
             frame: 0,
             count: 24,
             fps: 24,
             end_cm: 500,
-        },
+        }),
         amount(24),
         "2027-06-30",
     );

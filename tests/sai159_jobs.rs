@@ -12,8 +12,8 @@
 
 use saiakera::budget::Amount;
 use saiakera::jobs::{
-    CPU_BACKEND, CpuRenderer, ExecPoint, FAKE_BACKEND, FakeRenderer, JobError, JobGrant,
-    JobIntention, JobState, RenderBackend, RenderInput,
+    CPU_BACKEND, CinematicInput, CpuRenderer, ExecPoint, FAKE_BACKEND, FakeRenderer, JobError,
+    JobGrant, JobInput, JobIntention, JobState, RenderBackend,
 };
 use saiakera::operation::OperationContext;
 use std::path::{Path, PathBuf};
@@ -47,24 +47,32 @@ fn open(dir: &Path) -> saiakera::jobs::JobStore {
         .expect("open the job store")
 }
 
-fn input() -> RenderInput {
-    RenderInput {
-        seed: None,
+fn input() -> JobInput {
+    JobInput::Cinematic(CinematicInput {
         frame: 72,
         count: 960,
         fps: 24,
         end_cm: 550,
-    }
+    })
 }
 
-fn intention(key: &str, backend: &str, input: RenderInput) -> JobIntention {
+fn input_with_frame(frame: u32) -> JobInput {
+    JobInput::Cinematic(CinematicInput {
+        frame,
+        count: 960,
+        fps: 24,
+        end_cm: 550,
+    })
+}
+
+fn intention(key: &str, backend: &str, input: JobInput) -> JobIntention {
     JobIntention {
         project_id: PROJECT.to_string(),
         owner: "alice".to_string(),
         idempotency_key: key.to_string(),
         base_revision: "revision-puerto-v1".to_string(),
         backend: backend.to_string(),
-        input_digest: saiakera::jobs::input_digest(&input),
+        input_digest: saiakera::jobs::job_input_digest(&input),
         input,
         quota: frames(120),
         expires_on: EXPIRES.to_string(),
@@ -95,7 +103,7 @@ impl RenderBackend for CountingBackend {
     fn name(&self) -> &str {
         FAKE_BACKEND
     }
-    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+    fn render(&mut self, input: &JobInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(code) = self.fail_with {
             return Err(JobError {
@@ -161,8 +169,10 @@ fn submit_binds_intent_to_one_stable_job_without_duplicate_work() {
         .expect("same intent, other key");
     assert!(!other_key.created);
     assert_eq!(other_key.view.job_id, job_id);
-    let mut changed = input();
-    changed.end_cm = 500;
+    let changed = JobInput::Cinematic(CinematicInput {
+        end_cm: 500,
+        ..input().cinematic_fields().expect("cinematic input")
+    });
     let conflict = store_a
         .submit(&intention("key-1", FAKE_BACKEND, changed), &owner(), DATE)
         .expect_err("changed input under the reused key conflicts");
@@ -172,8 +182,7 @@ fn submit_binds_intent_to_one_stable_job_without_duplicate_work() {
     let many = open(&dir);
     // Release nothing: fill with distinct inputs under fresh keys.
     for i in 0..7u32 {
-        let mut extra = input();
-        extra.frame = 100 + i;
+        let extra = input_with_frame(100 + i);
         many.submit(
             &intention(&format!("fill-{i}"), FAKE_BACKEND, extra),
             &owner(),
@@ -181,8 +190,7 @@ fn submit_binds_intent_to_one_stable_job_without_duplicate_work() {
         )
         .expect("fill submit");
     }
-    let mut over = input();
-    over.frame = 999;
+    let over = input_with_frame(999);
     let denied = many
         .submit(&intention("fill-over", FAKE_BACKEND, over), &owner(), DATE)
         .expect_err("over the cap");
@@ -333,7 +341,7 @@ fn running_claim_refuses_a_second_worker() {
         }
         fn render(
             &mut self,
-            input: &RenderInput,
+            input: &JobInput,
             ctx: &OperationContext,
         ) -> Result<Vec<u8>, JobError> {
             // Mid-render, claim live: a second client must be
@@ -592,7 +600,7 @@ fn real_cpu_render_resumes_by_owner_to_identical_bytes() {
         }
         fn render(
             &mut self,
-            input: &RenderInput,
+            input: &JobInput,
             ctx: &OperationContext,
         ) -> Result<Vec<u8>, JobError> {
             if self.armed {
@@ -657,11 +665,12 @@ fn real_cpu_render_resumes_by_owner_to_identical_bytes() {
         .expect("open");
     let bytes = std::fs::read(&path).expect("read artifact");
     assert_eq!(bytes.len(), saiakera::scene::W * saiakera::scene::H * 3);
+    let clock = job_input.cinematic_fields().expect("cinematic input");
     let direct_view = saiakera::scene::View::new(
-        job_input.frame as u16,
-        job_input.count as u16,
-        job_input.fps,
-        job_input.end_cm,
+        clock.frame as u16,
+        clock.count as u16,
+        clock.fps,
+        clock.end_cm,
     );
     let direct = saiakera::render::rgb(&direct_view);
     assert_eq!(bytes, direct, "the resumed render is the real render");
@@ -700,10 +709,7 @@ fn backend_failure_releases_quota_and_retry_is_a_new_generation() {
 
     // Quota was released: a fresh 120-frame intention fits the
     // 200 cap (it would not fit beside the failed 120).
-    let second_input = RenderInput {
-        frame: 200,
-        ..input()
-    };
+    let second_input = input_with_frame(200);
     let second = store
         .submit(&intention("k2", FAKE_BACKEND, second_input), &owner(), DATE)
         .expect("released quota admits a new intention");
@@ -850,7 +856,7 @@ fn authorized_cancel_stops_long_running_job_within_measured_bound() {
         }
         fn render(
             &mut self,
-            input: &RenderInput,
+            input: &JobInput,
             ctx: &OperationContext,
         ) -> Result<Vec<u8>, JobError> {
             let mut last = Vec::new();
@@ -891,14 +897,7 @@ fn authorized_cancel_stops_long_running_job_within_measured_bound() {
     // allowance of its operation registry entry.
     let long_id = store
         .submit(
-            &intention(
-                "k-long",
-                FAKE_BACKEND,
-                RenderInput {
-                    frame: 400,
-                    ..input()
-                },
-            ),
+            &intention("k-long", FAKE_BACKEND, input_with_frame(400)),
             &owner(),
             DATE,
         )
@@ -1074,14 +1073,7 @@ fn authorized_cancel_stops_long_running_job_within_measured_bound() {
     // behaviour: it runs and completes normally.
     let after_id = store
         .submit(
-            &intention(
-                "k-after",
-                FAKE_BACKEND,
-                RenderInput {
-                    frame: 300,
-                    ..input()
-                },
-            ),
+            &intention("k-after", FAKE_BACKEND, input_with_frame(300)),
             &owner(),
             DATE,
         )
