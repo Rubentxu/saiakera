@@ -7793,20 +7793,24 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // SAI-239: media provenance inspection. Prints the
         // typed report over one artifact plus the
         // independent receipts supplied beside it; every
-        // field is attributed declared/measured/unknown,
+        // field is attributed declared/measured/
+        // observed_historical/unknown (SAI-246: lock/provision
+        // model digests stay historical unless
+        // --installed-model supplies bytes to rehash),
         // embedded PNG metadata is recovered when present,
         // and the report never approves cinematographically
         // (approval remains the Director promotion above).
         use saiakera::media_provenance as provenance;
         if args.len() < 2 {
             return Err(
-                "Usage: provenance ARTIFACT.png [--receipt=FILE] [--runtime-lock=FILE] [--provision-receipt=FILE] [--model-digest=HEX|unknown] [--visual=not_evaluated|incomplete|evaluated] [--visual-detail=TEXT] [--visual-evaluator=TEXT]"
+                "Usage: provenance ARTIFACT.png [--receipt=FILE] [--runtime-lock=FILE] [--provision-receipt=FILE] [--model-digest=HEX|unknown] [--installed-model=FILE] [--visual=not_evaluated|incomplete|evaluated] [--visual-detail=TEXT] [--visual-evaluator=TEXT]"
                     .into(),
             );
         }
         let artifact = PathBuf::from(&args[1]);
         let (mut receipt_path, mut lock_path, mut provision_path, mut model_digest) =
             (None, None, None, None);
+        let mut installed_model_path: Option<PathBuf> = None;
         let mut visual = provenance::VisualEvaluationInput::default();
         for flag in &args[2..] {
             if let Some(v) = flag.strip_prefix("--receipt=") {
@@ -7817,6 +7821,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 provision_path = Some(PathBuf::from(v));
             } else if let Some(v) = flag.strip_prefix("--model-digest=") {
                 model_digest = Some(v.to_string());
+            } else if let Some(v) = flag.strip_prefix("--installed-model=") {
+                installed_model_path = Some(PathBuf::from(v));
             } else if let Some(v) = flag.strip_prefix("--visual=") {
                 visual.status = provenance::VisualEvaluationInput::parse_status(v)?;
             } else if let Some(v) = flag.strip_prefix("--visual-detail=") {
@@ -7829,6 +7835,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
         let mut inputs = provenance::InspectionInputs {
             model_digest_override: model_digest,
+            installed_model_path,
             visual,
             ..provenance::InspectionInputs::default()
         };

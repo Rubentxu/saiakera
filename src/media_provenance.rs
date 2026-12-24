@@ -19,9 +19,38 @@
 //!   shape, the jobs publication receipt/handle shape and
 //!   the SAI-238 candidate receipt shape are all read),
 //!   and the runtime lock / provisioning receipt fields.
+//!   A receipt-only model digest is `declared`: stated by
+//!   the receipt, never a fresh measurement (SAI-246).
+//! - `observed_historical` (SAI-246): observed earlier by
+//!   the runtime-lock capture or the provisioning receipt
+//!   and published here WITHOUT recomputation. A lock or
+//!   provisioned-checkpoint model digest observed when
+//!   that evidence was captured is historical observation,
+//!   not a measurement of the installed bytes at
+//!   inspection time; its `source` names the capturing
+//!   evidence (`runtime_lock:models`,
+//!   `provision_receipt:checkpoints`), and disagreement or
+//!   absence against the other evidence stays visible in
+//!   the source instead of a mute digest.
 //! - `unknown`: absent or not verifiable in this
 //!   inspection. An unknown model hash is reported
 //!   `unknown`, never invented (AC3/AC5).
+//!
+//! **Current model measurement (SAI-246).** When the
+//! caller supplies `installed_model_path`, the model
+//! digest is recomputed in this inspection by streaming
+//! that file (the same bounded-memory hashing the lock
+//! capture uses) and published `measured` with source
+//! `installed_model_bytes`, `...:matches_<historical>`
+//! when it agrees with the lock/provision observation, or
+//! `...:changed_since_<historical>:<historical digest>`
+//! when the installed bytes moved. A supplied path that
+//! is absent or unreadable is visible
+//! (`...:installed_model_bytes:absent`), never silently
+//! replaced by a declared digest. Without a supplied
+//! path no fresh model measurement is invented: the
+//! historical observation, if any, stays labelled
+//! historical.
 //!
 //! **Embedded metadata recovery (AC2).** PNG text chunks
 //! (`tEXt`, `zTXt`, `iTXt`) are recovered when present —
@@ -80,7 +109,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 /// Schema of the provenance report.
 pub const PROVENANCE_SCHEMA: &str = "saiakera.media-provenance.v1";
@@ -90,9 +120,19 @@ pub const PROVENANCE_SCHEMA: &str = "saiakera.media-provenance.v1";
 pub const STATUS_DECLARED: &str = "declared";
 /// Attribution of a field recomputed or verified during
 /// this inspection over the inspected bytes (artifact
-/// digest/size/dimensions, receipt-digest agreement,
-/// lock model digests the lock itself observed).
+/// digest/size/dimensions, receipt-digest agreement, a
+/// model digest recomputed over caller-supplied installed
+/// model bytes). Lock/provision model digests are NOT
+/// `measured` (SAI-246): they were computed when that
+/// evidence was captured, not in this inspection.
 pub const STATUS_MEASURED: &str = "measured";
+/// Attribution of a field observed earlier by a supplied
+/// runtime lock or provisioning receipt and republished
+/// here without recomputation (SAI-246). The value is a
+/// historical observation with its capturing source named;
+/// it is never presented as a fresh measurement of the
+/// installed bytes at inspection time.
+pub const STATUS_OBSERVED_HISTORICAL: &str = "observed_historical";
 /// Attribution of a field that is absent or not
 /// verifiable in this inspection. Never invented.
 pub const STATUS_UNKNOWN: &str = "unknown";
@@ -102,10 +142,13 @@ pub const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_TEXT_VALUE_BYTES: usize = 4 * 1024 * 1024;
 /// Scope of every report: what the evidence does and
 /// does not establish.
-pub const PROVENANCE_SCOPE: &str =
-    "Provenance evidence only: measured fields were recomputed over the inspected bytes, \
-declared fields are taken verbatim from the artifact or the supplied receipts, and unknown \
-fields were absent or not verifiable. This report makes no bitwise-determinism claim \
+pub const PROVENANCE_SCOPE: &str = "Provenance evidence only: measured fields were recomputed over the inspected bytes, \
+declared fields are taken verbatim from the artifact or the supplied receipts, \
+observed_historical fields were observed when the runtime lock or provisioning receipt \
+was captured and were NOT recomputed over the installed model bytes in this inspection \
+(only a caller-supplied installed model file is measured fresh, with its source naming \
+any match or change against the historical observation), and unknown fields were absent \
+or not verifiable. This report makes no bitwise-determinism claim \
 (identity is the digest of the inspected bytes) and never approves an artifact \
 cinematographically; approval remains the Director promotion of SAI-238 alone";
 /// The artifact cannot be read (missing, a directory or
@@ -184,17 +227,24 @@ pub type ProvenanceResult<T> = Result<T, ProvenanceError>;
 
 /// One attributed field: its value when known, the
 /// [`STATUS_DECLARED`] / [`STATUS_MEASURED`] /
+/// [`STATUS_OBSERVED_HISTORICAL`] /
 /// [`STATUS_UNKNOWN`] attribution, and the source that
 /// produced it (`inspected_artifact_bytes`,
 /// `embedded_png:prompt`, `generation_receipt`,
 /// `runtime_lock:models`, `provision_receipt:checkpoints`,
-/// `caller_override`, `not_provided`, ...). An `unknown`
-/// field always carries `value: null` and the reason in
-/// `source`; a known field always carries a value.
+/// `installed_model_bytes`, `caller_override`,
+/// `not_provided`, ...). An `unknown` field always
+/// carries `value: null` and the reason in `source`; a
+/// known field always carries a value. The serialized
+/// field set (`status`/`value`/`source`) is unchanged by
+/// SAI-246: `observed_historical` extends the status
+/// vocabulary additively, so legacy consumers reading
+/// `value`/`source` keep working unchanged.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attributed<T> {
-    /// `declared`, `measured` or `unknown`.
+    /// `declared`, `measured`, `observed_historical` or
+    /// `unknown`.
     pub status: String,
     /// The field value; `null` exactly when `unknown`.
     pub value: Option<T>,
@@ -215,6 +265,17 @@ impl<T> Attributed<T> {
     pub fn measured(value: T, source: impl Into<String>) -> Self {
         Self {
             status: STATUS_MEASURED.to_string(),
+            value: Some(value),
+            source: source.into(),
+        }
+    }
+    /// A field observed earlier by a supplied lock or
+    /// provisioning receipt and republished here without
+    /// recomputation (SAI-246). Never presented as a
+    /// fresh measurement of the installed bytes.
+    pub fn observed_historical(value: T, source: impl Into<String>) -> Self {
+        Self {
+            status: STATUS_OBSERVED_HISTORICAL.to_string(),
             value: Some(value),
             source: source.into(),
         }
@@ -622,6 +683,16 @@ pub struct InspectionInputs {
     /// literal `unknown`. Declared attribution only; it
     /// never overrides an observed lock digest.
     pub model_digest_override: Option<String>,
+    /// Installed model file whose Blake3 the inspection
+    /// recomputes by streaming (SAI-246), when the caller
+    /// supplies one: the fresh digest publishes `measured`
+    /// and names any match/change against the historical
+    /// lock/provision observation. Hashed only when the
+    /// generation model name is known; a supplied path
+    /// that is absent or unreadable is reported visibly
+    /// and is never replaced by a declared digest. `None`
+    /// (the default) invents no fresh measurement.
+    pub installed_model_path: Option<PathBuf>,
     /// Visual-evaluation statement (status separate from
     /// approval; defaults to `not_evaluated`).
     pub visual: VisualEvaluationInput,
@@ -1222,8 +1293,13 @@ pub struct GenerationProvenance {
     pub negative_text: Attributed<String>,
     /// Checkpoint/model filename.
     pub model_name: Attributed<String>,
-    /// Model digest resolved from lock/provision/receipt/
-    /// caller; `unknown` explicitly when none is known.
+    /// Model digest resolved from installed bytes (fresh
+    /// `measured`, SAI-246), lock/provision observation
+    /// (`observed_historical`, not recomputed here),
+    /// caller/receipt statement (`declared`), or
+    /// `unknown` explicitly when none is known; the
+    /// `source` names the evidence, any match/change
+    /// against it, and any lock-capture absence.
     pub model_digest: Attributed<String>,
     /// Render duration the receipt reports, milliseconds.
     pub duration_ms: Attributed<u64>,
@@ -1278,9 +1354,11 @@ pub struct ProvisionLinkage {
 
 /// Runtime section of the report (AC5): the observed
 /// SAI-230 aggregate lock, linked to the generation
-/// receipt. Lock-carried model digests the lock observed
-/// are `measured` with the lock as source; everything
-/// else the lock declares stays `declared`.
+/// receipt. The lock-observed model digest itself is
+/// published in the generation section as
+/// `observed_historical` (SAI-246), never as a fresh
+/// measurement; everything else the lock declares stays
+/// `declared`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeProvenance {
@@ -1522,11 +1600,14 @@ impl ProvenanceReport {
         for (name, status, known) in fields {
             let valid = matches!(
                 (status, known),
-                (STATUS_UNKNOWN, false) | (STATUS_DECLARED, true) | (STATUS_MEASURED, true)
+                (STATUS_UNKNOWN, false)
+                    | (STATUS_DECLARED, true)
+                    | (STATUS_MEASURED, true)
+                    | (STATUS_OBSERVED_HISTORICAL, true)
             );
             if !valid {
                 return Err(bad(
-                    "attribution inconsistent: unknown must carry no value, declared/measured must carry one",
+                    "attribution inconsistent: unknown must carry no value, declared/measured/observed_historical must carry one",
                     name,
                 ));
             }
@@ -1589,14 +1670,55 @@ where
     }
 }
 
-/// Resolves the model digest (AC5): an observed lock or
-/// provisioned-checkpoint digest (measured, source named)
-/// beats a caller/receipt declaration; a lock entry that
-/// names the model without an observed digest falls
-/// through to the remaining sources, and when none knows
-/// it — literal `unknown`, malformed or absent — the
-/// result is explicit `unknown`, never an invented hash
-/// (AC3).
+/// Streams one file through Blake3 with bounded memory
+/// (the lock capture's hashing shape). `None` on any
+/// open/read failure: the caller reports the installed
+/// bytes absent, never a digest of something else.
+fn recompute_file_blake3(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let read = file.read(&mut buf).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Some(hasher.finalize().to_hex().to_string())
+}
+
+/// Resolves the model digest (AC5, attribution SAI-246).
+/// Three scopes stay distinct and never borrow each
+/// other's authority:
+///
+/// 1. **Fresh measurement** — only when the caller
+///    supplied `installed_model_path` (and the model name
+///    is known): the file is rehashed in this inspection
+///    and publishes `measured`, naming any match or
+///    change against the historical observation. A
+///    supplied path that cannot be read publishes the
+///    historical digest flagged `:installed_model_bytes:
+///    absent`, or explicit `unknown` — never a declared
+///    digest in its place.
+/// 2. **Historical observation** — a lock entry hashed at
+///    capture (`runtime_lock:models`) beats a provisioned
+///    checkpoint (`provision_receipt:checkpoints`); both
+///    publish `observed_historical`, and lock/provision
+///    disagreement names the conflicting digest.
+/// 3. **Declaration** — caller override, then the
+///    generation receipt's own digest, publish `declared`
+///    (a receipt-only digest is never fresh). When the
+///    lock names the model without an observed hash
+///    (absent or not hashed at capture), a declared digest
+///    still publishes but its source flags
+///    `:runtime_lock:models:absent_at_capture`.
+///
+/// When none knows it — literal `unknown`, malformed or
+/// absent — the result is explicit `unknown` with the
+/// cause in `source`, never an invented hash (AC3).
+/// Unrelated lock/provision entries (other filenames)
+/// resolve exactly like absent evidence.
 fn resolve_model_digest(model_name: Option<&str>, inputs: &InspectionInputs) -> Attributed<String> {
     let receipt = inputs.receipt.as_ref();
     let lock_entry = inputs
@@ -1604,19 +1726,7 @@ fn resolve_model_digest(model_name: Option<&str>, inputs: &InspectionInputs) -> 
         .as_ref()
         .zip(model_name)
         .and_then(|(lock, name)| lock.models.iter().find(|m| m.name == name));
-    let mut lock_unknown: Option<String> = None;
-    if let Some(entry) = lock_entry {
-        if entry.status == "observed" && is_hex64(&entry.digest) {
-            return Attributed::measured(entry.digest.clone(), "runtime_lock:models");
-        }
-        // The lock names the model without an observed hash:
-        // remember it and keep resolving — a provisioned
-        // checkpoint or a declared digest may still know it.
-        lock_unknown = Some(format!(
-            "runtime_lock:models entry `{model_name:?}` status `{}` digest `{}` is not an observed hash",
-            entry.status, entry.digest
-        ));
-    }
+    let lock_observed = lock_entry.filter(|e| e.status == "observed" && is_hex64(&e.digest));
     let provision_found =
         inputs
             .provision_receipt
@@ -1628,26 +1738,88 @@ fn resolve_model_digest(model_name: Option<&str>, inputs: &InspectionInputs) -> 
                     .iter()
                     .find(|c| c.filename == name && is_hex64(&c.blake3))
             });
-    if let Some(found) = provision_found {
-        return Attributed::measured(found.blake3.clone(), "provision_receipt:checkpoints");
+    // The historical observation, lock first (legacy priority).
+    let historical: Option<(&str, &str)> = match (lock_observed, provision_found) {
+        (Some(entry), _) => Some(("runtime_lock:models", entry.digest.as_str())),
+        (None, Some(found)) => Some(("provision_receipt:checkpoints", found.blake3.as_str())),
+        (None, None) => None,
+    };
+    // 1. Fresh measurement over supplied installed bytes.
+    if let (Some(path), Some(_name)) = (&inputs.installed_model_path, model_name) {
+        return match recompute_file_blake3(path) {
+            Some(fresh) => match historical {
+                Some((source, old)) if fresh == old => {
+                    Attributed::measured(fresh, format!("installed_model_bytes:matches_{source}"))
+                }
+                Some((source, old)) => Attributed::measured(
+                    fresh,
+                    format!("installed_model_bytes:changed_since_{source}:{old}"),
+                ),
+                None => Attributed::measured(fresh, "installed_model_bytes"),
+            },
+            None => match historical {
+                Some((source, old)) => Attributed::observed_historical(
+                    old.to_string(),
+                    format!("{source}:installed_model_bytes:absent"),
+                ),
+                None => Attributed::unknown("installed_model_bytes:absent_or_unreadable"),
+            },
+        };
     }
+    // 2. Historical observation, republished unrecomputed.
+    if let Some(entry) = lock_observed {
+        return match provision_found.filter(|c| c.blake3 != entry.digest) {
+            Some(conflict) => Attributed::observed_historical(
+                entry.digest.clone(),
+                format!(
+                    "runtime_lock:models:conflicts_provision_receipt:checkpoints:{}",
+                    conflict.blake3
+                ),
+            ),
+            None => Attributed::observed_historical(entry.digest.clone(), "runtime_lock:models"),
+        };
+    }
+    if let Some(found) = provision_found {
+        return Attributed::observed_historical(
+            found.blake3.clone(),
+            "provision_receipt:checkpoints",
+        );
+    }
+    // A lock entry naming the model without an observed
+    // hash recorded absence (or non-hashing) at capture;
+    // a declared digest below still publishes, flagged.
+    let lock_absent_suffix = if lock_entry.is_some() {
+        ":runtime_lock:models:absent_at_capture"
+    } else {
+        ""
+    };
+    // 3. Caller/receipt declaration.
     if let Some(declared) = &inputs.model_digest_override {
         if declared == "unknown" {
             return Attributed::unknown("caller_override:declared_unknown");
         }
         if is_hex64(declared) {
-            return Attributed::declared(declared.clone(), "caller_override");
+            return Attributed::declared(
+                declared.clone(),
+                format!("caller_override{lock_absent_suffix}"),
+            );
         }
         return Attributed::unknown("caller_override:not_a_blake3_hex_digest");
     }
     if let Some(declared) = receipt.and_then(|r| r.model_digest.as_ref()) {
         if is_hex64(declared) {
-            return Attributed::declared(declared.clone(), "generation_receipt");
+            return Attributed::declared(
+                declared.clone(),
+                format!("generation_receipt{lock_absent_suffix}"),
+            );
         }
         return Attributed::unknown("generation_receipt:model_digest_not_a_blake3_hex");
     }
-    if let Some(reason) = lock_unknown {
-        return Attributed::unknown(reason);
+    if let Some(entry) = lock_entry {
+        return Attributed::unknown(format!(
+            "runtime_lock:models:absent_at_capture:status `{}` digest `{}` is not an observed hash",
+            entry.status, entry.digest
+        ));
     }
     if inputs.runtime_lock.is_some() && model_name.is_none() {
         return Attributed::unknown(
@@ -2354,14 +2526,18 @@ mod tests {
             Some(true)
         );
         assert_eq!(report.generation.size_matches_inspected.value, Some(true));
-        assert!(report
-            .generation
-            .origin_refs
-            .contains(&"job:job-abc123".to_string()));
-        assert!(report
-            .generation
-            .origin_refs
-            .contains(&"prompt:prompt-1".to_string()));
+        assert!(
+            report
+                .generation
+                .origin_refs
+                .contains(&"job:job-abc123".to_string())
+        );
+        assert!(
+            report
+                .generation
+                .origin_refs
+                .contains(&"prompt:prompt-1".to_string())
+        );
         assert!(!report.bitwise_deterministic_claim);
         assert!(!report.unknowns.contains(&"generation.seed".to_string()));
     }
@@ -2432,11 +2608,13 @@ mod tests {
         let report = inspect_artifact_bytes("stripped.png", &bytes, &inputs).unwrap();
         report.validate().unwrap();
         assert_eq!(report.embedded.status.status, STATUS_UNKNOWN);
-        assert!(report
-            .embedded
-            .status
-            .source
-            .contains("no_prompt_or_workflow"));
+        assert!(
+            report
+                .embedded
+                .status
+                .source
+                .contains("no_prompt_or_workflow")
+        );
         assert_eq!(report.embedded.prompt_graph.status, STATUS_UNKNOWN);
         assert_eq!(report.generation.effective_workflow.status, STATUS_UNKNOWN);
         // The independent receipt still recovers its own facts.
@@ -2452,14 +2630,25 @@ mod tests {
         // Unknown model hash is explicit, never invented.
         assert_eq!(report.generation.model_digest.status, STATUS_UNKNOWN);
         assert_eq!(report.generation.model_digest.value, None);
-        assert!(report
-            .generation
-            .model_digest
-            .source
-            .contains("not an observed hash"));
-        assert!(report
-            .unknowns
-            .contains(&"generation.model_digest".to_string()));
+        assert!(
+            report
+                .generation
+                .model_digest
+                .source
+                .contains("runtime_lock:models:absent_at_capture")
+        );
+        assert!(
+            report
+                .generation
+                .model_digest
+                .source
+                .contains("not an observed hash")
+        );
+        assert!(
+            report
+                .unknowns
+                .contains(&"generation.model_digest".to_string())
+        );
         // Incomplete visual evaluation: reported, never approval.
         assert_eq!(report.visual_evaluation.status, "incomplete");
         assert!(!report.cinematic_approval);
@@ -2469,11 +2658,13 @@ mod tests {
     #[test]
     fn ac4_inspection_never_approves_even_when_evaluated() {
         let bytes = png_with_texts(&[("prompt", &prompt_graph_json())], 512, 384);
-        let mut inputs = InspectionInputs::default();
-        inputs.visual = VisualEvaluationInput {
-            status: "evaluated".to_string(),
-            detail: Some("looked at full size".to_string()),
-            evaluator: Some("director".to_string()),
+        let inputs = InspectionInputs {
+            visual: VisualEvaluationInput {
+                status: "evaluated".to_string(),
+                detail: Some("looked at full size".to_string()),
+                evaluator: Some("director".to_string()),
+            },
+            ..InspectionInputs::default()
         };
         let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
         assert_eq!(report.visual_evaluation.status, "evaluated");
@@ -2599,13 +2790,25 @@ mod tests {
             report.runtime.native_lock_digest.value.as_deref(),
             Some("b".repeat(64).as_str())
         );
-        // Observed model digest from the lock wins (measured).
-        assert_eq!(report.generation.model_digest.status, STATUS_MEASURED);
+        // Lock-observed model digest wins as a historical
+        // observation (SAI-246), never a fresh measurement;
+        // the provision checkpoint disagrees (9s vs 7s), so
+        // the conflict and its digest stay visible in source.
+        assert_eq!(
+            report.generation.model_digest.status,
+            STATUS_OBSERVED_HISTORICAL
+        );
         assert_eq!(
             report.generation.model_digest.value.as_deref(),
             Some("7".repeat(64).as_str())
         );
-        assert_eq!(report.generation.model_digest.source, "runtime_lock:models");
+        assert_eq!(
+            report.generation.model_digest.source,
+            format!(
+                "runtime_lock:models:conflicts_provision_receipt:checkpoints:{}",
+                "9".repeat(64)
+            )
+        );
         // Environment provenance distinguished per field.
         assert_eq!(report.runtime.platform.status, STATUS_MEASURED);
         assert_eq!(report.runtime.python.status, STATUS_DECLARED);
@@ -2620,14 +2823,18 @@ mod tests {
         assert_eq!(report.runtime.provision.instance_id.status, STATUS_DECLARED);
         assert_eq!(report.runtime.provision.staged_bytes.value, Some(12345));
         // Origin refs carry the linkage.
-        assert!(report
-            .generation
-            .origin_refs
-            .contains(&format!("lock:{}", "a".repeat(64))));
-        assert!(report
-            .generation
-            .origin_refs
-            .contains(&"provision_instance:instance-1".to_string()));
+        assert!(
+            report
+                .generation
+                .origin_refs
+                .contains(&format!("lock:{}", "a".repeat(64)))
+        );
+        assert!(
+            report
+                .generation
+                .origin_refs
+                .contains(&"provision_instance:instance-1".to_string())
+        );
         assert!(!report.cinematic_approval);
     }
 
@@ -2681,5 +2888,282 @@ mod tests {
         let err =
             inspect_artifact_bytes("big.png", &big, &InspectionInputs::default()).unwrap_err();
         assert_eq!(err.code, PROV_ARTIFACT_UNREADABLE);
+    }
+
+    fn receipt_with_model_digest(digest: &str) -> GenerationReceipt {
+        parse_generation_receipt(
+            &serde_json::to_vec(&serde_json::json!({
+                "job_id": "job-model-1",
+                "backend": "comfy-image-v1",
+                "model": "model.safetensors",
+                "model_digest": digest
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn installed_model_fixture(name: &str, bytes: &[u8]) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("saiakera-sai246-{}-{name}", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn sai246_receipt_only_digest_is_declared_never_fresh() {
+        // AC1: a receipt-only digest is a declaration, never
+        // a fresh measurement of the installed bytes.
+        let bytes = png_with_texts(&[], 512, 384);
+        let mut inputs = inputs_with(receipt_with_model_digest(&"e".repeat(64)));
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        assert_eq!(report.generation.model_digest.status, STATUS_DECLARED);
+        assert_eq!(report.generation.model_digest.source, "generation_receipt");
+        assert_eq!(
+            report.generation.model_digest.value.as_deref(),
+            Some("e".repeat(64).as_str())
+        );
+        assert!(
+            !report
+                .unknowns
+                .contains(&"generation.model_digest".to_string())
+        );
+        // Caller override alone is likewise declared only.
+        inputs = InspectionInputs {
+            model_digest_override: Some("f".repeat(64)),
+            receipt: Some(receipt_with_model_digest(&"e".repeat(64))),
+            ..InspectionInputs::default()
+        };
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        assert_eq!(report.generation.model_digest.status, STATUS_DECLARED);
+        assert_eq!(report.generation.model_digest.source, "caller_override");
+        assert_eq!(
+            report.generation.model_digest.value.as_deref(),
+            Some("f".repeat(64).as_str())
+        );
+    }
+
+    #[test]
+    fn sai246_matching_lock_and_provision_are_historical_observed() {
+        // AC2 matching: lock and provision agree; the digest
+        // is their capture-time observation, source-named,
+        // not recomputed in this inspection.
+        let bytes = png_with_texts(&[], 512, 384);
+        let digest = blake3_hex(&bytes);
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.runtime_lock = Some(lock_fixture("observed", &"7".repeat(64)));
+        let mut provision = provision_fixture();
+        provision.checkpoints[0].blake3 = "7".repeat(64);
+        inputs.provision_receipt = Some(provision);
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        assert_eq!(
+            report.generation.model_digest.status,
+            STATUS_OBSERVED_HISTORICAL
+        );
+        assert_eq!(report.generation.model_digest.source, "runtime_lock:models");
+        assert_eq!(
+            report.generation.model_digest.value.as_deref(),
+            Some("7".repeat(64).as_str())
+        );
+        // Provision alone is historical too, under its source.
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.provision_receipt = Some(provision_fixture());
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        assert_eq!(
+            report.generation.model_digest.status,
+            STATUS_OBSERVED_HISTORICAL
+        );
+        assert_eq!(
+            report.generation.model_digest.source,
+            "provision_receipt:checkpoints"
+        );
+        assert_eq!(
+            report.generation.model_digest.value.as_deref(),
+            Some("9".repeat(64).as_str())
+        );
+    }
+
+    #[test]
+    fn sai246_lock_absent_at_capture_is_visible_beside_a_declared_digest() {
+        // AC2 absent: the lock names the model but recorded
+        // no observed hash at capture (absent under the model
+        // directory when hashed). A receipt declaration still
+        // publishes, but flagged — never a mute declared digest.
+        let bytes = png_with_texts(&[], 512, 384);
+        let mut inputs = inputs_with(receipt_with_model_digest(&"e".repeat(64)));
+        inputs.runtime_lock = Some(lock_fixture("declared", "unknown"));
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        assert_eq!(report.generation.model_digest.status, STATUS_DECLARED);
+        assert_eq!(
+            report.generation.model_digest.source,
+            "generation_receipt:runtime_lock:models:absent_at_capture"
+        );
+        assert_eq!(
+            report.generation.model_digest.value.as_deref(),
+            Some("e".repeat(64).as_str())
+        );
+    }
+
+    #[test]
+    fn sai246_fresh_installed_bytes_match_and_change_against_the_lock() {
+        // AC2 matching/changed with a current measurement:
+        // supplied installed bytes are rehashed here.
+        let bytes = png_with_texts(&[], 512, 384);
+        let digest = blake3_hex(&bytes);
+        let installed = installed_model_fixture("fresh-match", b"installed model bytes");
+        let fresh_hex = blake3_hex(b"installed model bytes");
+        // Matching the lock observation: measured, matches named.
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.runtime_lock = Some(lock_fixture("observed", &fresh_hex));
+        inputs.installed_model_path = Some(installed.clone());
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        assert_eq!(report.generation.model_digest.status, STATUS_MEASURED);
+        assert_eq!(
+            report.generation.model_digest.source,
+            "installed_model_bytes:matches_runtime_lock:models"
+        );
+        assert_eq!(
+            report.generation.model_digest.value.as_deref(),
+            Some(fresh_hex.as_str())
+        );
+        // Changed since the lock: the fresh digest publishes
+        // measured and the historical digest stays in source.
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.runtime_lock = Some(lock_fixture("observed", &"7".repeat(64)));
+        inputs.installed_model_path = Some(installed.clone());
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        assert_eq!(report.generation.model_digest.status, STATUS_MEASURED);
+        assert_eq!(
+            report.generation.model_digest.source,
+            format!(
+                "installed_model_bytes:changed_since_runtime_lock:models:{}",
+                "7".repeat(64)
+            )
+        );
+        assert_eq!(
+            report.generation.model_digest.value.as_deref(),
+            Some(fresh_hex.as_str())
+        );
+        // Fresh bytes with no historical evidence: plain
+        // installed measurement, still measured.
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.installed_model_path = Some(installed);
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        assert_eq!(report.generation.model_digest.status, STATUS_MEASURED);
+        assert_eq!(
+            report.generation.model_digest.source,
+            "installed_model_bytes"
+        );
+        let _ = fs::remove_file(std::env::temp_dir().join(format!(
+            "saiakera-sai246-{}-fresh-match",
+            std::process::id()
+        )));
+    }
+
+    #[test]
+    fn sai246_supplied_installed_path_absent_is_visible_never_declared() {
+        // AC2 absent in the installed bytes: the historical
+        // digest publishes flagged absent; without history
+        // the result is unknown — a receipt declaration does
+        // not paper over a missing installed file.
+        let bytes = png_with_texts(&[], 512, 384);
+        let digest = blake3_hex(&bytes);
+        let missing = std::env::temp_dir().join(format!(
+            "saiakera-sai246-{}-no-such-model",
+            std::process::id()
+        ));
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.runtime_lock = Some(lock_fixture("observed", &"7".repeat(64)));
+        inputs.installed_model_path = Some(missing.clone());
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        assert_eq!(
+            report.generation.model_digest.status,
+            STATUS_OBSERVED_HISTORICAL
+        );
+        assert_eq!(
+            report.generation.model_digest.source,
+            "runtime_lock:models:installed_model_bytes:absent"
+        );
+        assert_eq!(
+            report.generation.model_digest.value.as_deref(),
+            Some("7".repeat(64).as_str())
+        );
+        let mut inputs = inputs_with(receipt_with_model_digest(&"e".repeat(64)));
+        inputs.installed_model_path = Some(missing);
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        assert_eq!(report.generation.model_digest.status, STATUS_UNKNOWN);
+        assert_eq!(
+            report.generation.model_digest.source,
+            "installed_model_bytes:absent_or_unreadable"
+        );
+        assert_eq!(report.generation.model_digest.value, None);
+    }
+
+    #[test]
+    fn sai246_unrelated_lock_and_provision_evidence_is_unknown_with_cause() {
+        // AC2 unrelated: lock/provision entries for other
+        // filenames are not evidence for this model.
+        let bytes = png_with_texts(&[], 512, 384);
+        let digest = blake3_hex(&bytes);
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        let mut lock = lock_fixture("observed", &"7".repeat(64));
+        lock.models[0].name = "other.safetensors".to_string();
+        inputs.runtime_lock = Some(lock);
+        let mut provision = provision_fixture();
+        provision.checkpoints[0].filename = "other.safetensors".to_string();
+        inputs.provision_receipt = Some(provision);
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        assert_eq!(report.generation.model_digest.status, STATUS_UNKNOWN);
+        assert_eq!(
+            report.generation.model_digest.source,
+            "no_runtime_lock_model_no_provision_checkpoint_no_receipt_digest"
+        );
+        assert!(
+            report
+                .unknowns
+                .contains(&"generation.model_digest".to_string())
+        );
+    }
+
+    #[test]
+    fn sai246_resealed_tampered_model_attribution_is_refused() {
+        // AC3: the new status word opens no reseal surface —
+        // validate() still refuses value/attribution
+        // inconsistencies and approval/bitwise flips.
+        let bytes = png_with_texts(&[("prompt", &prompt_graph_json())], 512, 384);
+        let digest = blake3_hex(&bytes);
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.runtime_lock = Some(lock_fixture("observed", &"7".repeat(64)));
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        assert_eq!(
+            report.generation.model_digest.status,
+            STATUS_OBSERVED_HISTORICAL
+        );
+        // Resealed unknown-with-value is refused.
+        let mut tampered = report.clone();
+        tampered.generation.model_digest.status = STATUS_UNKNOWN.to_string();
+        tampered.unknowns = Vec::new();
+        tampered.report_digest = tampered.compute_digest();
+        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
+        // Resealed observed_historical-without-value is refused.
+        let mut tampered = report.clone();
+        tampered.generation.model_digest.value = None;
+        tampered.report_digest = tampered.compute_digest();
+        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
+        // A valid digest or report still implies neither
+        // cinematic approval nor bitwise reproducibility.
+        let mut tampered = report.clone();
+        tampered.bitwise_deterministic_claim = true;
+        tampered.report_digest = tampered.compute_digest();
+        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
+        assert!(!report.cinematic_approval);
+        assert!(!report.bitwise_deterministic_claim);
     }
 }

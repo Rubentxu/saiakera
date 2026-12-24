@@ -1,0 +1,131 @@
+{
+  "schema": "saiakera.sai246-provenance-attribution.v1",
+  "task": "SAI-246 (A03) — Attribute historical model evidence separately from current measurements",
+  "base": "origin/main 0fcaabc (feat/sai-246)",
+  "date": "2026-12-21",
+  "design": {
+    "summary": "The model digest attribution gains a fourth, additive status word `observed_historical` (STATUS_OBSERVED_HISTORICAL) for digests the runtime-lock capture or the provisioning receipt observed earlier and this inspection republishes without recomputation. The serialized field set (status/value/source on Attributed<T>) is unchanged, so legacy consumers reading value/source keep working and previously sealed reports still validate (measured+value remains accepted). Three scopes now stay distinct: fresh measurement (only over caller-supplied installed model bytes, rehashed by streaming in this inspection), historical observation (lock/provision), and declaration (caller/receipt). PROVENANCE_SCOPE states the distinction in every report.",
+    "fresh_measurement_input": "InspectionInputs.installed_model_path (Option<PathBuf>, default None); CLI `--installed-model=FILE`. Hashed only when the generation model name is known. A supplied-but-unreadable path is reported visibly and is never replaced by a declared digest. Without a supplied path no fresh measurement is invented.",
+    "compatibility": "CLI `provenance` prints the typed report verbatim and matches no status word itself. ProvenanceReport/media-provenance is absent from the SDK discovery schemas (checked: no ProvenanceReport or media-provenance schema in sdk/typescript/src/generated.ts), so no generated.ts regeneration was needed and check-contracts is unaffected. No machine paths are published: the installed path never enters the report, only source words do.",
+    "limits": [
+      "lock_env environment fields (platform observed at lock capture) still publish `measured`; relabelling them is outside this task's model-digest scope and is recorded here rather than silently widened.",
+      "Fresh measurement requires the caller to supply the installed model file; provenance does not resolve the SAI-233 model store on its own (model_store_status hashes nothing by design).",
+      "validate() proves internal consistency of a sealed report; a resealed flip between measured and observed_historical (like the pre-existing declared/measured flips) is not detectable without re-inspection ground truth. Resealed value/attribution inconsistencies and approval/bitwise flips remain refused."
+    ]
+  },
+  "cases": [
+    {
+      "case": "receipt_only_digest",
+      "evidence": "generation receipt model_digest only",
+      "result": {"status": "declared", "source": "generation_receipt"},
+      "criterion": "AC1 PASS — never measured/fresh",
+      "test": "sai246_receipt_only_digest_is_declared_never_fresh"
+    },
+    {
+      "case": "caller_override_only",
+      "evidence": "model_digest_override only",
+      "result": {"status": "declared", "source": "caller_override"},
+      "criterion": "AC1 PASS — declared only",
+      "test": "sai246_receipt_only_digest_is_declared_never_fresh"
+    },
+    {
+      "case": "lock_and_provision_agree",
+      "evidence": "lock entry observed at capture + provision checkpoint, same digest",
+      "result": {"status": "observed_historical", "source": "runtime_lock:models"},
+      "criterion": "AC2 PASS — matching historical observation, source and scope explicit",
+      "test": "sai246_matching_lock_and_provision_are_historical_observed"
+    },
+    {
+      "case": "provision_only",
+      "evidence": "provision checkpoint only",
+      "result": {"status": "observed_historical", "source": "provision_receipt:checkpoints"},
+      "criterion": "AC2 PASS — historical under its own source",
+      "test": "sai246_matching_lock_and_provision_are_historical_observed"
+    },
+    {
+      "case": "lock_provision_conflict",
+      "evidence": "lock observed digest != provision checkpoint digest",
+      "result": {"status": "observed_historical", "source": "runtime_lock:models:conflicts_provision_receipt:checkpoints:<provision digest>"},
+      "criterion": "AC2 PASS — changed between historical observations is visible, not a mute lock digest",
+      "test": "ac5_links_generation_receipt_runtime_lock_and_provision (updated)"
+    },
+    {
+      "case": "lock_absent_at_capture_with_receipt_digest",
+      "evidence": "lock entry named, status declared/digest unknown (absent or not hashed at capture) + receipt model_digest",
+      "result": {"status": "declared", "source": "generation_receipt:runtime_lock:models:absent_at_capture"},
+      "criterion": "AC2 PASS — absent-at-capture stays visible beside the declaration",
+      "test": "sai246_lock_absent_at_capture_is_visible_beside_a_declared_digest"
+    },
+    {
+      "case": "lock_absent_at_capture_alone",
+      "evidence": "lock entry named without observed hash, no other digest",
+      "result": {"status": "unknown", "source": "runtime_lock:models:absent_at_capture:status `<s>` digest `<d>` is not an observed hash"},
+      "criterion": "AC2 PASS — absent with cause, listed in unknowns",
+      "test": "ac3_stripped_metadata_unknown_model_hash_and_incomplete_visual (updated)"
+    },
+    {
+      "case": "fresh_installed_matches_lock",
+      "evidence": "installed_model_path supplied; fresh Blake3 == lock observed digest",
+      "result": {"status": "measured", "source": "installed_model_bytes:matches_runtime_lock:models"},
+      "criterion": "AC2 PASS — current measurement with match named",
+      "test": "sai246_fresh_installed_bytes_match_and_change_against_the_lock"
+    },
+    {
+      "case": "fresh_installed_changed_since_lock",
+      "evidence": "installed_model_path supplied; fresh Blake3 != lock observed digest",
+      "result": {"status": "measured", "source": "installed_model_bytes:changed_since_runtime_lock:models:<lock digest>", "value": "fresh digest"},
+      "criterion": "AC2 PASS — changed is visible; fresh value measured, historical digest retained in source",
+      "test": "sai246_fresh_installed_bytes_match_and_change_against_the_lock"
+    },
+    {
+      "case": "fresh_installed_no_history",
+      "evidence": "installed_model_path supplied; no lock/provision digest",
+      "result": {"status": "measured", "source": "installed_model_bytes"},
+      "criterion": "AC2 PASS — plain current measurement",
+      "test": "sai246_fresh_installed_bytes_match_and_change_against_the_lock"
+    },
+    {
+      "case": "installed_absent_with_lock_history",
+      "evidence": "installed_model_path supplied but missing/unreadable + lock observed digest",
+      "result": {"status": "observed_historical", "source": "runtime_lock:models:installed_model_bytes:absent"},
+      "criterion": "AC2 PASS — absent installed bytes flagged on the historical digest",
+      "test": "sai246_supplied_installed_path_absent_is_visible_never_declared"
+    },
+    {
+      "case": "installed_absent_no_history_receipt_declares",
+      "evidence": "installed_model_path supplied but missing + receipt model_digest, no lock/provision",
+      "result": {"status": "unknown", "source": "installed_model_bytes:absent_or_unreadable", "value": null},
+      "criterion": "AC2 PASS — a declaration never papers over missing installed bytes",
+      "test": "sai246_supplied_installed_path_absent_is_visible_never_declared"
+    },
+    {
+      "case": "unrelated_lock_and_provision_entries",
+      "evidence": "lock/provision entries for other filenames only",
+      "result": {"status": "unknown", "source": "no_runtime_lock_model_no_provision_checkpoint_no_receipt_digest"},
+      "criterion": "AC2 PASS — unrelated evidence is unknown with cause",
+      "test": "sai246_unrelated_lock_and_provision_evidence_is_unknown_with_cause"
+    },
+    {
+      "case": "resealed_tampering",
+      "evidence": "report resealed after flipping model_digest to unknown-with-value, observed_historical-without-value, or bitwise_deterministic_claim=true",
+      "result": {"validate": "PROV_REPORT_INVALID (all three)"},
+      "criterion": "AC3 PASS — cinematic_approval and bitwise_deterministic_claim stay false; no reseal surface opened",
+      "test": "sai246_resealed_tampered_model_attribution_is_refused (+ pre-existing ac4 approval-flip test)"
+    }
+  ],
+  "commands": [
+    {"command": "cargo test --lib media_provenance", "result": "PASS — 14 passed, 0 failed (7 pre-existing SAI-239 tests, 2 updated for the historical status/conflict source, 7 new SAI-246 tests); 938 filtered out"},
+    {"command": "cargo test --lib rehearsal_exchange", "result": "PASS — 5 passed, 0 failed"},
+    {"command": "cargo test --test sai243_media_journey", "result": "PASS — 1 passed, 0 failed"},
+    {"command": "cargo clippy --lib --bin saiakera --tests", "result": "PASS for touched files — no warnings in src/media_provenance.rs, src/main.rs, src/lib.rs (pre-existing warnings elsewhere in the crate untouched; one pre-existing clippy warning inside media_provenance tests fixed in passing)"},
+    {"command": "cargo doc --no-deps --lib", "result": "PASS for the module — no media_provenance warnings (229 pre-existing crate-wide doc warnings untouched)"},
+    {"command": "rustfmt --edition 2024 src/media_provenance.rs", "result": "src/media_provenance.rs fmt-clean; the crate as a whole is not fmt-clean on origin/main (pre-existing, untouched outside this file)"}
+  ],
+  "criteria": [
+    {"id": "AC1", "verdict": "PASS", "evidence": "receipt/caller-only digests publish declared with their source; lock/provision digests publish observed_historical; only recomputed installed bytes publish measured"},
+    {"id": "AC2", "verdict": "PASS", "evidence": "matching (historical and fresh), absent (at capture and installed), changed (lock/provision conflict and fresh-vs-lock), and unrelated evidence each produce a distinct attributed result with source and scope; field shape unchanged for legacy consumers"},
+    {"id": "AC3", "verdict": "PASS", "evidence": "cinematic_approval/bitwise_deterministic_claim remain always false; validate() refuses resealed approval/bitwise flips and value/attribution inconsistencies including the new status word"},
+    {"id": "DoD1", "verdict": "PASS", "evidence": "per-criterion verdicts above with test names, commands and counts; this file is the matrix"},
+    {"id": "DoD2", "verdict": "PASS", "evidence": "public rustdoc updated in English (module, STATUS_OBSERVED_HISTORICAL, Attributed, InspectionInputs, resolve_model_digest, lib bullet, PROVENANCE_SCOPE); no machine paths published in reports"}
+  ]
+}

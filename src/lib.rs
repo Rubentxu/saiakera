@@ -369,7 +369,9 @@
 //!   recovery — one typed report over an inspected
 //!   artifact plus its independent receipts, with every
 //!   field attributed `declared` / `measured` /
-//!   `unknown`: embedded PNG prompt/workflow metadata
+//!   `observed_historical` (SAI-246: lock/provision model
+//!   digests observed at capture, never a fresh
+//!   measurement) / `unknown`: embedded PNG prompt/workflow metadata
 //!   recovered when present (explicit `unknown` when
 //!   stripped, the independent receipt still standing),
 //!   requested-vs-effective workflow, versions, seed,
