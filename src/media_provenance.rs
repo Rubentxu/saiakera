@@ -31,7 +31,10 @@
 //!   evidence (`runtime_lock:models`,
 //!   `provision_receipt:checkpoints`), and disagreement or
 //!   absence against the other evidence stays visible in
-//!   the source instead of a mute digest.
+//!   the source instead of a mute digest. The same holds
+//!   for lock environment fields the capture observed
+//!   (platform / python / torch with status `observed`,
+//!   SAI-254): captured earlier, never re-observed here.
 //! - `unknown`: absent or not verifiable in this
 //!   inspection. An unknown model hash is reported
 //!   `unknown`, never invented (AC3/AC5).
@@ -131,15 +134,19 @@ pub const STATUS_DECLARED: &str = "declared";
 /// digest/size/dimensions, receipt-digest agreement, a
 /// model digest recomputed over caller-supplied installed
 /// model bytes). Lock/provision model digests are NOT
-/// `measured` (SAI-246): they were computed when that
-/// evidence was captured, not in this inspection.
+/// `measured` (SAI-246), and neither are lock environment
+/// values observed at capture (SAI-254): they were
+/// computed or observed when that evidence was captured,
+/// not in this inspection.
 pub const STATUS_MEASURED: &str = "measured";
 /// Attribution of a field observed earlier by a supplied
 /// runtime lock or provisioning receipt and republished
 /// here without recomputation (SAI-246). The value is a
 /// historical observation with its capturing source named;
 /// it is never presented as a fresh measurement of the
-/// installed bytes at inspection time.
+/// installed bytes at inspection time. Lock environment
+/// fields observed at capture carry this status too
+/// (SAI-254).
 pub const STATUS_OBSERVED_HISTORICAL: &str = "observed_historical";
 /// Attribution of a field that is absent or not
 /// verifiable in this inspection. Never invented.
@@ -153,7 +160,7 @@ pub const MAX_TEXT_VALUE_BYTES: usize = 4 * 1024 * 1024;
 pub const PROVENANCE_SCOPE: &str = "Provenance evidence only: measured fields were recomputed over the inspected bytes, \
 declared fields are taken verbatim from the artifact or the supplied receipts, \
 observed_historical fields were observed when the runtime lock or provisioning receipt \
-was captured and were NOT recomputed over the installed model bytes in this inspection \
+was captured and were NOT recomputed in this inspection \
 (only a caller-supplied installed model file is measured fresh, with its source naming \
 any match or change against the historical observation), and unknown fields were absent \
 or not verifiable. This report makes no bitwise-determinism claim \
@@ -312,8 +319,9 @@ impl<T> Attributed<T> {
     }
     /// A field observed earlier by a supplied lock or
     /// provisioning receipt and republished here without
-    /// recomputation (SAI-246). Never presented as a
-    /// fresh measurement of the installed bytes.
+    /// recomputation (SAI-246; lock environment fields
+    /// since SAI-254). Never presented as a fresh
+    /// measurement of the installed bytes or environment.
     pub fn observed_historical(value: T, source: impl Into<String>) -> Self {
         Self {
             status: STATUS_OBSERVED_HISTORICAL.to_string(),
@@ -1398,8 +1406,9 @@ pub struct ProvisionLinkage {
 /// receipt. The lock-observed model digest itself is
 /// published in the generation section as
 /// `observed_historical` (SAI-246), never as a fresh
-/// measurement; everything else the lock declares stays
-/// `declared`.
+/// measurement; lock environment fields observed at
+/// capture publish `observed_historical` too (SAI-254),
+/// and everything else the lock declares stays `declared`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeProvenance {
@@ -1418,11 +1427,12 @@ pub struct RuntimeProvenance {
     pub native_package_count: Attributed<usize>,
     /// Node packs in the aggregate lock.
     pub node_pack_count: Attributed<usize>,
-    /// Platform identity with lock-carried provenance.
+    /// Platform identity: `observed_historical` when the
+    /// lock capture observed it, else `declared`/`unknown`.
     pub platform: Attributed<String>,
-    /// Python identity with lock-carried provenance.
+    /// Python identity, with the same capture-time scope.
     pub python: Attributed<String>,
-    /// Torch identity with lock-carried provenance.
+    /// Torch identity, with the same capture-time scope.
     pub torch: Attributed<String>,
     /// License status summary the lock declares.
     pub license_status: Attributed<String>,
@@ -1870,11 +1880,19 @@ fn resolve_model_digest(model_name: Option<&str>, inputs: &InspectionInputs) -> 
     Attributed::unknown("no_runtime_lock_model_no_provision_checkpoint_no_receipt_digest")
 }
 
+/// One lock environment field (SAI-254): the lock capture
+/// already observed or declared this value earlier, so
+/// this inspection republishes it without re-observing
+/// the environment. A capture-time `observed` value is
+/// historical observation (`observed_historical`, never a
+/// fresh `measured`), a `declared` value stays `declared`,
+/// and an absent/`unknown` value stays `unknown`. The
+/// source names the capturing evidence either way.
 fn lock_env(value: &str, status_word: &str, field: &str) -> Attributed<String> {
     if value.trim().is_empty() || value == "unknown" || status_word == "unknown" {
         Attributed::unknown(format!("runtime_lock:environment.{field}:unknown"))
     } else if status_word == "observed" {
-        Attributed::measured(
+        Attributed::observed_historical(
             value.to_string(),
             format!("runtime_lock:environment.{field}"),
         )
@@ -3362,8 +3380,18 @@ mod tests {
                 "9".repeat(64)
             )
         );
-        // Environment provenance distinguished per field.
-        assert_eq!(report.runtime.platform.status, STATUS_MEASURED);
+        // Environment provenance distinguished per field:
+        // platform was observed at lock capture, so it is a
+        // historical observation (SAI-254), never measured.
+        assert_eq!(report.runtime.platform.status, STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(
+            report.runtime.platform.value.as_deref(),
+            Some("linux-x86_64-gnu")
+        );
+        assert_eq!(
+            report.runtime.platform.source,
+            "runtime_lock:environment.platform"
+        );
         assert_eq!(report.runtime.python.status, STATUS_DECLARED);
         assert_eq!(report.runtime.torch.status, STATUS_UNKNOWN);
         assert!(report.unknowns.contains(&"runtime.torch".to_string()));
@@ -3718,6 +3746,100 @@ mod tests {
         assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
         assert!(!report.cinematic_approval);
         assert!(!report.bitwise_deterministic_claim);
+    }
+
+    #[test]
+    fn sai254_lock_env_observed_is_historical_never_measured() {
+        // AC1/AC2 (unit matrix): a capture-time `observed`
+        // environment value is a historical observation,
+        // published with its value and capturing source;
+        // `declared` stays declared and absent/`unknown`
+        // stays unknown. The serialized shape is unchanged.
+        let observed = lock_env("3.12.15", "observed", "python");
+        assert_eq!(observed.status, STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(observed.value.as_deref(), Some("3.12.15"));
+        assert_eq!(observed.source, "runtime_lock:environment.python");
+        let observed_torch = lock_env("2.14.1+cu126", "observed", "torch");
+        assert_eq!(observed_torch.status, STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(observed_torch.source, "runtime_lock:environment.torch");
+        let declared = lock_env("3.12.15", "declared", "python");
+        assert_eq!(declared.status, STATUS_DECLARED);
+        assert_eq!(declared.value.as_deref(), Some("3.12.15"));
+        assert_eq!(declared.source, "runtime_lock:environment.python");
+        for (value, word, field) in [
+            ("2.14.1", "unknown", "torch"),
+            ("unknown", "observed", "torch"),
+            ("unknown", "declared", "platform"),
+            ("  ", "observed", "platform"),
+        ] {
+            let absent = lock_env(value, word, field);
+            assert_eq!(absent.status, STATUS_UNKNOWN, "{field} {word}");
+            assert_eq!(absent.value, None, "{field} {word}");
+            assert_eq!(
+                absent.source,
+                format!("runtime_lock:environment.{field}:unknown")
+            );
+        }
+        // Legacy shape: exactly status/value/source.
+        let wire = serde_json::to_value(&observed).unwrap();
+        let keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["source", "status", "value"]);
+    }
+
+    #[test]
+    fn sai254_lock_observed_env_fields_are_historical_in_report_and_summary() {
+        // AC1/AC3 (integration): every lock environment
+        // field observed at capture publishes
+        // `observed_historical` in the full report; fresh
+        // `measured` stays reserved to this inspection's
+        // recomputations; the SAI-247 summary carries the
+        // historical status verbatim, never promoted.
+        let bytes = png_with_texts(&[], 512, 384);
+        let digest = blake3_hex(&bytes);
+        let mut lock = lock_fixture("observed", &"7".repeat(64));
+        lock.environment.python_status = "observed".to_string();
+        lock.environment.torch = "2.14.1+cu126".to_string();
+        lock.environment.torch_status = "observed".to_string();
+        let mut inputs = inputs_with(receipt_fixture(&digest, bytes.len() as u64));
+        inputs.runtime_lock = Some(lock);
+        let report = inspect_artifact_bytes("fixture.png", &bytes, &inputs).unwrap();
+        report.validate().unwrap();
+        for (field, value) in [
+            (&report.runtime.platform, "linux-x86_64-gnu"),
+            (&report.runtime.python, "3.12.15"),
+            (&report.runtime.torch, "2.14.1+cu126"),
+        ] {
+            assert_eq!(field.status, STATUS_OBSERVED_HISTORICAL);
+            assert_eq!(field.value.as_deref(), Some(value));
+        }
+        assert_eq!(report.runtime.torch.source, "runtime_lock:environment.torch");
+        for name in ["runtime.platform", "runtime.python", "runtime.torch"] {
+            assert!(!report.unknowns.contains(&name.to_string()), "{name}");
+        }
+        // Fresh measurement stays reserved to this
+        // inspection; the SAI-246 model scope is unchanged.
+        assert_eq!(report.artifact_digest.status, STATUS_MEASURED);
+        assert_eq!(report.generation.model_digest.status, STATUS_OBSERVED_HISTORICAL);
+        // Resealed value/attribution inconsistencies on the
+        // new historical use are still refused.
+        let mut tampered = report.clone();
+        tampered.runtime.platform.value = None;
+        tampered.report_digest = tampered.compute_digest();
+        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
+        let mut tampered = report.clone();
+        tampered.runtime.python.status = STATUS_UNKNOWN.to_string();
+        tampered.report_digest = tampered.compute_digest();
+        assert_eq!(tampered.validate().unwrap_err().code, PROV_REPORT_INVALID);
+        // The bounded surface summary (CLI --summary, MCP,
+        // Code Mode, SDK) clones each status verbatim: the
+        // historical model digest is not promoted to fresh.
+        let summary = report.surface_summary();
+        assert_eq!(summary.model_digest, report.generation.model_digest);
+        assert_eq!(summary.model_digest.status, STATUS_OBSERVED_HISTORICAL);
+        assert_eq!(summary.artifact_digest.status, STATUS_MEASURED);
+        let bounded = summary.bounded_value();
+        assert_eq!(bounded["model_digest"]["status"], "observed_historical");
+        assert_eq!(bounded["artifact_digest"]["status"], "measured");
     }
 
     #[test]

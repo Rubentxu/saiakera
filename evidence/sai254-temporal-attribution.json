@@ -1,0 +1,87 @@
+{
+  "schema": "saiakera.sai254-temporal-attribution.v1",
+  "task": "SAI-254 (B03) — Complete temporal attribution for runtime lock observations",
+  "base": "origin/main 07c54d2 (feat/sai-254)",
+  "date": "2026-12-24",
+  "finding_closed": "SAI-246 recorded in evidence/sai246-provenance-attribution.json (limits) that lock_env environment fields still published `measured`. This task closes that limit: values the runtime-lock capture observed earlier now publish `observed_historical`, so `measured` is reserved to values recomputed or verified in this inspection.",
+  "audit_method": "Every Attributed::measured construction in src/ was enumerated (only src/media_provenance.rs constructs Attributed; no other file does), and every ProvenanceReport field was traced to its origin (inspected bytes, embedded PNG, generation receipt, runtime lock, provisioning receipt, fresh installed-model rehash). A field was changed only when its value was captured earlier by the lock/provision evidence yet published as `measured`; fields already `declared` (distinct from fresh) or genuinely recomputed in this inspection were left untouched.",
+  "changed_fields": [
+    {
+      "field": "runtime.platform",
+      "origin": "runtime_lock environment.platform with platform_status=observed (lock_env)",
+      "before": {"status": "measured", "source": "runtime_lock:environment.platform"},
+      "now": {"status": "observed_historical", "source": "runtime_lock:environment.platform"},
+      "value": "preserved verbatim",
+      "tests": ["ac5_links_generation_receipt_runtime_lock_and_provision (expectation updated: MEASURED -> OBSERVED_HISTORICAL, value/source now also asserted)", "sai254_lock_env_observed_is_historical_never_measured", "sai254_lock_observed_env_fields_are_historical_in_report_and_summary"]
+    },
+    {
+      "field": "runtime.python",
+      "origin": "runtime_lock environment.python with python_status=observed (lock_env)",
+      "before": {"status": "measured", "source": "runtime_lock:environment.python"},
+      "now": {"status": "observed_historical", "source": "runtime_lock:environment.python"},
+      "value": "preserved verbatim; python_status=declared still publishes declared (unchanged branch)",
+      "tests": ["sai254_lock_env_observed_is_historical_never_measured (observed and declared branches)", "sai254_lock_observed_env_fields_are_historical_in_report_and_summary"]
+    },
+    {
+      "field": "runtime.torch",
+      "origin": "runtime_lock environment.torch with torch_status=observed (lock_env)",
+      "before": {"status": "measured", "source": "runtime_lock:environment.torch"},
+      "now": {"status": "observed_historical", "source": "runtime_lock:environment.torch"},
+      "value": "preserved verbatim; torch_status=unknown still publishes unknown (unchanged branch)",
+      "tests": ["sai254_lock_env_observed_is_historical_never_measured", "sai254_lock_observed_env_fields_are_historical_in_report_and_summary"]
+    }
+  ],
+  "unchanged_fields": {
+    "measured_legitimate_recomputed_in_this_inspection": [
+      {"group": "artifact_digest, artifact_bytes, artifact_format, width_px, height_px", "source": "inspected_artifact_bytes / embedded_png:IHDR", "reason": "recomputed over the inspected bytes in this inspection"},
+      {"group": "embedded.status, embedded.prompt_graph_digest", "source": "embedded_png:text_chunks / embedded_png:prompt:recomputed", "reason": "recovered and rehashed over the inspected bytes in this inspection"},
+      {"group": "generation.artifact_digest_matches_inspected, generation.size_matches_inspected", "source": "inspected_artifact_bytes:generation_receipt", "reason": "agreement (reported == inspected) verified in this inspection; the values compared are recomputed here"},
+      {"group": "generation.model_digest (fresh branch only)", "source": "installed_model_bytes[:matches_<historical>|:changed_since_<historical>:<digest>]", "reason": "SAI-246: only a caller-supplied installed model file rehashed in this inspection publishes measured; lock/provision branches were already observed_historical and the receipt/caller branches already declared"},
+      {"group": "runtime.lock_digest_matches_receipt", "source": "runtime_lock:generation_receipt", "reason": "agreement boolean compared in this inspection (receipt-declared lock digest == presented lock digest), like the reported==inspected agreements; the published value is the comparison result computed now, not a value captured by the lock"}
+    ],
+    "declared_verbatim_not_presented_as_fresh": [
+      {"group": "generation.* receipt/embedded fields (requested/effective workflow, ids, versions, seed, sampler facts, reported durations/counts, artifact_digest_reported, size_reported)", "source": "generation_receipt / embedded_png:prompt", "reason": "stated by the artifact or receipt; already distinct from measured (AC2), untouched"},
+      {"group": "runtime.lock_digest, native_lock_digest, native_tool, native_package_count, node_pack_count, license_status", "source": "runtime_lock[:native_lock]", "reason": "verbatim lock declarations with no capture `observed` status word; already declared, never presented as a fresh measurement, untouched"},
+      {"group": "runtime.provision.* (instance_id, plan_digest, comfyui_version, server_version, python_version, torch_version, catalog_revision, staged_bytes, provision_duration_ms)", "source": "provision_receipt", "reason": "verbatim provisioning-receipt declarations; already declared and untouched. Provision checkpoints reach the report only through generation.model_digest, already observed_historical since SAI-246"}
+    ],
+    "unknown_branches": "Absence handling is unchanged everywhere, including lock_env: empty/blank value, literal `unknown` value, or status_word `unknown` publishes unknown with source runtime_lock:environment.<field>:unknown and the field listed in unknowns."
+  },
+  "surfaces_ac3": {
+    "method": "Traced every consumer of ProvenanceReport / ProvenanceSurfaceSummary. No surface re-maps status words: bound_attributed_text/bound_attributed_json clone `status` verbatim, surface_summary() clones each Attributed field, MCP media_provenance_inspect returns summary.bounded_value(), Code Mode dispatch_media_provenance adds only its budget block, the CLI --summary prints the same bounded_value(), and the TypeScript SDK mediaProvenance casts the CLI JSON verbatim. grep for STATUS_MEASURED / \"measured\" outside media_provenance.rs found no remapping (only a test assertion on the genuinely measured artifact_digest in src/mcp.rs).",
+    "projection_note": "The SAI-247 bounded summary does not project runtime.platform/python/torch (SAI-247 design: lock_digest + provision_present only), so the lock_env fix appears on the library/CLI full-report surfaces; the summary's historical carrier, model_digest, was already observed_historical since SAI-246 and is now covered by an explicit verbatim-propagation assertion. No surface code needed correction.",
+    "suites": "tests/sai247_provenance_surfaces.rs passes unchanged (3 passed): CLI --summary == library summary == full-report projection, Code Mode matches and refuses, discovery gating unchanged. The historical digests recorded in evidence/sai247-provenance-surfaces.json describe that task's run and were not regenerated."
+  },
+  "scope_wording": "PROVENANCE_SCOPE generalized one clause: observed_historical fields \"were NOT recomputed in this inspection\" (was \"over the installed model bytes\"), so the sentence reads accurately for environment observations as well as model digests. Reports re-seal per inspection, so no stored digest is invalidated.",
+  "cases": [
+    {"case": "lock platform observed", "result": {"status": "observed_historical", "source": "runtime_lock:environment.platform", "value": "linux-x86_64-gnu"}, "criterion": "AC1 PASS — historical, never fresh", "test": "ac5_links_generation_receipt_runtime_lock_and_provision (updated)"},
+    {"case": "lock python/torch observed", "result": {"status": "observed_historical", "source": "runtime_lock:environment.python | runtime_lock:environment.torch"}, "criterion": "AC1 PASS — historical per field", "test": "sai254_lock_observed_env_fields_are_historical_in_report_and_summary"},
+    {"case": "lock python declared", "result": {"status": "declared", "source": "runtime_lock:environment.python"}, "criterion": "AC2 PASS — declared branch unchanged, distinct per field", "test": "sai254_lock_env_observed_is_historical_never_measured"},
+    {"case": "lock torch unknown / absent values", "result": {"status": "unknown", "source": "runtime_lock:environment.<field>:unknown", "value": null}, "criterion": "AC2 PASS — unknown matrix unchanged (unknown status, literal unknown value, blank value)", "test": "sai254_lock_env_observed_is_historical_never_measured"},
+    {"case": "legacy serialized shape", "result": "Attributed serializes exactly {status, value, source}; only the status word changes for observed lock_env fields", "criterion": "AC2 PASS — additive vocabulary, legacy consumers reading value/source unaffected", "test": "sai254_lock_env_observed_is_historical_never_measured"},
+    {"case": "fresh measured reserved", "result": "artifact_digest stays measured (inspected_artifact_bytes); model_digest measured only on the installed_model_bytes fresh branch", "criterion": "AC1/AC3 PASS — measured means recomputed here", "test": "sai254_lock_observed_env_fields_are_historical_in_report_and_summary + sai246 fresh-branch tests unchanged"},
+    {"case": "resealed tampering on new use", "result": "platform observed_historical-without-value and python unknown-with-value, both resealed, refuse with PROV_REPORT_INVALID", "criterion": "AC3 PASS — validate() still refuses value/attribution inconsistencies including the new historical use (pre-existing SAI-246/AC4 legs unchanged)", "test": "sai254_lock_observed_env_fields_are_historical_in_report_and_summary"},
+    {"case": "summary propagation", "result": "surface_summary().model_digest equals the report's observed_historical field; bounded_value() keeps model_digest=observed_historical and artifact_digest=measured", "criterion": "AC3 PASS — MCP/Code Mode/SDK/CLI summaries carry the historical status verbatim, never promoted", "test": "sai254_lock_observed_env_fields_are_historical_in_report_and_summary + sai247 suite"}
+  ],
+  "commands": [
+    {"command": "cargo test --lib media_provenance", "result": "PASS — 19 passed, 0 failed, 940 filtered out (2 new SAI-254 tests; 1 pre-existing expectation updated in ac5: runtime.platform MEASURED -> OBSERVED_HISTORICAL; all SAI-246/SAI-247 legs unchanged)"},
+    {"command": "cargo test --features opensandbox --test sai247_provenance_surfaces", "result": "PASS — 3 passed, 0 failed (CLI summary == library == full-report projection; discovery gating; Code Mode match/refuse)"},
+    {"command": "cargo test --lib --features mcp discover_media_provenance", "result": "PASS — 1 passed, 0 failed"},
+    {"command": "cargo test --lib --features opensandbox media_provenance", "result": "PASS — 19 passed, 0 failed, 940 filtered out"},
+    {"command": "cargo clippy --lib --bin saiakera --tests (filtered to touched files)", "result": "PASS for touched files — no warnings in src/media_provenance.rs, src/lib.rs or src/main.rs (3 option_as_ref_deref suggestions in the new tests found and fixed)"},
+    {"command": "cargo doc --no-deps --lib (filtered to media_provenance)", "result": "PASS for the module — no media_provenance warnings"},
+    {"command": "CLI smoke: saiakera provenance <artifact> --runtime-lock=<fixture lock with platform=observed, python=declared, torch=unknown>", "result": "platform {status observed_historical, value linux-x86_64-gnu, source runtime_lock:environment.platform}; python declared; torch unknown (value null); artifact_digest measured/inspected_artifact_bytes; --summary carries no runtime env fields and keeps artifact_digest measured"}
+  ],
+  "limits": [
+    "Scope decision (recorded, auditable above): only lock_env published a capture-time value as `measured`. Other lock/provision fields were already `declared` — a distinct status that never claims freshness — so relabelling them `observed_historical` would erase the declared-vs-observed distinction AC2 requires. They are untouched by design, not by omission.",
+    "validate() proves internal consistency of a sealed report; a resealed swap between two known statuses (e.g. observed_historical -> measured, both with a value) remains undetectable without re-inspection ground truth — the pre-existing SAI-246 limit, unchanged. Resealed value/attribution inconsistencies and approval/bitwise flips remain refused, now also exercised on runtime.platform/python.",
+    "The SAI-247 bounded summary does not project runtime env fields, so lock_env attribution is observable on the library and CLI full-report surfaces; granted surfaces carry the same temporal discipline through model_digest. Extending the summary projection is out of scope for this task.",
+    "rustfmt was not run over the touched files: the crate is not fmt-clean on origin/main (SAI-246 evidence) and a whole-file format would bury this change in unrelated churn. Edits follow the surrounding style; clippy and doc are clean for the touched files."
+  ],
+  "criteria": [
+    {"id": "AC1", "verdict": "PASS", "evidence": "lock_env observed values (platform/python/torch) publish observed_historical with source runtime_lock:environment.<field> and preserved values; measured remains reserved to recomputations in this inspection (artifact bytes/dimensions, embedded digest, agreements, fresh installed-model rehash)"},
+    {"id": "AC2", "verdict": "PASS", "evidence": "declared/observed_historical/measured/unknown stay distinct per field (unit matrix + integration); serialized Attributed shape {status,value,source} unchanged, legacy value/source readers unaffected; SAI-246 model-digest matrix unchanged"},
+    {"id": "AC3", "verdict": "PASS", "evidence": "no surface remaps statuses (code-traced: bound helpers clone status, MCP/Code Mode/SDK/CLI publish the same bounded summary verbatim); sai247 suite green unchanged; resealed inconsistencies on the new historical fields refused; cinematic_approval/bitwise claims stay false"},
+    {"id": "DoD1", "verdict": "PASS", "evidence": "this file: field-by-field audit (changed/unchanged with reasons), per-case verdicts, commands with counts, limits"},
+    {"id": "DoD2", "verdict": "PASS", "evidence": "public rustdoc updated in English (module bullet, STATUS_MEASURED, STATUS_OBSERVED_HISTORICAL, Attributed::observed_historical, RuntimeProvenance + env field docs, lock_env doc, lib.rs bullet, main.rs provenance comment, PROVENANCE_SCOPE clause)"}
+  ]
+}

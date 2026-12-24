@@ -7796,7 +7796,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // field is attributed declared/measured/
         // observed_historical/unknown (SAI-246: lock/provision
         // model digests stay historical unless
-        // --installed-model supplies bytes to rehash),
+        // --installed-model supplies bytes to rehash;
+        // SAI-254: lock environment values observed at
+        // capture stay historical likewise),
         // embedded PNG metadata is recovered when present,
         // and the report never approves cinematographically
         // (approval remains the Director promotion above).
