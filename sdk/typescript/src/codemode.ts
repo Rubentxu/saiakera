@@ -395,12 +395,17 @@ export interface CodeModeAttributedView<T> {
   readonly source: string;
 }
 
-/** `media_provenance` arguments: the fixed artifact digest only. */
+/** `media_provenance` arguments (SAI-264 canonical declaration). */
 export interface CodeModeMediaProvenanceArgs {
   /** Blake3 digest of the host-fixed artifact; never a path. */
   readonly ref: string;
   /** When present, must equal the freshly measured digest. */
   readonly expected_digest?: string;
+  /**
+   * Optional subset of bounded summary field names; absent or
+   * empty publishes the full summary. `schema` is always retained.
+   */
+  readonly fields?: readonly string[];
 }
 
 /**

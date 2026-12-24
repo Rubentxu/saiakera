@@ -305,6 +305,36 @@ fn sai247_codemode_media_provenance_matches_and_refuses() {
     );
     assert_eq!(stale["code"], "provenance_stale_reference", "{stale}");
 
+    // SAI-264 pilot argument through the canonical
+    // declaration: a fields subset publishes schema +
+    // requested fields (budget block still appended), and
+    // an unknown field name refuses unknown_field.
+    let subset = client.call(
+        "media_provenance",
+        json!({"ref": digest, "fields": ["artifact_digest", "seed"]}),
+    );
+    assert_eq!(subset["ok"], true, "{subset}");
+    let subset_result = subset["result"].clone();
+    assert!(
+        subset_result.get("budget").is_some(),
+        "budget kept: {subset}"
+    );
+    let mut subset_keys: Vec<&str> = subset_result
+        .as_object()
+        .expect("subset object")
+        .keys()
+        .map(String::as_str)
+        .filter(|key| *key != "budget")
+        .collect();
+    subset_keys.sort_unstable();
+    assert_eq!(subset_keys, ["artifact_digest", "schema", "seed"]);
+    assert_eq!(subset_result["artifact_digest"], summary["artifact_digest"]);
+    let unknown = client.call(
+        "media_provenance",
+        json!({"ref": digest, "fields": ["nope"]}),
+    );
+    assert_eq!(unknown["code"], "unknown_field", "{unknown}");
+
     // Nothing executed, nothing mutated: the MOCK executor
     // saw zero calls and both files hash as staged.
     assert_eq!(exec_calls.load(Ordering::SeqCst), 0, "provenance never executes");
@@ -312,7 +342,10 @@ fn sai247_codemode_media_provenance_matches_and_refuses() {
     let receipt_now = blake3::hash(&std::fs::read(&receipt).unwrap()).to_hex().to_string();
     assert_eq!(receipt_now, receipt_hash_before, "receipt unmutated");
     let snapshot = core.snapshot();
-    assert_eq!(snapshot.calls_by_fn.get("media_provenance"), Some(&4));
+    // The unknown-field call refuses on shape before the
+    // call charge, so it is not counted (ok+foreign+pathlike
+    // +stale+subset).
+    assert_eq!(snapshot.calls_by_fn.get("media_provenance"), Some(&5));
     assert_eq!(snapshot.media_submissions, 0);
 
     evidence(
@@ -327,7 +360,9 @@ fn sai247_codemode_media_provenance_matches_and_refuses() {
                 "foreign_digest": foreign["code"],
                 "path_like_ref": pathlike["code"],
                 "stale_expected_digest": stale["code"],
+                "unknown_fields_selection": unknown["code"],
             },
+            "fields_subset_keys_excluding_budget": subset_keys,
         }),
     );
 

@@ -265,7 +265,7 @@ try {
 } catch (e) {
   summary = "ERR:" + (e as BrokerError).code;
 }
-async function code(args: { ref: string; expected_digest?: string }): Promise<string> {
+async function code(args: { ref: string; expected_digest?: string; fields?: string[] }): Promise<string> {
   try {
     await sai.mediaProvenance(args);
     return "ACCEPTED";
@@ -276,6 +276,17 @@ async function code(args: { ref: string; expected_digest?: string }): Promise<st
 const foreign = await code({ ref: "0".repeat(64) });
 const pathlike = await code({ ref: "artifact.png" });
 const stale = await code({ ref: "__DIGEST__", expected_digest: "1".repeat(64) });
+// SAI-264 pilot argument through the canonical declaration:
+// a fields subset publishes only schema + requested fields.
+let subset: unknown = null;
+try {
+  const view = await sai.mediaProvenance({ ref: "__DIGEST__", fields: ["artifact_digest", "seed"] });
+  const { budget, ...rest } = view;
+  subset = rest;
+} catch (e) {
+  subset = "ERR:" + (e as BrokerError).code;
+}
+const unknownField = await code({ ref: "__DIGEST__", fields: ["nope"] });
 console.log("SAI158_RESULT:" + JSON.stringify({
   ops,
   prov_digest: disc.media?.provenance_digest ?? null,
@@ -284,6 +295,8 @@ console.log("SAI158_RESULT:" + JSON.stringify({
   foreign,
   pathlike,
   stale,
+  subset,
+  unknown_field: unknownField,
 }));
 "#;
 
@@ -398,6 +411,24 @@ fn sai256_guest_provenance_certification() {
         "{result}"
     );
     assert_eq!(result["stale"], "provenance_stale_reference", "{result}");
+    // SAI-264: the guest subset carries schema + requested
+    // fields only (budget stripped by the snippet), and an
+    // unknown field name refuses unknown_field in-guest.
+    let subset_keys: Vec<&str> = result["subset"]
+        .as_object()
+        .expect("guest subset object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut subset_sorted = subset_keys.clone();
+    subset_sorted.sort_unstable();
+    assert_eq!(
+        subset_sorted,
+        ["artifact_digest", "schema", "seed"],
+        "{result}"
+    );
+    assert_eq!(result["subset"]["artifact_digest"]["value"], json!(digest));
+    assert_eq!(result["unknown_field"], "unknown_field", "{result}");
     assert!(
         !outcome.guest_stdout.contains(&dir.display().to_string()),
         "no host paths to guest"
@@ -409,8 +440,8 @@ fn sai256_guest_provenance_certification() {
     let broker = &outcome.broker;
     assert_eq!(
         broker.calls_by_fn.get("media_provenance"),
-        Some(&4),
-        "ok+foreign+pathlike+stale"
+        Some(&5),
+        "ok+foreign+pathlike+stale+subset (unknown_field refuses pre-charge)"
     );
     assert_eq!(broker.media_submissions, 0, "provenance submits nothing");
     assert_eq!(
@@ -440,6 +471,7 @@ fn sai256_guest_provenance_certification() {
                 "foreign_digest": result["foreign"],
                 "path_like_ref": result["pathlike"],
                 "stale_expected_digest": result["stale"],
+                "unknown_fields_selection": result["unknown_field"],
             },
             "calls_by_fn": broker.calls_by_fn,
             "media_submissions": broker.media_submissions,

@@ -1299,22 +1299,10 @@ struct DiscoverArgs {
     comfy_update_plan: Option<ComfyUpdatePlanArgs>,
     /// Bounded provenance summary of the host-fixed
     /// artifact (SAI-247), referenced by digest only.
-    media_provenance: Option<MediaProvenanceArgs>,
-}
-
-/// `media_provenance` arguments (SAI-247): the digest
-/// reference of the host-fixed artifact. No path field
-/// exists — a path-like `ref` is simply not the fixed
-/// digest and refuses foreign. `expected_digest`, when
-/// present, must equal the freshly measured digest.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MediaProvenanceArgs {
-    /// Blake3 digest reference of the fixed artifact.
-    #[serde(rename = "ref")]
-    reference: String,
-    /// Freshly measured digest the caller expects.
-    expected_digest: Option<String>,
+    // SAI-264: arguments come from the canonical
+    // `media-provenance` declaration in discovery; this
+    // transport owns only the session grant below.
+    media_provenance: Option<crate::discovery::MediaProvenanceCall>,
 }
 
 /// `comfy_recipe_describe` arguments (SAI-231): the recipe
@@ -2871,8 +2859,13 @@ impl Config {
     /// (`crate::media_provenance`) and mutate nothing.
     fn media_provenance_inspect(
         &self,
-        args: &MediaProvenanceArgs,
+        args: &crate::discovery::MediaProvenanceCall,
     ) -> Result<Value, DomainError> {
+        // SAI-264: shape validation from the canonical
+        // declaration, before any grant or resolution.
+        if let Err(message) = crate::discovery::validate_media_provenance_fields(&args.fields) {
+            return Err(DomainError::invalid_arguments(message));
+        }
         let job_route = self.jobs.is_some() && self.job_actions.status;
         if self.provenance_candidates.is_empty()
             && !job_route
@@ -2909,7 +2902,7 @@ impl Config {
             &args.reference,
             args.expected_digest.as_deref(),
         )?;
-        Ok(summary.bounded_value())
+        Ok(summary.bounded_value_fields(&args.fields))
     }
 
     /// Record disposable-host verification evidence for the
@@ -5601,18 +5594,10 @@ fn tools_list(jobs: Option<JobActions>) -> Value {
                         // SAI-247: bounded provenance summary
                         // of the host-fixed artifact (--provenance
                         // at startup), referenced by digest only;
-                        // never a client-supplied path. Schema
-                        // mirrors the dispatch struct field for
-                        // field.
-                        "media_provenance": {
-                            "type": "object",
-                            "properties": {
-                                "ref": {"type": "string"},
-                                "expected_digest": {"type": "string"},
-                            },
-                            "required": ["ref"],
-                            "additionalProperties": false,
-                        },
+                        // never a client-supplied path. SAI-264:
+                        // the schema derives from the canonical
+                        // declaration in discovery.
+                        "media_provenance": crate::discovery::media_provenance_input_schema(),
                     }),
                     &[],
                 ),
@@ -7062,6 +7047,20 @@ mod tests {
                     json!({"media_provenance": {"ref": digest, "expected_digest": "1".repeat(64)}}),
                 ),
                 call(7, "saiakera_discover", json!({})),
+                // SAI-264 pilot argument, via the canonical
+                // declaration: subset publishes only the
+                // requested fields (plus schema); an unknown
+                // field name refuses invalid_arguments.
+                call(
+                    8,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": digest, "fields": ["artifact_digest", "seed"]}}),
+                ),
+                call(
+                    9,
+                    "saiakera_discover",
+                    json!({"media_provenance": {"ref": digest, "fields": ["nope"]}}),
+                ),
             ]),
         );
         let discover_tool = by_id(&responses, 1)["result"]["tools"]
@@ -7133,6 +7132,29 @@ mod tests {
         assert_eq!(
             by_id(&responses, 6)["error"]["data"]["code"],
             "provenance_stale_reference",
+            "{responses:?}"
+        );
+        // SAI-264: the subset answer is the library summary
+        // restricted to schema + requested fields, values
+        // identical; unknown names refuse before resolution.
+        let subset = &by_id(&responses, 8)["result"]["structuredContent"];
+        let subset_keys: std::collections::BTreeSet<&str> = subset
+            .as_object()
+            .expect("subset object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            subset_keys,
+            ["artifact_digest", "schema", "seed"]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert_eq!(subset["artifact_digest"], published["artifact_digest"]);
+        assert_eq!(subset["seed"], published["seed"]);
+        assert_eq!(
+            by_id(&responses, 9)["error"]["data"]["code"],
+            "invalid_arguments",
             "{responses:?}"
         );
         let full = &by_id(&responses, 7)["result"]["structuredContent"];

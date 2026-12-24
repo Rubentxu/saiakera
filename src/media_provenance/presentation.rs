@@ -211,6 +211,33 @@ impl ProvenanceSurfaceSummary {
         }
         value
     }
+
+    /// Bounded value restricted to `fields` (SAI-264): the
+    /// execution of the canonical `media-provenance` `fields`
+    /// argument, shared by every granted transport. `schema`
+    /// is always retained; an empty selection is the full
+    /// bounded value (pre-SAI-264 behavior). Callers validate
+    /// names against the canonical declaration first; unknown
+    /// names simply never appear here.
+    pub fn bounded_value_fields(&self, fields: &[String]) -> Value {
+        let value = self.bounded_value();
+        if fields.is_empty() {
+            return value;
+        }
+        let Some(object) = value.as_object() else {
+            return value;
+        };
+        let mut out = serde_json::Map::new();
+        if let Some(schema) = object.get("schema") {
+            out.insert("schema".to_string(), schema.clone());
+        }
+        for field in fields {
+            if let Some(entry) = object.get(field) {
+                out.insert(field.clone(), entry.clone());
+            }
+        }
+        Value::Object(out)
+    }
 }
 
 fn json_list(items: &[Value]) -> Value {
@@ -444,5 +471,45 @@ mod tests {
         let reread: ProvenanceSurfaceSummary =
             serde_json::from_value(bounded).expect("summary re-reads");
         assert_eq!(reread.artifact_digest, summary.artifact_digest);
+    }
+
+    #[test]
+    fn sai264_bounded_value_fields_selects_subset_and_keeps_schema() {
+        // SAI-264 execution of the canonical `fields`
+        // argument: empty is the full bounded value (pre-pilot
+        // behavior byte-identical); a subset retains schema
+        // plus exactly the requested fields, values unchanged.
+        let bytes = png_with_texts(&[], 512, 384);
+        let digest = blake3_hex(&bytes);
+        let report = inspect_artifact_bytes(
+            "/some/host/path/fixture.png",
+            &bytes,
+            &inputs_with(receipt_fixture(&digest, bytes.len() as u64)),
+        )
+        .unwrap();
+        let summary = report.surface_summary();
+        assert_eq!(summary.bounded_value_fields(&[]), summary.bounded_value());
+        let subset = summary
+            .bounded_value_fields(&["artifact_digest".to_string(), "artifact_bytes".to_string()]);
+        let keys: std::collections::BTreeSet<&str> = subset
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            ["artifact_bytes", "artifact_digest", "schema"]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(
+            subset["artifact_digest"],
+            summary.bounded_value()["artifact_digest"]
+        );
+        assert_eq!(
+            subset["schema"],
+            serde_json::json!(PROVENANCE_SURFACE_SCHEMA)
+        );
     }
 }

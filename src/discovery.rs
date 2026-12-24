@@ -2076,6 +2076,186 @@ const fn input(
     }
 }
 
+/// Canonical declaration of the one pilot operation family
+/// (SAI-264, DT-05): `media-provenance` arguments are declared
+/// exactly once, here. Discovery `describe` reads
+/// [`MEDIA_PROVENANCE_INPUTS`] through the operation entry in
+/// [`OPERATIONS`]; the MCP discovery door deserializes
+/// [`MediaProvenanceCall`] and derives its published input
+/// schema from the same inputs
+/// ([`media_provenance_input_schema`]); the Code Mode broker
+/// function deserializes the same struct and projects its
+/// guest `MediaProvenanceArgs` interface from the same inputs
+/// ([`media_provenance_guest_interface`]). Adding an optional
+/// argument is this declaration plus its execution in
+/// `crate::media_provenance` — no transport re-declares it.
+/// Per-transport grants stay transport-owned (the MCP session
+/// fixing, the Code Mode binding route) and are not declared
+/// here. This pilot proves the pattern for one family only;
+/// no generic registry framework is drawn from it.
+pub const MEDIA_PROVENANCE_INPUTS: &[InputSpec] = &[
+    input(
+        "ref",
+        "string",
+        None,
+        true,
+        Some(
+            "emitted reference of this session: 64 lowercase hex Blake3 digest of a host-fixed candidate (topic provenance_digests), or job:<job_id>:<digest> from a jobs handle, or candidate:<candidate_id> from the rehearsal candidate store; any other value, path-like and another session's reference included, is provenance_foreign_reference",
+        ),
+    ),
+    input(
+        "expected_digest",
+        "string",
+        None,
+        false,
+        Some(
+            "when present must equal the freshly measured digest, else provenance_stale_reference",
+        ),
+    ),
+    input(
+        "fields",
+        "array<string>",
+        None,
+        false,
+        Some(
+            "optional subset of bounded summary field names (MEDIA_PROVENANCE_FIELDS); absent or empty publishes the full summary, an unknown name refuses invalid_arguments; schema is always retained",
+        ),
+    ),
+];
+
+/// Field names of the bounded provenance summary a
+/// `media-provenance` call may select with `fields` (SAI-264).
+/// Pinned by test against the published summary schema.
+pub const MEDIA_PROVENANCE_FIELDS: &[&str] = &[
+    "schema",
+    "artifact_digest",
+    "artifact_bytes",
+    "artifact_format",
+    "width_px",
+    "height_px",
+    "embedded_status",
+    "embedded_keywords",
+    "prompt_graph_digest",
+    "workflow_digest_requested",
+    "backend",
+    "job_id",
+    "prompt_id",
+    "server_version",
+    "seed",
+    "steps",
+    "cfg",
+    "sampler_name",
+    "scheduler",
+    "prompt_text",
+    "negative_text",
+    "model_name",
+    "model_digest",
+    "duration_ms",
+    "artifact_digest_reported",
+    "artifact_digest_matches_inspected",
+    "size_matches_inspected",
+    "origin_refs",
+    "lock_digest",
+    "lock_digest_matches_receipt",
+    "provision_present",
+    "visual_status",
+    "cinematic_approval",
+    "bitwise_deterministic_claim",
+    "evidence_scope",
+    "truncated_fields",
+    "report_digest",
+];
+
+/// Arguments of the `media-provenance` operation (SAI-264
+/// canonical declaration, SAI-247 semantics): the emitted
+/// reference, never a path. Deserialized identically by the
+/// MCP discovery door and the Code Mode broker function.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaProvenanceCall {
+    /// Emitted reference of this session (see
+    /// [`MEDIA_PROVENANCE_INPUTS`]).
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// Freshly measured digest the caller expects.
+    #[serde(default)]
+    pub expected_digest: Option<String>,
+    /// Optional subset of bounded summary field names.
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+/// Refuse a `fields` selection naming no published summary
+/// field (SAI-264). Empty is the full summary, never an error.
+pub fn validate_media_provenance_fields(fields: &[String]) -> Result<(), String> {
+    let unknown: Vec<&str> = fields
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !MEDIA_PROVENANCE_FIELDS.contains(name))
+        .collect();
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "unknown media_provenance fields: {}; published fields: {}",
+            unknown.join(", "),
+            MEDIA_PROVENANCE_FIELDS.join(", ")
+        ))
+    }
+}
+
+/// JSON input schema of the `media-provenance` door, derived
+/// from [`MEDIA_PROVENANCE_INPUTS`] (SAI-264): the MCP
+/// discovery door publishes exactly this object.
+pub fn media_provenance_input_schema() -> Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    for input in MEDIA_PROVENANCE_INPUTS {
+        properties.insert(
+            input.name.to_string(),
+            match input.ty {
+                "array<string>" => json!({"type": "array", "items": {"type": "string"}}),
+                _ => json!({"type": input.ty}),
+            },
+        );
+        if input.required {
+            required.push(json!(input.name));
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+/// Guest TypeScript `MediaProvenanceArgs` interface line
+/// derived from [`MEDIA_PROVENANCE_INPUTS`] (SAI-264): the
+/// Code Mode signature projection and guest shim publish
+/// exactly this text.
+pub fn media_provenance_guest_interface(export: bool) -> String {
+    let parts: Vec<String> = MEDIA_PROVENANCE_INPUTS
+        .iter()
+        .map(|input| {
+            let ty = match input.ty {
+                "array<string>" => "string[]",
+                other => other,
+            };
+            if input.required {
+                format!("{}: {ty}", input.name)
+            } else {
+                format!("{}?: {ty}", input.name)
+            }
+        })
+        .collect();
+    format!(
+        "{}interface MediaProvenanceArgs {{ {} }}",
+        if export { "export " } else { "" },
+        parts.join("; ")
+    )
+}
+
 /// Every discoverable operation (SAI-144). This is the one
 /// catalog `describe` and topic search read; the MCP tool list
 /// and the CLI command registry keep their own entries above
@@ -4033,26 +4213,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
         requires_feature: None,
         requires_grant: "provenance",
         required_capabilities: &[],
-        inputs: &[
-            input(
-                "ref",
-                "string",
-                None,
-                true,
-                Some(
-                    "emitted reference of this session: 64 lowercase hex Blake3 digest of a host-fixed candidate (topic provenance_digests), or job:<job_id>:<digest> from a jobs handle, or candidate:<candidate_id> from the rehearsal candidate store; any other value, path-like and another session's reference included, is provenance_foreign_reference",
-                ),
-            ),
-            input(
-                "expected_digest",
-                "string",
-                None,
-                false,
-                Some(
-                    "when present must equal the freshly measured digest, else provenance_stale_reference",
-                ),
-            ),
-        ],
+        inputs: MEDIA_PROVENANCE_INPUTS,
         outputs: &[
             "saiakera.media-provenance-summary.v1 (bounded attributed summary of the one referenced candidate, at most 8192 compact bytes; the Code Mode view adds only its budget block)",
         ],
@@ -8016,6 +8177,68 @@ mod tests {
         assert_ne!(discovery_cache_key(&grant), base_key);
         assert!(discovery_is_stale(&base_key, &grant));
         assert!(!discovery_is_stale(&discovery_cache_key(&grant), &grant));
+    }
+
+    #[test]
+    fn sai264_media_provenance_declaration_is_the_one_source() {
+        // SAI-264 pilot pin: describe inputs, the MCP-door
+        // schema, the guest interface and field validation
+        // all read the one canonical declaration, and the
+        // published field list matches the summary schema.
+        let op = lookup_operation("media-provenance").expect("pilot operation");
+        let names: Vec<&str> = op.inputs.iter().map(|input| input.name).collect();
+        assert_eq!(names, ["ref", "expected_digest", "fields"]);
+        // The operation entry carries the canonical inputs
+        // field for field (const promotions may duplicate the
+        // static, so compare contents, not addresses).
+        assert_eq!(op.inputs.len(), MEDIA_PROVENANCE_INPUTS.len());
+        for (entry, canonical) in op.inputs.iter().zip(MEDIA_PROVENANCE_INPUTS) {
+            assert_eq!(
+                (entry.name, entry.ty, entry.required),
+                (canonical.name, canonical.ty, canonical.required)
+            );
+        }
+
+        let schema = media_provenance_input_schema();
+        assert_eq!(schema["required"], json!(["ref"]));
+        assert_eq!(
+            schema["properties"]["fields"],
+            json!({"type": "array", "items": {"type": "string"}})
+        );
+        assert_eq!(schema["additionalProperties"], false);
+
+        assert!(validate_media_provenance_fields(&[]).is_ok());
+        assert!(validate_media_provenance_fields(&["seed".to_string()]).is_ok());
+        let refused = validate_media_provenance_fields(&["nope".to_string()])
+            .expect_err("unknown field refuses");
+        assert!(refused.contains("nope"), "{refused}");
+
+        let guest = media_provenance_guest_interface(false);
+        assert_eq!(
+            guest,
+            "interface MediaProvenanceArgs { ref: string; expected_digest?: string; fields?: string[] }"
+        );
+        assert_eq!(
+            media_provenance_guest_interface(true),
+            format!("export {guest}")
+        );
+
+        // The canonical field list is exactly the published
+        // summary schema's property set (independent route).
+        let summary_schema = serde_json::to_value(schemars::schema_for!(
+            crate::media_provenance::ProvenanceSurfaceSummary
+        ))
+        .expect("summary schema serializes");
+        let mut published: Vec<&str> = summary_schema["properties"]
+            .as_object()
+            .expect("properties")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        published.sort_unstable();
+        let mut canonical: Vec<&str> = MEDIA_PROVENANCE_FIELDS.to_vec();
+        canonical.sort_unstable();
+        assert_eq!(published, canonical);
     }
 
     #[test]

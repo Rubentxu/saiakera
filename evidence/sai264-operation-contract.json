@@ -1,0 +1,96 @@
+{
+  "task": "SAI-264 (DT-05): one canonical operation declaration for a pilot family across discovery, MCP, Code Mode and SDK",
+  "base": "9da34c3 (origin/main)",
+  "branch": "feat/sai-264",
+  "pilot_family": {
+    "operation": "media-provenance",
+    "why": "Smallest real family covering all three transports: discovery OperationSpec + describe, MCP discovery door (media_provenance argument of saiakera_discover), Code Mode broker function media_provenance, plus the SDK CodeModeMediaProvenanceArgs mirror. Read-only; execution was already unified behind crate::media_provenance::inspect_granted_reference / inspect_granted_artifact, so the duplicated layer was exactly name/schema/validation — the DT-05 target. Lowest blast radius of the candidates.",
+    "rejected": {
+      "job-submit/job-status/job-cancel": "No Code Mode surface exists for job operations (grep: zero hits in src/codemode.rs); serving Code Mode would mean inventing a new broker surface. Also writes/quota/idempotency risk.",
+      "compare/review/look recipes (SAI-154/156)": "Span several executors and guest functions (compare/inspect/overlay + run_recipe door); larger blast radius for the same proof."
+    }
+  },
+  "canonical_declaration": {
+    "location": "src/discovery.rs: MEDIA_PROVENANCE_INPUTS, MediaProvenanceCall, MEDIA_PROVENANCE_FIELDS, validate_media_provenance_fields, media_provenance_input_schema, media_provenance_guest_interface",
+    "consumers": [
+      "discovery: OPERATIONS media-provenance entry inputs := MEDIA_PROVENANCE_INPUTS (describe derives from it, unchanged shape)",
+      "MCP: DiscoverArgs.media_provenance deserializes MediaProvenanceCall; tools/list schema derived via media_provenance_input_schema(); fields validated via validate_media_provenance_fields (invalid_arguments); execution summary.bounded_value_fields(&args.fields)",
+      "Code Mode: dispatch_media_provenance deserializes the same struct (serde failure -> unknown_field, unchanged); fields validated (unknown_field); projection blob no longer carries the interface (derived via media_provenance_guest_interface(false)); guest shim derives its export interface via OnceLock replace (derived, export=true)",
+      "SDK: sdk/typescript/src/codemode.ts CodeModeMediaProvenanceArgs gains fields (hand-written mirror, counted as a remaining contact point)"
+    ],
+    "grants_unchanged": "No grant logic moved: MCP session fixing (--provenance candidates / jobs status route / candidate store) and the Code Mode binding provenance route stay transport-owned and byte-identical; canonical declaration carries arguments only. Field-shape validation runs before grant resolution on both transports (shape codes: MCP invalid_arguments, Code Mode unknown_field); grant refusals keep provenance_unavailable/foreign/stale and missing_grant codes. All pre-existing grant expectations pass unmodified; only call-count expectations grew by the new calls added in tests (sai247 codemode 4->5 charged calls: subset charges, unknown-field refuses pre-charge)."
+  },
+  "pilot_argument": {
+    "name": "fields",
+    "semantics": "Optional array<string> subset of bounded summary field names (37 published names). Absent/empty publishes the full bounded summary (pre-SAI-264 behavior byte-identical, tested). Non-empty publishes schema + exactly the requested fields present. Unknown name refuses (MCP invalid_arguments / Code Mode unknown_field). Code Mode still appends only its budget block after filtering.",
+    "execution": "src/media_provenance/presentation.rs ProvenanceSurfaceSummary::bounded_value_fields (shared by both transports; CLI --summary surface untouched)"
+  },
+  "contact_points": {
+    "method": "Independent production sites that must change to add one optional argument. Before-count anchored by audit on base 9da34c3: every production site naming the existing optional arg expected_digest (grep src/ + sdk/typescript/src/) is a site a new arg must touch under the duplicated design, plus the library execution site. Test sites excluded from both counts. The pilot arg was implemented once under the canonical design; its one-time transport migration (deleting duplicated structs) is not recurring per-arg cost.",
+    "before": {
+      "sites": 10,
+      "files": 5,
+      "sites_list": [
+        "src/discovery.rs OPERATIONS media-provenance InputSpec entry",
+        "src/mcp.rs MediaProvenanceArgs struct field",
+        "src/mcp.rs tools/list saiakera_discover inputSchema media_provenance properties (inline literal)",
+        "src/mcp.rs media_provenance_inspect arg pass-through",
+        "src/codemode.rs MediaProvenanceArgs struct field",
+        "src/codemode.rs dispatch_media_provenance arg pass-through",
+        "src/codemode.rs project_typescript_signatures blob MediaProvenanceArgs interface",
+        "src/codemode.rs guest_shim_ts export MediaProvenanceArgs interface",
+        "src/media_provenance library execution of the argument",
+        "sdk/typescript/src/codemode.ts CodeModeMediaProvenanceArgs interface"
+      ]
+    },
+    "after": {
+      "sites": 3,
+      "files": 3,
+      "sites_list": [
+        "src/discovery.rs canonical declaration (INPUTS + MediaProvenanceCall field, one block)",
+        "src/media_provenance library execution of the argument",
+        "sdk/typescript/src/codemode.ts hand-written SDK mirror"
+      ]
+    },
+    "reduction": {
+      "sites_pct": -70,
+      "files_pct": -40,
+      "note": "Real counted sites; exceeds the -30% objective on both measures. Remaining irreducible sites: library execution and the hand-written TS mirror (no codegen for broker args exists; generated.ts covers published schemas only)."
+    }
+  },
+  "tests": {
+    "lib_filtered_default_features": {
+      "command": "cargo test --lib --locked -- discovery mcp codemode media_provenance sai264",
+      "before": "64 passed",
+      "after": "66 passed (2 new: discovery::sai264_media_provenance_declaration_is_the_one_source, presentation::sai264_bounded_value_fields_selects_subset_and_keeps_schema)"
+    },
+    "lib_filtered_mcp_feature": {
+      "command": "cargo test --lib --locked --features mcp -- discovery mcp codemode media_provenance sai264",
+      "after": "100 passed (includes extended discover_media_provenance_matches_library_and_refuses with subset + unknown-field calls)"
+    },
+    "integration_suites": {
+      "sai247_provenance_surfaces": "3 passed (codemode test extended: subset + unknown_field in-process)",
+      "sai255_multi_candidate": "3 passed",
+      "sai256_guest_provenance": "1 passed; guest live leg NOT_RUN (no OpenSandbox endpoint in this environment — the test records NOT_RUN and exits; the new in-guest subset assertions execute only with a live endpoint). Code Mode fields behavior is covered in-process by sai247 instead.",
+      "sai154_routing": "9 passed",
+      "sai158_codemode": "8 passed",
+      "sai237_media_codemode": "4 passed",
+      "discovery": "7 passed",
+      "mcp_stdio": "6 passed",
+      "sai156": "No tests/sai156* file exists at base; recipe routing is covered by sai154_routing."
+    },
+    "release_build": "cargo build --release --locked --features mcp: finished, no warnings emitted in the tail; cargo check --lib --features mcp clean"
+  },
+  "generated_ts": {
+    "touched": false,
+    "reason": "Published JSON schema map unchanged by SAI-264: schema_fingerprint base = a8882d41a5c77d7b1a20526ecb81cd61dcf43b054bde76a589e56182cb76716e, branch = identical (private-target release builds of base 9da34c3 and of this branch; `schema` CLI outputs byte-identical, diff empty). Schemas count: 79.",
+    "check_contracts": "FAIL pre-existing, identical on base and on this branch (2 findings: fingerprint + drift). Committed generated.ts header fingerprint 4db70b35ad584166a79542c9e7d3644282ba54209dacf15fdc7a8f1cf9230713 predates base: SAI-266 (9da34c3) changed the provenance summary schemars shape without regenerating (its evidence claims Value-level byte-identity, but the schema map changed; ~2528 generated lines differ). Regenerating here would churn SAI-266's drift and risk collision with parallel SAI-261; deliberately not done. NOT_RUN-as-pass is not claimed: check-contracts is red on base.",
+    "sdk_typecheck_and_node_tests": "NOT_RUN: tsc unavailable in this environment (asdf shim: 'No version is set for command tsc'; no node_modules/dist). Cause is environmental and pre-existing; the TS change is one optional field mirroring the Rust-pinned guest interface."
+  },
+  "limits": [
+    "Only media-provenance migrated; every other family (jobs, recipes, media_*, comfy_*) keeps its current declarations untouched.",
+    "No new registry/framework/macro: one const input table + one shared Deserialize struct + two small derived projections, pilot-scoped helpers only.",
+    "CLI provenance --summary surface (operator-named paths) untouched; SDK client.mediaProvenance (CLI runner) untouched.",
+    "Validation order note: unknown fields refuse on shape before grant resolution (public field list, no grant leak)."
+  ]
+}

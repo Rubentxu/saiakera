@@ -1026,19 +1026,10 @@ struct MediaSubmitArgs {
     authorized: Vec<String>,
 }
 
-/// `media_provenance` arguments (SAI-247): the digest
-/// reference of the binding's fixed artifact. No path
-/// field exists — a path-like `ref` is not the fixed
-/// digest and refuses foreign. `expected_digest`, when
-/// present, must equal the freshly measured digest.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MediaProvenanceArgs {
-    #[serde(rename = "ref")]
-    reference: String,
-    #[serde(default)]
-    expected_digest: Option<String>,
-}
+// SAI-264: `media_provenance` arguments come from the
+// canonical declaration in discovery
+// (`crate::discovery::MediaProvenanceCall`); this transport
+// owns only the binding grant in dispatch below.
 
 /// One media fact retained by the broker (SAI-237): the
 /// compact, host-measured identity of a prepared plan and,
@@ -2752,15 +2743,24 @@ impl BrokerCore {
     /// unavailable refusals keep their stable
     /// `crate::media_provenance` codes.
     fn dispatch_media_provenance(&self, env: &Envelope) -> Result<(u16, Value), (u16, Value)> {
-        let args: MediaProvenanceArgs = match serde_json::from_value(env.args.clone()) {
-            Ok(a) => a,
-            Err(e) => {
-                return Err(self.reject(
-                    UNKNOWN_FIELD,
-                    format!("media provenance args rejected: {e}"),
-                ))
-            }
-        };
+        let args: crate::discovery::MediaProvenanceCall =
+            match serde_json::from_value(env.args.clone()) {
+                Ok(a) => a,
+                Err(e) => {
+                    return Err(self.reject(
+                        UNKNOWN_FIELD,
+                        format!("media provenance args rejected: {e}"),
+                    ))
+                }
+            };
+        // SAI-264: shape validation from the canonical
+        // declaration, before the binding grant is consulted.
+        if let Err(message) = crate::discovery::validate_media_provenance_fields(&args.fields) {
+            return Err(self.reject(
+                UNKNOWN_FIELD,
+                format!("media provenance args rejected: {message}"),
+            ));
+        }
         let ctx = self.shared_ctx();
         self.charge_call(&ctx, "media_provenance")?;
         let binding = {
@@ -2848,7 +2848,7 @@ impl BrokerCore {
             Ok(summary) => summary,
             Err(e) => return Err(self.reject(e.code, e.message.clone())),
         };
-        let mut view = summary.bounded_value();
+        let mut view = summary.bounded_value_fields(&args.fields);
         view["budget"] = self.budget_view();
         Ok(ok_response(view))
     }
@@ -2963,8 +2963,12 @@ pub fn project_typescript_signatures(grant: &CodeModeGrant) -> String {
         out.push_str(&format!("declare function {};\n", projected_signature(func)));
     }
     out.push_str(
-        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\ninterface OverlayProfileView { panel_ref: string; sample: number; positions: string[] }\ninterface DiscoverView { project_id: string; revision: string; subject: string; operations: { name: string; signature: string }[]; typescript: string; heights_m: number[]; yaws_deg: number[]; goals: string[]; variants_limit: number; overlay_profile?: OverlayProfileView | null; media?: { catalog_revision: string; executable: boolean; provenance_digest: string | null; provenance_digests: string[]; provenance_job_store: boolean; provenance_candidate_store: boolean } | null; budget: BudgetView }\ninterface InspectView { schema: string; candidate: CandidateView | OverlayFactView | MediaFactView; budget: BudgetView }\ninterface MediaDiscoverArgs { query?: string; kind?: string; limit?: number; offset?: number; recipe_id?: string; model?: string; authorized?: string[] }\ninterface MediaDiscoverView { schema: string; catalog_revision: string; query: string; kind?: string | null; limit: number; offset: number; total_matches: number; node_count: number; model_count: number; entries: unknown[]; next_offset: number | null; diagnostics: { code: string; kind: string; name: string; message: string }[]; recipe: { recipe_id: string; recipe_version: string; capability: string; workflow_digest: string; readiness_status: string; reasons: string[]; missing_models: string[]; missing_nodes: string[]; paid_unauthorized: string[] } | null; budget: BudgetView }\ninterface MediaPrepareArgs { recipe_id?: string; prompt: string; model: string; negative_prompt?: string; seed?: number; steps?: number; cfg?: number; width?: number; height?: number; authorized?: string[]; expected_revision?: string }\ninterface MediaPrepareView { schema: string; ref: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; requirements: { nodes: number; models: number; unresolved: number; statuses: string[] }; budget: BudgetView }\ninterface MediaSubmitArgs { ref: string; idempotency_key: string; authorized?: string[] }\ninterface MediaSubmitView { schema: string; ref: string; plan_digest: string; recipe_id: string; capability: string; status: string; created: boolean; job_id: string; job_state: string | null; prompt_id: string | null; server_version: string | null; workflow_digest: string; image_blake3: string; budget: BudgetView }\ninterface MediaFactView { id: string; kind: \"media\"; ref: string; status: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; diagnostics: string[]; prompt_id?: string; server_version?: string; image_blake3?: string; job_id?: string; job_state?: string }\ninterface AttributedView<T> { status: string; value: T | null; source: string }\ninterface MediaProvenanceArgs { ref: string; expected_digest?: string }\ninterface MediaProvenanceView { schema: string; artifact_digest: AttributedView<string>; artifact_bytes: AttributedView<number>; artifact_format: AttributedView<string>; width_px: AttributedView<number>; height_px: AttributedView<number>; embedded_status: AttributedView<string>; embedded_keywords: string[]; prompt_graph_digest: AttributedView<string>; workflow_digest_requested: AttributedView<string>; backend: AttributedView<string>; job_id: AttributedView<string>; prompt_id: AttributedView<string>; server_version: AttributedView<string>; seed: AttributedView<unknown>; steps: AttributedView<unknown>; cfg: AttributedView<unknown>; sampler_name: AttributedView<string>; scheduler: AttributedView<string>; prompt_text: AttributedView<string>; negative_text: AttributedView<string>; model_name: AttributedView<string>; model_digest: AttributedView<string>; duration_ms: AttributedView<number>; artifact_digest_reported: AttributedView<string>; artifact_digest_matches_inspected: AttributedView<boolean>; size_matches_inspected: AttributedView<boolean>; origin_refs: string[]; lock_digest: AttributedView<string>; lock_digest_matches_receipt: AttributedView<boolean>; provision_present: boolean; visual_status: string; cinematic_approval: boolean; bitwise_deterministic_claim: boolean; evidence_scope: string; truncated_fields: string[]; report_digest: string; budget: BudgetView }\n",
+        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\ninterface OverlayProfileView { panel_ref: string; sample: number; positions: string[] }\ninterface DiscoverView { project_id: string; revision: string; subject: string; operations: { name: string; signature: string }[]; typescript: string; heights_m: number[]; yaws_deg: number[]; goals: string[]; variants_limit: number; overlay_profile?: OverlayProfileView | null; media?: { catalog_revision: string; executable: boolean; provenance_digest: string | null; provenance_digests: string[]; provenance_job_store: boolean; provenance_candidate_store: boolean } | null; budget: BudgetView }\ninterface InspectView { schema: string; candidate: CandidateView | OverlayFactView | MediaFactView; budget: BudgetView }\ninterface MediaDiscoverArgs { query?: string; kind?: string; limit?: number; offset?: number; recipe_id?: string; model?: string; authorized?: string[] }\ninterface MediaDiscoverView { schema: string; catalog_revision: string; query: string; kind?: string | null; limit: number; offset: number; total_matches: number; node_count: number; model_count: number; entries: unknown[]; next_offset: number | null; diagnostics: { code: string; kind: string; name: string; message: string }[]; recipe: { recipe_id: string; recipe_version: string; capability: string; workflow_digest: string; readiness_status: string; reasons: string[]; missing_models: string[]; missing_nodes: string[]; paid_unauthorized: string[] } | null; budget: BudgetView }\ninterface MediaPrepareArgs { recipe_id?: string; prompt: string; model: string; negative_prompt?: string; seed?: number; steps?: number; cfg?: number; width?: number; height?: number; authorized?: string[]; expected_revision?: string }\ninterface MediaPrepareView { schema: string; ref: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; requirements: { nodes: number; models: number; unresolved: number; statuses: string[] }; budget: BudgetView }\ninterface MediaSubmitArgs { ref: string; idempotency_key: string; authorized?: string[] }\ninterface MediaSubmitView { schema: string; ref: string; plan_digest: string; recipe_id: string; capability: string; status: string; created: boolean; job_id: string; job_state: string | null; prompt_id: string | null; server_version: string | null; workflow_digest: string; image_blake3: string; budget: BudgetView }\ninterface MediaFactView { id: string; kind: \"media\"; ref: string; status: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; diagnostics: string[]; prompt_id?: string; server_version?: string; image_blake3?: string; job_id?: string; job_state?: string }\ninterface AttributedView<T> { status: string; value: T | null; source: string }\ninterface MediaProvenanceView { schema: string; artifact_digest: AttributedView<string>; artifact_bytes: AttributedView<number>; artifact_format: AttributedView<string>; width_px: AttributedView<number>; height_px: AttributedView<number>; embedded_status: AttributedView<string>; embedded_keywords: string[]; prompt_graph_digest: AttributedView<string>; workflow_digest_requested: AttributedView<string>; backend: AttributedView<string>; job_id: AttributedView<string>; prompt_id: AttributedView<string>; server_version: AttributedView<string>; seed: AttributedView<unknown>; steps: AttributedView<unknown>; cfg: AttributedView<unknown>; sampler_name: AttributedView<string>; scheduler: AttributedView<string>; prompt_text: AttributedView<string>; negative_text: AttributedView<string>; model_name: AttributedView<string>; model_digest: AttributedView<string>; duration_ms: AttributedView<number>; artifact_digest_reported: AttributedView<string>; artifact_digest_matches_inspected: AttributedView<boolean>; size_matches_inspected: AttributedView<boolean>; origin_refs: string[]; lock_digest: AttributedView<string>; lock_digest_matches_receipt: AttributedView<boolean>; provision_present: boolean; visual_status: string; cinematic_approval: boolean; bitwise_deterministic_claim: boolean; evidence_scope: string; truncated_fields: string[]; report_digest: string; budget: BudgetView }\n",
     );
+    // SAI-264: the args interface derives from the canonical
+    // declaration; the view above stays a static projection.
+    out.push_str(&crate::discovery::media_provenance_guest_interface(false));
+    out.push('\n');
     out
 }
 
@@ -2973,8 +2977,7 @@ pub fn project_typescript_signatures(grant: &CodeModeGrant) -> String {
 /// capability the guest code receives: the typed functions over
 /// one authenticated, sequenced fetch channel. No filesystem,
 /// process, path or general-network helper is exported.
-pub fn guest_shim_ts() -> &'static str {
-    r#"// sai SDK shim for isolated Code Mode guests (host-authored).
+const GUEST_SHIM_TS_RAW: &str = r#"// sai SDK shim for isolated Code Mode guests (host-authored).
 // Typed surface only: discover/compare/inspect/submit/overlay over the
 // sequenced broker envelope. No fs/process/network primitives.
 export interface CandidateInput { yaw_deg: number; height_m: number }
@@ -3099,7 +3102,19 @@ export const sai = {
     return call<MediaProvenanceView>("media_provenance", args);
   },
 };
-"#
+"#;
+
+/// Guest shim with the `MediaProvenanceArgs` interface derived
+/// from the canonical declaration (SAI-264); every other line
+/// is the static raw shim above.
+pub fn guest_shim_ts() -> &'static str {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        GUEST_SHIM_TS_RAW.replace(
+            "export interface MediaProvenanceArgs { ref: string; expected_digest?: string }",
+            &crate::discovery::media_provenance_guest_interface(true),
+        )
+    })
 }
 
 /// Mints a host-side parent operation identity for one composed
