@@ -165,6 +165,13 @@ export interface CodeModeDiscoverView {
     readonly executable: boolean;
     /** Fixed artifact digest for `media_provenance` (SAI-247), or null. */
     readonly provenance_digest: string | null;
+    /**
+     * Pinned digest of every host-fixed provenance
+     * candidate in fix order (SAI-255): each digest is a
+     * reference one granted `mediaProvenance` call may
+     * present in this session. Empty when none is fixed.
+     */
+    readonly provenance_digests: readonly string[];
   } | null;
   readonly budget: CodeModeBudgetView;
 }

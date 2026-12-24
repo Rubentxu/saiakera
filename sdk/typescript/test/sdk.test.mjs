@@ -4003,6 +4003,39 @@ test("mediaProvenance reaches Rust over the committed artifact (real binary, SAI
   assert.equal(entry.available, true);
 });
 
+test("mediaProvenance inspects two committed artifacts in one client session (SAI-255)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (SAIKERA_BIN or cargo metadata)");
+    return;
+  }
+  const pngA = join(PACKAGE_ROOT, "..", "..", "evidence", "sai225-comfy-real.png");
+  const pngB = join(PACKAGE_ROOT, "..", "..", "evidence", "sai232-comfy-real.png");
+  if (!existsSync(pngA) || !existsSync(pngB)) {
+    t.skip("committed SAI-225/SAI-232 evidence artifacts not present in this checkout");
+    return;
+  }
+  const client = createSaiakeraClient({ binaryPath: BINARY });
+  const summaryA = await client.mediaProvenance(pngA);
+  const summaryB = await client.mediaProvenance(pngB);
+  assert.equal(summaryA.schema, "saiakera.media-provenance-summary.v1");
+  assert.equal(summaryB.schema, "saiakera.media-provenance-summary.v1");
+  assert.equal(
+    summaryA.artifact_digest.value,
+    "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+  );
+  assert.equal(
+    summaryB.artifact_digest.value,
+    "1b8b4c8be24adc135c8ef2593af030c3cad8b5fec5fba0754444b547ffd4ea50",
+  );
+  assert.equal(summaryA.artifact_digest.status, "measured");
+  assert.equal(summaryB.artifact_digest.status, "measured");
+  assert.equal(summaryA.embedded_status.value, "recovered");
+  assert.equal(summaryB.embedded_status.value, "recovered");
+  assert.equal(summaryA.cinematic_approval, false);
+  assert.equal(summaryB.cinematic_approval, false);
+  assert.notEqual(summaryA.report_digest, summaryB.report_digest);
+});
+
 test("comfyRecipeDescribe/Plan reach Rust and a tampered plan refuses before effects (real binary)", async (t) => {
   if (!BINARY) {
     t.skip("no saiakera binary resolvable (SAIKERA_BIN or cargo metadata)");

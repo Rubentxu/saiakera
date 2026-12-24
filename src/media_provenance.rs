@@ -111,6 +111,35 @@
 //! The full report (embedded graphs included) stays on
 //! the library/CLI surfaces; granted surfaces publish the
 //! budgeted summary only and approve nothing.
+//!
+//! **Multiple candidates per session (SAI-255).** A host
+//! may fix up to [`MAX_GRANTED_CANDIDATES`] candidates for
+//! one session (MCP repeats `--provenance`; a Code Mode
+//! binding registers each with
+//! `with_provenance_candidate`). Every candidate is pinned
+//! by the Blake3 digest computed when the host fixed it,
+//! and discovery publishes those digests as the references
+//! a granted call may present — the same digest-reference
+//! vocabulary SAI-247 already used for one artifact, now
+//! emitted per candidate. [`inspect_granted_candidate`]
+//! resolves a reference only against that fixed set, under
+//! the current session's grant, re-verifying the pinned
+//! digest over the bytes before publishing: a digest of
+//! another session or project, a path-like value or any
+//! unknown digest is foreign, moved bytes or a mismatched
+//! `expected_digest` are stale, and a deleted candidate is
+//! unavailable. No client-named path is ever read and no
+//! second artifact store is created; the single-artifact
+//! [`inspect_granted_artifact`] path is preserved verbatim
+//! for compatibility. The job store's handle vocabulary
+//! was not reused for the reference because its publication
+//! receipt carries no generation facts (seed, prompt,
+//! versions) this summary publishes and its opening is
+//! gated by owner/expiry rules of the jobs endpoint, while
+//! the rehearsal candidate store keeps records without
+//! artifact bytes; the digest reference the granted
+//! surfaces already mint and validate is the sufficient,
+//! already-emitted vocabulary.
 
 use crate::media_comfy::{blake3_hex, canonical_json};
 use crate::media_deps::ComfyRuntimeLock;
@@ -220,6 +249,13 @@ pub const PROVENANCE_SURFACE_TEXT_CHARS: usize = 256;
 /// Entry cap of one list field (keywords, origin
 /// references) inside the bounded summary (SAI-247).
 pub const PROVENANCE_SURFACE_LIST_MAX: usize = 8;
+/// Maximum provenance candidates one granted session may
+/// fix (SAI-255): a host fixes each candidate and its
+/// pinned digest at session start; beyond this cap the
+/// host must split sessions instead of widening the grant.
+/// The cap bounds discovery output (one 64-hex digest per
+/// candidate) before it travels.
+pub const MAX_GRANTED_CANDIDATES: usize = 8;
 
 /// Provenance refusal, with the stable code the client reads.
 #[derive(Debug, Clone)]
@@ -2947,6 +2983,107 @@ pub fn inspect_granted_artifact(
     Ok(report.surface_summary())
 }
 
+/// One host-fixed provenance candidate of a granted
+/// session (SAI-255): an artifact file, its optional
+/// host-fixed generation receipt, and the Blake3 digest
+/// pinned when the host fixed it. The paths are host state
+/// and never cross to the client; the digest is the only
+/// reference a granted call may present for this candidate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantedProvenanceCandidate {
+    /// Blake3 digest pinned at fix time (64 lowercase hex).
+    pub digest: String,
+    /// Host-fixed artifact path (never client-supplied).
+    pub artifact_path: PathBuf,
+    /// Host-fixed generation receipt beside the artifact.
+    pub receipt_path: Option<PathBuf>,
+}
+
+/// Fixes one granted candidate (SAI-255): computes the
+/// pinned digest over the artifact bytes now, bounded by
+/// [`MAX_ARTIFACT_BYTES`] through
+/// [`fixed_artifact_digest`]. An unreadable or over-cap
+/// file refuses with [`PROV_ARTIFACT_UNREADABLE`] before
+/// any session grants inspection over it.
+pub fn granted_candidate(
+    artifact_path: impl Into<PathBuf>,
+    receipt_path: Option<impl Into<PathBuf>>,
+) -> ProvenanceResult<GrantedProvenanceCandidate> {
+    let artifact_path = artifact_path.into();
+    Ok(GrantedProvenanceCandidate {
+        digest: fixed_artifact_digest(&artifact_path)?,
+        artifact_path,
+        receipt_path: receipt_path.map(Into::into),
+    })
+}
+
+/// The granted multi-candidate inspection (SAI-255):
+/// resolves `reference` against the candidates the host
+/// fixed for the current session and inspects only the
+/// matching one, through the same per-candidate seam as
+/// SAI-247 ([`inspect_granted_artifact`]). Stable
+/// refusals, mutating nothing:
+///
+/// - [`PROV_UNAVAILABLE`]: no candidate is fixed for this
+///   session, or the matched candidate's file is gone;
+/// - [`PROV_FOREIGN_REFERENCE`]: `reference` is not a
+///   digest-shaped value, or matches no fixed candidate —
+///   a digest of another session or project is foreign
+///   here and reveals nothing about it;
+/// - [`PROV_STALE_REFERENCE`]: the candidate's bytes moved
+///   since its digest was pinned, or `expected_digest`
+///   disagrees with the freshly measured digest.
+///
+/// On success the bounded [`ProvenanceSurfaceSummary`] of
+/// that one candidate is returned; a session may repeat
+/// the call per candidate without reconfiguring.
+pub fn inspect_granted_candidate(
+    candidates: &[GrantedProvenanceCandidate],
+    reference: &str,
+    expected_digest: Option<&str>,
+) -> ProvenanceResult<ProvenanceSurfaceSummary> {
+    if candidates.is_empty() {
+        return Err(ProvenanceError::new(
+            PROV_UNAVAILABLE,
+            "no provenance candidate is fixed for this session; \
+             the host fixes candidates before inspection is granted"
+                .to_string(),
+            Some("reference"),
+        ));
+    }
+    if !is_digest_reference(reference) {
+        return Err(ProvenanceError::new(
+            PROV_FOREIGN_REFERENCE,
+            format!(
+                "reference `{}` is not a Blake3 digest reference; \
+                 only a digest emitted for a host-fixed candidate of this \
+                 session may be inspected and no path is accepted",
+                reference_echo(reference)
+            ),
+            Some("reference"),
+        ));
+    }
+    let Some(candidate) = candidates.iter().find(|entry| entry.digest == reference) else {
+        return Err(ProvenanceError::new(
+            PROV_FOREIGN_REFERENCE,
+            format!(
+                "reference `{}` is not one of the host-fixed candidate \
+                 digests of this session; only granted candidates may be \
+                 inspected and no path is accepted",
+                reference_echo(reference)
+            ),
+            Some("reference"),
+        ));
+    };
+    inspect_granted_artifact(
+        Some(&candidate.digest),
+        &candidate.artifact_path,
+        candidate.receipt_path.as_deref(),
+        reference,
+        expected_digest,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3987,6 +4124,119 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, PROV_UNAVAILABLE);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-255 (library seam): one session with two fixed
+    /// candidates inspects each by its pinned digest and
+    /// attributes it through its own receipt; a digest of
+    /// a third, unfixed candidate reads foreign exactly
+    /// like a path-like or unknown digest, moved bytes and
+    /// a mismatched expected digest read stale, an empty
+    /// set and a deleted file read unavailable, and
+    /// nothing mutates.
+    #[test]
+    fn sai255_granted_candidates_inspect_each_and_refuse_stably() {
+        let dir = std::env::temp_dir().join(format!(
+            "saiakera-prov255-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let stage = |name: &str, job: &str, seed: u64, width: u32| {
+            let bytes = png_with_texts(&[("prompt", &prompt_graph_json())], width, 384);
+            let artifact = dir.join(format!("{name}.png"));
+            fs::write(&artifact, &bytes).unwrap();
+            let digest = blake3_hex(&bytes);
+            let receipt = dir.join(format!("{name}.receipt.json"));
+            fs::write(
+                &receipt,
+                serde_json::to_vec(&serde_json::json!({
+                    "job_id": job, "seed": seed,
+                    "blake3_hex": digest, "size_bytes": bytes.len(),
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            (artifact, receipt, digest, bytes)
+        };
+        let (path_a, receipt_a, digest_a, bytes_a) = stage("cand-a", "job-a", 42, 512);
+        let (path_b, receipt_b, digest_b, bytes_b) = stage("cand-b", "job-b", 7, 256);
+        let third = png_with_texts(&[], 64, 64);
+        let digest_third = blake3_hex(&third);
+        assert_ne!(digest_a, digest_b);
+        let candidates = vec![
+            granted_candidate(&path_a, Some(&receipt_a)).unwrap(),
+            granted_candidate(&path_b, Some(&receipt_b)).unwrap(),
+        ];
+        assert_eq!(candidates[0].digest, digest_a);
+        assert_eq!(candidates[1].digest, digest_b);
+        let hashes_before: Vec<String> = [&path_a, &path_b, &receipt_a, &receipt_b]
+            .iter()
+            .map(|path| blake3_hex(&fs::read(path).unwrap()))
+            .collect();
+
+        // Both candidates inspect in the same session, each
+        // attributed through its own receipt.
+        let summary_a = inspect_granted_candidate(&candidates, &digest_a, Some(&digest_a)).unwrap();
+        let summary_b = inspect_granted_candidate(&candidates, &digest_b, None).unwrap();
+        assert_eq!(summary_a.artifact_digest.value.as_deref(), Some(digest_a.as_str()));
+        assert_eq!(summary_b.artifact_digest.value.as_deref(), Some(digest_b.as_str()));
+        assert_eq!(summary_a.job_id.value.as_deref(), Some("job-a"));
+        assert_eq!(summary_b.job_id.value.as_deref(), Some("job-b"));
+        assert_eq!(summary_a.seed.value, Some(serde_json::json!(42)));
+        assert_eq!(summary_b.seed.value, Some(serde_json::json!(7)));
+        assert_eq!(summary_a.cinematic_approval, false);
+        assert_eq!(summary_b.cinematic_approval, false);
+        // The multi-candidate seam delegates per candidate:
+        // identical to the single-artifact SAI-247 path.
+        let single_b = inspect_granted_artifact(
+            Some(&digest_b),
+            &path_b,
+            Some(&receipt_b),
+            &digest_b,
+            None,
+        )
+        .unwrap();
+        assert_eq!(summary_b, single_b);
+        let bytes_a_now = fs::read(&path_a).unwrap();
+        assert_eq!(bytes_a_now, bytes_a);
+        let bytes_b_now = fs::read(&path_b).unwrap();
+        assert_eq!(bytes_b_now, bytes_b);
+
+        // Foreign: unfixed third candidate, unknown digest
+        // and path-like values — one stable code, no bytes.
+        for foreign in [digest_third.as_str(), "0".repeat(64).as_str(), "cand-a.png", "/tmp/cand-a.png"] {
+            let err = inspect_granted_candidate(&candidates, foreign, None).unwrap_err();
+            assert_eq!(err.code, PROV_FOREIGN_REFERENCE, "ref {foreign}");
+        }
+        // Stale: expected_digest disagrees with measured.
+        let err = inspect_granted_candidate(&candidates, &digest_a, Some(&digest_b)).unwrap_err();
+        assert_eq!(err.code, PROV_STALE_REFERENCE);
+        // Stale: candidate bytes moved after pinning.
+        fs::write(&path_b, png_with_texts(&[], 32, 32)).unwrap();
+        let err = inspect_granted_candidate(&candidates, &digest_b, None).unwrap_err();
+        assert_eq!(err.code, PROV_STALE_REFERENCE);
+        fs::write(&path_b, &bytes_b).unwrap();
+        // Unavailable: empty set, and deleted candidate file.
+        let err = inspect_granted_candidate(&[], &digest_a, None).unwrap_err();
+        assert_eq!(err.code, PROV_UNAVAILABLE);
+        let gone = granted_candidate(&path_a, Some(&receipt_a)).unwrap();
+        fs::remove_file(&path_a).unwrap();
+        let err = inspect_granted_candidate(&[gone], &digest_a, None).unwrap_err();
+        assert_eq!(err.code, PROV_UNAVAILABLE);
+        fs::write(&path_a, &bytes_a).unwrap();
+
+        // Nothing mutated by inspection or refusals.
+        let hashes_after: Vec<String> = [&path_a, &path_b, &receipt_a, &receipt_b]
+            .iter()
+            .map(|path| blake3_hex(&fs::read(path).unwrap()))
+            .collect();
+        assert_eq!(hashes_before, hashes_after);
         let _ = fs::remove_dir_all(&dir);
     }
 }

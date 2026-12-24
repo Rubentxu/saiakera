@@ -88,6 +88,7 @@ const EXPECTED_LIMIT_KEYS = [
   "program_text_not_allowed_code",
   "proposal_max_bytes",
   "proposal_max_diff_paths",
+  "provenance_candidate_max_count",
   "provenance_foreign_reference_code",
   "provenance_stale_reference_code",
   "provenance_unavailable_code",

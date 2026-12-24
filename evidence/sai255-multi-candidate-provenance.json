@@ -1,0 +1,313 @@
+{
+ "schema": "saiakera.sai255-multi-candidate-provenance-evidence.v1",
+ "task": "SAI-255 (B04) \u2014 Inspect multiple authorized media candidates within one agent session",
+ "date": "2026-12-24",
+ "base_revision": "ae6febc7bea933e811832ef971fb4881e4104a76 (origin/main)",
+ "final_commit": "the single feat(media) commit carrying this file",
+ "binary": "saiakera 0.1.0 (ae6febc7bea933e811832ef971fb4881e4104a76)",
+ "design": {
+  "reference_vocabulary": "SAI-247 Blake3 digest references, emitted per candidate by discovery (topic provenance_digests / full media_provenance block): the only reference a granted call may present. No new handle syntax, no client path, no second artifact store.",
+  "fixing": "Host fixes up to MAX_GRANTED_CANDIDATES=8 candidates at session start: MCP repeats --provenance REL (receipts --provenance-receipt REL paired positionally, digest pinned at startup, duplicates refused, all resolved inside --root); Code Mode MediaBinding.with_provenance_artifact/with_provenance_candidate registers each (first mirrors the SAI-247 single fields).",
+  "resolution": "inspect_granted_candidate: empty set -> provenance_unavailable; non-digest-shaped ref -> provenance_foreign_reference; digest not in this session's fixed set (other project/session included, no content revealed) -> provenance_foreign_reference; match delegates to the SAI-247 inspect_granted_artifact (receipt load, bytes re-measured vs pinned digest -> provenance_stale_reference on moved bytes or expected_digest mismatch, deleted file -> provenance_unavailable).",
+  "why_not_job_handles": "The job store handle binds job/project/digest/expiry but its PublishReceipt carries no generation facts (seed, prompt, versions, workflow) the provenance summary publishes, and open_artifact is gated by owner JobGrant + injected today of the jobs endpoint that provenance sessions do not hold; the rehearsal candidate store keeps sealed records without artifact bytes (reference string only), so candidate_id alone cannot resolve bytes. The digest reference discovery already minted and validated in SAI-247 is the sufficient reusable vocabulary; no parallel store was created.",
+  "compatibility": "Single-artifact SAI-247 sessions are unchanged: one --provenance + one receipt behaves byte-identically (sai247 suites pass); legacy summary fields (provenance_digest, artifact_digest, name, receipt_fixed) mirror the first candidate; hand-assembled single-artifact Code Mode bindings keep the exact SAI-247 dispatch path."
+ },
+ "artifacts_reused": {
+  "candidate_a": {
+   "path": "evidence/sai225-comfy-real.png (committed SAI-225 real ComfyUI output; copied into the shared staging dir, never regenerated)",
+   "blake3": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+   "size_bytes": 294069,
+   "job_id": "job-5b6dba5a9108c3ec09b62ebf5a350bea",
+   "receipt_sidecar": "staged receipt-a.json derived from evidence/sai225-comfy-real.json legs.real facts (same derivation as SAI-247)",
+   "generated_in_this_task": false
+  },
+  "candidate_b": {
+   "path": "evidence/sai232-comfy-real.png (committed SAI-232 real ComfyUI output, byte-identical copy of its published job artifact; copied, never regenerated)",
+   "blake3": "1b8b4c8be24adc135c8ef2593af030c3cad8b5fec5fba0754444b547ffd4ea50",
+   "size_bytes": 66751,
+   "job_id": "job-3230c7d786395a9e18bd0f7253106b83",
+   "receipt_sidecar": "staged receipt-b.json derived from evidence/sai232-comfy-install.json legs.probe_and_generation_real.generation (comfy_evidence + handle + command seed/steps/cfg)",
+   "generated_in_this_task": false
+  },
+  "gpu_used": false
+ },
+ "surfaces": {
+  "library": "PASS (inspect_granted_candidate + GrantedProvenanceCandidate; unit test sai255_granted_candidates_inspect_each_and_refuse_stably)",
+  "cli": "PASS (installed binary: provenance --summary over both staged copies equals library summaries)",
+  "sdk": "PASS (TypeScript client mediaProvenance over CliTransport to the same binary, both artifacts in one client session; sdk.test.mjs SAI-255 test)",
+  "mcp": "PASS (real stdio server: one session fixing both candidates inspects each by digest; topic names both digests; negatives below)",
+  "code_mode": "PASS via BrokerCore harness (real grant + real media_provenance dispatch over two registered candidates; MOCK executor recorded 0 calls; live OpenSandbox guest NOT_RUN \u2014 SAI-256)"
+ },
+ "equivalence": {
+  "method": "canonical JSON (sorted keys, compact separators, integral floats folded to ints for the JS round-trip) sha256 of the bounded summary per candidate per surface; Code Mode compared without its added budget block. Every surface inspected the same absolute staged path per candidate (the report seal binds the reference string).",
+  "candidate_a": {
+   "cli": {
+    "sha256": "125e4f1a93225e71b49f4b22f28f6d28296ff88bfa25986e91b6695a37ba8131",
+    "canonical_bytes": 4063,
+    "equal_to_cli": true
+   },
+   "mcp": {
+    "sha256": "125e4f1a93225e71b49f4b22f28f6d28296ff88bfa25986e91b6695a37ba8131",
+    "canonical_bytes": 4063,
+    "equal_to_cli": true
+   },
+   "code_mode": {
+    "sha256": "125e4f1a93225e71b49f4b22f28f6d28296ff88bfa25986e91b6695a37ba8131",
+    "canonical_bytes": 4063,
+    "equal_to_cli": true
+   },
+   "sdk": {
+    "sha256": "125e4f1a93225e71b49f4b22f28f6d28296ff88bfa25986e91b6695a37ba8131",
+    "canonical_bytes": 4063,
+    "equal_to_cli": true
+   },
+   "all_equal": true
+  },
+  "candidate_b": {
+   "cli": {
+    "sha256": "85400d02877d2ae310f94d41215c68e54cad0ec3f48a405ae11323440c96d107",
+    "canonical_bytes": 4102,
+    "equal_to_cli": true
+   },
+   "mcp": {
+    "sha256": "85400d02877d2ae310f94d41215c68e54cad0ec3f48a405ae11323440c96d107",
+    "canonical_bytes": 4102,
+    "equal_to_cli": true
+   },
+   "code_mode": {
+    "sha256": "85400d02877d2ae310f94d41215c68e54cad0ec3f48a405ae11323440c96d107",
+    "canonical_bytes": 4102,
+    "equal_to_cli": true
+   },
+   "sdk": {
+    "sha256": "85400d02877d2ae310f94d41215c68e54cad0ec3f48a405ae11323440c96d107",
+    "canonical_bytes": 4102,
+    "equal_to_cli": true
+   },
+   "all_equal": true
+  },
+  "candidate_a_all_equal": true,
+  "candidate_b_all_equal": true,
+  "report_digest_a": "d7585ffccf5495a19928a6713cec2bb89eae2094d02b0050890ce4e636b02f3d",
+  "report_digest_b": "bfb477ccb0045906d39164c7043a9588f127898e9b2f616cadc11a956b99b360",
+  "summary_bytes_compact": {
+   "a": 4063,
+   "b": 4102
+  },
+  "surface_cap_bytes": 8192
+ },
+ "attribution_spot_values": {
+  "candidate_a": {
+   "job_id": {
+    "source": "generation_receipt",
+    "status": "declared",
+    "value": "job-5b6dba5a9108c3ec09b62ebf5a350bea"
+   },
+   "steps": {
+    "source": "generation_receipt",
+    "status": "declared",
+    "value": 12
+   },
+   "seed": {
+    "source": "generation_receipt",
+    "status": "declared",
+    "value": 42
+   },
+   "artifact_digest_matches_inspected": {
+    "source": "inspected_artifact_bytes:generation_receipt",
+    "status": "measured",
+    "value": true
+   }
+  },
+  "candidate_b": {
+   "job_id": {
+    "source": "generation_receipt",
+    "status": "declared",
+    "value": "job-3230c7d786395a9e18bd0f7253106b83"
+   },
+   "steps": {
+    "source": "generation_receipt",
+    "status": "declared",
+    "value": 4
+   },
+   "seed": {
+    "source": "generation_receipt",
+    "status": "declared",
+    "value": 42
+   },
+   "artifact_digest_matches_inspected": {
+    "source": "inspected_artifact_bytes:generation_receipt",
+    "status": "measured",
+    "value": true
+   },
+   "backend": {
+    "source": "generation_receipt",
+    "status": "declared",
+    "value": "comfy-image-v1+wf-4785120ffdd88b99-mt-fe249735ebef7708"
+   }
+  },
+  "cinematic_approval": false,
+  "bitwise_deterministic_claim": false
+ },
+ "negatives": [
+  {
+   "surface": "mcp",
+   "case": "unknown digest (222...2)",
+   "code": "provenance_foreign_reference",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "other-session digest (333...3)",
+   "code": "provenance_foreign_reference",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "path-like ref (cand-b.png)",
+   "code": "provenance_foreign_reference",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "stale expected_digest (ref B, expected A)",
+   "code": "provenance_stale_reference",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "mcp",
+   "case": "candidate B deleted mid-session",
+   "code": "provenance_unavailable",
+   "result": "FAIL_AS_EXPECTED",
+   "note": "same session inspected B again after restore"
+  },
+  {
+   "surface": "mcp",
+   "case": "no --provenance fixed in session",
+   "code": "provenance_unavailable",
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "code_mode",
+   "case": "foreign/other-session/path-like/stale-expected/moved-bytes/deleted",
+   "codes": {
+    "deleted_candidate": "provenance_unavailable",
+    "foreign_digest": "provenance_foreign_reference",
+    "other_session_digest": "provenance_foreign_reference",
+    "path_like_ref": "provenance_foreign_reference",
+    "stale_expected_digest": "provenance_stale_reference",
+    "stale_moved_bytes": "provenance_stale_reference"
+   },
+   "result": "FAIL_AS_EXPECTED"
+  },
+  {
+   "surface": "code_mode",
+   "case": "binding without fixed candidates",
+   "code": "missing_grant",
+   "result": "FAIL_AS_EXPECTED (missing_grant, function not offered)"
+  },
+  {
+   "surface": "library",
+   "case": "unfixed third candidate digest / moved bytes / deleted file / empty set",
+   "codes": {
+    "foreign": "provenance_foreign_reference",
+    "stale": "provenance_stale_reference",
+    "unavailable": "provenance_unavailable"
+   },
+   "result": "FAIL_AS_EXPECTED (unit test sai255_granted_candidates_inspect_each_and_refuse_stably)"
+  }
+ ],
+ "discovery": {
+  "mcp_topic_with_two_candidates": {
+   "available": true,
+   "provenance_digest": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+   "provenance_digests": [
+    "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+    "1b8b4c8be24adc135c8ef2593af030c3cad8b5fec5fba0754444b547ffd4ea50"
+   ],
+   "next_actions": [
+    "describe",
+    "call"
+   ]
+  },
+  "mcp_full_block": {
+   "artifact_digest": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+   "artifact_digests": [
+    "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+    "1b8b4c8be24adc135c8ef2593af030c3cad8b5fec5fba0754444b547ffd4ea50"
+   ],
+   "candidate_count": 2,
+   "candidates": [
+    {
+     "artifact_digest": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+     "name": "cand-a.png",
+     "receipt_fixed": true
+    },
+    {
+     "artifact_digest": "1b8b4c8be24adc135c8ef2593af030c3cad8b5fec5fba0754444b547ffd4ea50",
+     "name": "cand-b.png",
+     "receipt_fixed": true
+    }
+   ],
+   "enabled": true,
+   "name": "cand-a.png",
+   "receipt_fixed": true
+  },
+  "mcp_topic_without_candidates": {
+   "available": false,
+   "next_actions": [
+    "describe"
+   ],
+   "has_provenance_digests": false,
+   "unavailable_reason": "requires a host-fixed provenance artifact this session does not have (mcp --provenance REL)"
+  },
+  "code_mode_discover_digests": "integration test asserts media.provenance_digest == candidate A and media.provenance_digests == [A, B]; bare binding publishes [] and null"
+ },
+ "mutation": {
+  "hashes_before_cli_mcp_sdk_legs": {
+   "cand-a.png": "f9ce0dcdd03764a14c741fa724da55a474a8d36d58cbf9e1f075de2b4c837781",
+   "cand-b.png": "89feecb0d4fd0750b52a5e5e35a41b8c781eb6b5db13f043245843f44755a6d3",
+   "receipt-a.json": "61f5d064767fc22570814518c90121460fba3319952f4005807d566dd8d54c14",
+   "receipt-b.json": "ab73cdb78ffb1fa7d9bb95f5fc61a1e6e90a54021774427840adbfcf285ff85c"
+  },
+  "hashes_after": {
+   "cand-a.png": "f9ce0dcdd03764a14c741fa724da55a474a8d36d58cbf9e1f075de2b4c837781",
+   "cand-b.png": "89feecb0d4fd0750b52a5e5e35a41b8c781eb6b5db13f043245843f44755a6d3",
+   "receipt-a.json": "61f5d064767fc22570814518c90121460fba3319952f4005807d566dd8d54c14",
+   "receipt-b.json": "ab73cdb78ffb1fa7d9bb95f5fc61a1e6e90a54021774427840adbfcf285ff85c"
+  },
+  "unchanged": true,
+  "code_mode_executor_calls": 0
+ },
+ "acs": {
+  "AC1": "PASS \u2014 one granted session inspects two distinct authorized candidates (SAI-225 and SAI-232 committed PNGs) by their pinned digests on MCP stdio, Code Mode (BrokerCore + MOCK executor, 0 calls), CLI mirror and SDK, with identical bounded attributed summaries per candidate (canonical digests in equivalence).",
+  "AC2": "PASS \u2014 refs of another session/project (unknown/other digest), path-like refs, stale refs (expected_digest mismatch, moved bytes) and unavailable candidates (deleted file, nothing fixed, ungranted Code Mode) refuse with stable codes provenance_foreign_reference / provenance_stale_reference / provenance_unavailable (+ missing_grant ungranted), mutating nothing (hashes unchanged, executor 0 calls); summaries stay capped at 8192 compact bytes; discovery advertises the operation callable only when candidates are fixed and names each digest then (topic available flag + provenance_digests, describe callable).",
+  "AC3": "PASS \u2014 no filesystem authority beyond host-fixed files inside the MCP root / host binding: every candidate path is host state resolved at startup, clients present only discovery-emitted digests, and no second artifact store exists (the fixed set lives in session config/binding memory). Both artifacts are pre-existing committed files; zero generation ran (CPU only, no server contacted)."
+ },
+ "honest_limits": [
+  "Code Mode live OpenSandbox guest: NOT_RUN (SAI-256 owns the live guest). The leg ran the real BrokerCore dispatch+grant with a MOCK executor that records calls and was never invoked; that proves the granted operation and its refusals, not guest isolation over a real sandbox.",
+  "The host fixes candidates at session start (at most 8); candidates produced after a session starts join the next session. Resolving freshly produced job-store artifacts mid-session without host fixing is out of scope by design (it would need the jobs endpoint's owner/expiry grant inside provenance).",
+  "Granted surfaces publish only the bounded summary (8192-byte cap, texts truncated with truncated_fields naming them); the full ProvenanceReport stays on library/CLI surfaces, as in SAI-247.",
+  "report_digest seals the full report including the inspected reference string; equivalence legs stage one shared absolute path per candidate, as in SAI-247.",
+  "Receipt sidecars in staging are derived from the committed SAI-225/SAI-232 evidence facts; runtime-lock/provision linkage legs remain covered by the SAI-239/246 library tests.",
+  "MCP receipts pair positionally with artifacts (--provenance-receipt i belongs to --provenance i); more receipts than artifacts is a startup error, as is a duplicate candidate digest or more than 8 candidates."
+ ],
+ "reproduce": [
+  "cargo build --release --locked --features mcp,opensandbox",
+  "cargo test --release --locked --features mcp,opensandbox --lib -- sai255 sai247 discover_media_provenance media_provenance_announces",
+  "cargo test --release --locked --features mcp,opensandbox --test sai255_multi_candidate --test sai247_provenance_surfaces -- --nocapture",
+  "<binary> provenance <staged cand-a.png> --receipt=<staged receipt-a.json> --summary   # and cand-b likewise",
+  "<binary> mcp --root <staged root> --provenance cand-a.png --provenance cand-b.png --provenance-receipt receipt-a.json --provenance-receipt receipt-b.json   # then saiakera_discover {\"media_provenance\": {\"ref\": \"<digest from topic provenance_digests>\"}} per candidate",
+  "cd sdk/typescript && node scripts/generate-types.mjs --binary <binary> && node scripts/check-contracts.mjs --binary <binary> --self-test && SAIKERA_TSC=$HOME/.asdf/installs/nodejs/24.21.0/bin/tsc SAIKERA_BIN=<binary> node --test test/sdk.test.mjs"
+ ],
+ "test_counts": {
+  "integration_sai255": "2 passed (library+CLI, Code Mode)",
+  "integration_sai247": "3 passed (compat)",
+  "unit_sai255_sai247_filtered": "7 passed (library sai247 x2 + sai255, discovery sai247 + sai255, MCP sai247 + sai255)",
+  "lib_modules_media_provenance_discovery_mcp_codemode": "91 passed",
+  "sai237_media_codemode": "4 passed",
+  "sai159_jobs": "11 passed",
+  "sdk": "82 passed (tsc tsconfig.json + tsconfig.check.json clean)",
+  "check_contracts": "PASS (fingerprint 7b8e93396bf21e8df83f3426b9c1590c8d8e75c9c01db1e1050eafa99a3fa2ed, 79 schemas; limits vocabulary gained provenance_candidate_max_count)"
+ }
+}
