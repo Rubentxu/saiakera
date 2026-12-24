@@ -1,0 +1,861 @@
+{
+ "schema": "saiakera.sai251-agent-effort-evidence.v1",
+ "task": "SAI-251 (A08, OPCIONAL) — Measure agent effort for equivalent accepted creative results",
+ "date": "2026-12-24",
+ "base_revision": "91d2fbd051fa714d9b8ed6a6a15110d757f9ec3a (origin/main); branch feat/sai-251, single commit, no push",
+ "binary": {
+  "build_command": "CARGO_TARGET_DIR=<real>/runs-sai251/cargo-target cargo build --release --locked --bin saiakera (run once, 2m52s; copied to <real>/runs-sai251/saiakera-bin)",
+  "features": "default (none)",
+  "version": "saiakera 0.1.0 (91d2fbd051fa714d9b8ed6a6a15110d757f9ec3a)",
+  "sha256": "92a99ca0821d571395ed583fd41fabf21bbf99490f665f96fc9cf3a36f7c819a",
+  "note": "SAI-244 binary under <real>/saiakera-bin was NOT reused; version string binds base 91d2fbd"
+ },
+ "runtime_real": {
+  "route": "SAI-232 provisioned instance reused read-only (no provisioning, no downloads in this task); server started once from the provisioned workspace: .venv/bin/python main.py --listen 127.0.0.1 --port 8199 --disable-auto-launch",
+  "instance_id": "bed21e5e66dcddab1de2acee8023c994c11263ba1abf21100ac5ee579c28598d",
+  "comfyui_version": "0.49.3",
+  "devices": [
+   "cuda:0 NVIDIA GeForce RTX 4060 Ti : cudaMallocAsync"
+  ],
+  "torch_version": "2.14.1+cu126",
+  "checkpoint": {
+   "filename": "v1-5-pruned-emaonly.safetensors",
+   "size_bytes": 4265146304,
+   "blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae"
+  },
+  "checkpoint_note": "identity as provisioned/recorded in SAI-244 evidence; catalog re-listed it live this run (model_identity PASS)",
+  "gpu_before": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 2250 MiB, 620.85.02",
+  "gpu_after": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, 2059 MiB, 620.85.02",
+  "install_root": "<real>/cache (outside the repo; nothing committed)"
+ },
+ "fixed_task": {
+  "source": "examples/creative-package/preview-request.json (SAI-240), copied consumer under <real>/consumer",
+  "prompt": "portrait of a lighthouse keeper at dawn",
+  "negative_prompt": "blurry",
+  "model": "v1-5-pruned-emaonly.safetensors",
+  "steps": 20,
+  "cfg": 7.0,
+  "size": "512x512",
+  "seeds_per_pair": {
+   "1": 25101,
+   "2": 25102,
+   "3": 25103
+  }
+ },
+ "paired_design": {
+  "route_A": "media recipe plan (canonical prompt) + media recipe run, fresh job store per attempt",
+  "route_B": "media image --workflow=<raw-pN.json> (literal API graph file mirroring the built-in bindings) + matching flags, fresh job store per attempt; no recipe involved",
+  "orders": {
+   "1": "AB",
+   "2": "BA",
+   "3": "AB"
+  },
+  "separation": "equivalent-not-identical intention by route: B appends one trailing space to the prompt text (flag and graph node 6) and uses filename_prefix saiakera-raw (node 9). Fingerprint (workflow_digest+prompt+negative+model+cfg) and server cache keys therefore differ by route in both orders; client_ids and prompt_ids are all distinct and server history was never cleared between attempts (history 0 before, 6 after; 6 got-prompt lines), so adoption had full opportunity and never triggered (adopted_existing=false x6). Upstream node reuse across pairs (Checkpoint/CLIP cached where text repeats) is recorded per attempt; KSampler (node 3) executed in every attempt (never in server_reported_cached_nodes; server executed 2.42-20.10s, never 0.00s).",
+  "fresh_stores": "one new job store per attempt under <real>/runs-sai251/stores/ (job-contract replay impossible)",
+  "acceptance_criteria_same_both_routes": "CLI exit 0 + job receipt complete (job status) + ffprobe decodes PNG 512x512 + SAI-239/246 provenance over the same bytes with artifact_digest_matches_inspected=true and cinematic_approval=false (matches never approve)"
+ },
+ "budget": {
+  "max_generation_attempts": 6,
+  "attempts_recorded": 6,
+  "infrastructure_retries": 0,
+  "server_starts": 1,
+  "binary_builds": 1,
+  "downloads": 0,
+  "payments": 0,
+  "note": "attempt() invokes the generation CLI exactly once per attempt; the recorded run needed no rerun. One offline summary regeneration (no GPU attempt) after fixing the aggregator provenance path generation_linkage->generation; raw attempt files untouched"
+ },
+ "tokens": {
+  "status": "NOT_RUN",
+  "cause": "no token counter exists in repository telemetry (OperationContext/budget counters and ComfyEvidence expose calls/samples/polls/bytes, never tokens; re-grepped src/budget.rs src/codemode.rs src/operation.rs: no token counter)",
+  "payload_bytes_note": "post_body_bytes are reconstructed HTTP payload bytes (sorted compact JSON of {prompt,client_id,extra_data:{client_id}} mirroring submit_once in src/media_comfy.rs), recorded under their own name, never as tokens",
+  "hypothesis": "la reducción del 50% de tokens es una hipótesis, no un resultado medido"
+ },
+ "attempts": [
+  {
+   "seq": 1,
+   "pair": 1,
+   "seed": 25101,
+   "route": "A",
+   "cold_first_attempt": true,
+   "wall_ms": 22292,
+   "plan_wall_ms": 609,
+   "total_wall_ms": 22901,
+   "comfy_duration_ms": 21100,
+   "server_executed_s": 20.1,
+   "posts": 1,
+   "poll_count": 81,
+   "pending_polls": 80,
+   "calls_posts_plus_polls": 82,
+   "retries": {
+    "script": 0,
+    "server_traceback_lines_in_slice": 0,
+    "product_counter": "NOT_RUN"
+   },
+   "vram_peak_mib": 5140,
+   "vram_samples_in_window": 40,
+   "post_body_bytes_reconstructed": 936,
+   "graph_bytes_reconstructed": 752,
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "client_id": "a38f55ef3903843d5bc41140a931f8ca272e458ec6a09c5d20ce062e09dec1e5",
+   "prompt_id": "b4951a9a-28db-4c0b-8148-3a86add910ea",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [],
+   "sampling_executed": true,
+   "output_filename": "saiakera_00006_.png",
+   "artifact": {
+    "blake3": "ed580d8ac058c8dd59893d3817330e092b84188140cbe0ee0f14dfdf4157eb34",
+    "sha256": "274fafa1404e87e28cd3cbf220e7af9c8f901aa7c61b8c370d55402811cdeb3f",
+    "size_bytes": 416896
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-e69a8b01c497300e137a140cfde71983",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "ed580d8ac058c8dd59893d3817330e092b84188140cbe0ee0f14dfdf4157eb34",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 2,
+   "pair": 1,
+   "seed": 25101,
+   "route": "B",
+   "cold_first_attempt": false,
+   "wall_ms": 4047,
+   "plan_wall_ms": 0,
+   "total_wall_ms": 4047,
+   "comfy_duration_ms": 4001,
+   "server_executed_s": 3.36,
+   "posts": 1,
+   "poll_count": 15,
+   "pending_polls": 14,
+   "calls_posts_plus_polls": 16,
+   "retries": {
+    "script": 0,
+    "server_traceback_lines_in_slice": 0,
+    "product_counter": "NOT_RUN"
+   },
+   "vram_peak_mib": 4697,
+   "vram_samples_in_window": 7,
+   "post_body_bytes_reconstructed": 941,
+   "graph_bytes_reconstructed": 757,
+   "workflow_digest": "27c08202f993ba6fc0343b204d7f5798a8cd3b7ff9eb08356c306f9a1cf85281",
+   "client_id": "5472c88fb025659cbc6b9781e5f94a6ca5f3f12cdc5957df78ecff763bd048b8",
+   "prompt_id": "e00d7bf0-e190-4448-803d-d61512917b65",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "7"
+   ],
+   "sampling_executed": true,
+   "output_filename": "saiakera-raw_00001_.png",
+   "artifact": {
+    "blake3": "369551baa88020db40ef0873b303bcc2ce87206ba5808c465cad3840d90eb59a",
+    "sha256": "480e576968effec8ff9c3c66a0ff131a926c52e9868c1ed35a00747f23c4dcf4",
+    "size_bytes": 417130
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-4918d40b9c80e18115125bc776da5e65",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "369551baa88020db40ef0873b303bcc2ce87206ba5808c465cad3840d90eb59a",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 3,
+   "pair": 2,
+   "seed": 25102,
+   "route": "B",
+   "cold_first_attempt": false,
+   "wall_ms": 3558,
+   "plan_wall_ms": 0,
+   "total_wall_ms": 3558,
+   "comfy_duration_ms": 3521,
+   "server_executed_s": 2.53,
+   "posts": 1,
+   "poll_count": 11,
+   "pending_polls": 10,
+   "calls_posts_plus_polls": 12,
+   "retries": {
+    "script": 0,
+    "server_traceback_lines_in_slice": 0,
+    "product_counter": "NOT_RUN"
+   },
+   "vram_peak_mib": 4458,
+   "vram_samples_in_window": 6,
+   "post_body_bytes_reconstructed": 941,
+   "graph_bytes_reconstructed": 757,
+   "workflow_digest": "9e97642f1fca67eaf19c604ace8ea36ce801c520e48f8ff2cd2e84fdacaa5c25",
+   "client_id": "28c2d16c4f149e10967f96c95abd89eeaf439a532129bb922ba95a7e1fb1dd12",
+   "prompt_id": "1f85ac6e-617a-46cc-bb21-d48cf76bdca0",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "6",
+    "7"
+   ],
+   "sampling_executed": true,
+   "output_filename": "saiakera-raw_00002_.png",
+   "artifact": {
+    "blake3": "2b150bb25a05cd35190ada50c84facc66be95513662d19209eb7002f6c003084",
+    "sha256": "d7bef0fc2a2c87c6205b9909bbfc043d948b582cf52a396c1fc85338ecff2116",
+    "size_bytes": 333956
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-6f32eb80990381fe433e5a1eaa52648c",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "2b150bb25a05cd35190ada50c84facc66be95513662d19209eb7002f6c003084",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 4,
+   "pair": 2,
+   "seed": 25102,
+   "route": "A",
+   "cold_first_attempt": false,
+   "wall_ms": 4256,
+   "plan_wall_ms": 564,
+   "total_wall_ms": 4820,
+   "comfy_duration_ms": 3637,
+   "server_executed_s": 3.03,
+   "posts": 1,
+   "poll_count": 12,
+   "pending_polls": 11,
+   "calls_posts_plus_polls": 13,
+   "retries": {
+    "script": 0,
+    "server_traceback_lines_in_slice": 0,
+    "product_counter": "NOT_RUN"
+   },
+   "vram_peak_mib": 4844,
+   "vram_samples_in_window": 8,
+   "post_body_bytes_reconstructed": 936,
+   "graph_bytes_reconstructed": 752,
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "client_id": "52414bcd85858ae968afeb8f93e92daa3208b1c4cb0a9bfda643aaae4ba5b7af",
+   "prompt_id": "c3f03bab-2bd7-4bb0-9db3-ca3bf78c5815",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "7"
+   ],
+   "sampling_executed": true,
+   "output_filename": "saiakera_00007_.png",
+   "artifact": {
+    "blake3": "f8a714d643915cd623deeff82195fce94ef041ee9331102a17f7b66977c9605f",
+    "sha256": "97ae3e67fb5a872bd3a31875c05f405869c6df674258c5cc9c25c9973b0c6fe9",
+    "size_bytes": 333951
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-99ba5a70530eb1f5c00e3e596e0152d9",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "f8a714d643915cd623deeff82195fce94ef041ee9331102a17f7b66977c9605f",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 5,
+   "pair": 3,
+   "seed": 25103,
+   "route": "A",
+   "cold_first_attempt": false,
+   "wall_ms": 4428,
+   "plan_wall_ms": 554,
+   "total_wall_ms": 4982,
+   "comfy_duration_ms": 3775,
+   "server_executed_s": 2.42,
+   "posts": 1,
+   "poll_count": 11,
+   "pending_polls": 10,
+   "calls_posts_plus_polls": 12,
+   "retries": {
+    "script": 0,
+    "server_traceback_lines_in_slice": 0,
+    "product_counter": "NOT_RUN"
+   },
+   "vram_peak_mib": 4462,
+   "vram_samples_in_window": 8,
+   "post_body_bytes_reconstructed": 936,
+   "graph_bytes_reconstructed": 752,
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "client_id": "28ca1a8dcc665000cfd1e0b6db128e19837e783c4cf1b0ab7178fc55210f4e25",
+   "prompt_id": "1c4e2256-225f-41e6-9f5b-91bb7b938656",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "6",
+    "7"
+   ],
+   "sampling_executed": true,
+   "output_filename": "saiakera_00008_.png",
+   "artifact": {
+    "blake3": "b2d7f44a777e09ca4a200ebd986021169ca3d892109654e0cd83d1609063faea",
+    "sha256": "b5bc7730250c12f6850ff4494e739a09b162ada155832fc2b9c737ca682ce53b",
+    "size_bytes": 396737
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-7c9402cf63b58dfdeeaec9ed9e2dce31",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "b2d7f44a777e09ca4a200ebd986021169ca3d892109654e0cd83d1609063faea",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  },
+  {
+   "seq": 6,
+   "pair": 3,
+   "seed": 25103,
+   "route": "B",
+   "cold_first_attempt": false,
+   "wall_ms": 3227,
+   "plan_wall_ms": 0,
+   "total_wall_ms": 3227,
+   "comfy_duration_ms": 3194,
+   "server_executed_s": 2.6,
+   "posts": 1,
+   "poll_count": 12,
+   "pending_polls": 11,
+   "calls_posts_plus_polls": 13,
+   "retries": {
+    "script": 0,
+    "server_traceback_lines_in_slice": 0,
+    "product_counter": "NOT_RUN"
+   },
+   "vram_peak_mib": 4456,
+   "vram_samples_in_window": 6,
+   "post_body_bytes_reconstructed": 941,
+   "graph_bytes_reconstructed": 757,
+   "workflow_digest": "df1f675fbfdefe94f29c839ce67dfdb6a274944939d7f6d7105da5c422802397",
+   "client_id": "67f1aa5563250ef76117b335756fbec376eb4e1afb3d72442cb05b94935461ea",
+   "prompt_id": "fdc8617c-4350-46f7-99ce-9c4c60f2656d",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": [
+    "4",
+    "5",
+    "7"
+   ],
+   "sampling_executed": true,
+   "output_filename": "saiakera-raw_00003_.png",
+   "artifact": {
+    "blake3": "510177a7908f6b01585ad3dd69c614775e1fec7e9e35158532098988ad96bba1",
+    "sha256": "51562aad04d9f014ed0b29a738159eb6231d41487527bc1725b0bc59ee08bec1",
+    "size_bytes": 396742
+   },
+   "ffprobe": {
+    "codec_name": "png",
+    "width": 512,
+    "height": 512
+   },
+   "job": {
+    "job_id": "job-44b4510f342a3fc45c14d9baf87e3028",
+    "state": "complete"
+   },
+   "provenance": {
+    "artifact_digest": "510177a7908f6b01585ad3dd69c614775e1fec7e9e35158532098988ad96bba1",
+    "artifact_digest_status": "measured",
+    "artifact_digest_matches_inspected": true,
+    "size_matches_inspected": true,
+    "model_digest": {
+     "status": "observed_historical",
+     "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+     "source": "provision_receipt:checkpoints"
+    },
+    "cinematic_approval": false
+   },
+   "acceptance": "PASS"
+  }
+ ],
+ "pairs": [
+  {
+   "pair": 1,
+   "seed": "25101",
+   "a_wall_ms": 22292,
+   "b_wall_ms": 4047,
+   "delta_b_minus_a_wall_ms": -18245,
+   "a_executed_s": 20.1,
+   "b_executed_s": 3.36
+  },
+  {
+   "pair": 2,
+   "seed": "25102",
+   "a_wall_ms": 4256,
+   "b_wall_ms": 3558,
+   "delta_b_minus_a_wall_ms": -698,
+   "a_executed_s": 3.03,
+   "b_executed_s": 2.53
+  },
+  {
+   "pair": 3,
+   "seed": "25103",
+   "a_wall_ms": 4428,
+   "b_wall_ms": 3227,
+   "delta_b_minus_a_wall_ms": -1201,
+   "a_executed_s": 2.42,
+   "b_executed_s": 2.6
+  }
+ ],
+ "aggregates_median_range": {
+  "A": {
+   "label": "typed package (media recipe plan + media recipe run)",
+   "n_attempts": 3,
+   "accepted": 3,
+   "sampling_executed": 3,
+   "wall_ms": {
+    "n": 3,
+    "values": [
+     4256,
+     4428,
+     22292
+    ],
+    "median": 4428,
+    "range": [
+     4256,
+     22292
+    ]
+   },
+   "total_wall_ms": {
+    "n": 3,
+    "values": [
+     4820,
+     4982,
+     22901
+    ],
+    "median": 4982,
+    "range": [
+     4820,
+     22901
+    ]
+   },
+   "plan_wall_ms": {
+    "n": 3,
+    "values": [
+     554,
+     564,
+     609
+    ],
+    "median": 564,
+    "range": [
+     554,
+     609
+    ]
+   },
+   "comfy_duration_ms": {
+    "n": 3,
+    "values": [
+     3637,
+     3775,
+     21100
+    ],
+    "median": 3775,
+    "range": [
+     3637,
+     21100
+    ]
+   },
+   "server_executed_s": {
+    "n": 3,
+    "values": [
+     2.42,
+     3.03,
+     20.1
+    ],
+    "median": 3.03,
+    "range": [
+     2.42,
+     20.1
+    ]
+   },
+   "calls_posts_plus_polls": {
+    "n": 3,
+    "values": [
+     12,
+     13,
+     82
+    ],
+    "median": 13,
+    "range": [
+     12,
+     82
+    ]
+   },
+   "poll_count": {
+    "n": 3,
+    "values": [
+     11,
+     12,
+     81
+    ],
+    "median": 12,
+    "range": [
+     11,
+     81
+    ]
+   },
+   "vram_peak_mib": {
+    "n": 3,
+    "values": [
+     4462,
+     4844,
+     5140
+    ],
+    "median": 4844,
+    "range": [
+     4462,
+     5140
+    ]
+   },
+   "post_body_bytes_reconstructed": {
+    "n": 3,
+    "values": [
+     936,
+     936,
+     936
+    ],
+    "median": 936,
+    "range": [
+     936,
+     936
+    ]
+   },
+   "warm_only_excluding_seq1_cold": {
+    "n": 2,
+    "wall_ms": {
+     "n": 2,
+     "values": [
+      4256,
+      4428
+     ],
+     "median": 4342.0,
+     "range": [
+      4256,
+      4428
+     ]
+    },
+    "comfy_duration_ms": {
+     "n": 2,
+     "values": [
+      3637,
+      3775
+     ],
+     "median": 3706.0,
+     "range": [
+      3637,
+      3775
+     ]
+    },
+    "server_executed_s": {
+     "n": 2,
+     "values": [
+      2.42,
+      3.03
+     ],
+     "median": 2.7249999999999996,
+     "range": [
+      2.42,
+      3.03
+     ]
+    }
+   }
+  },
+  "B": {
+   "label": "raw workflow (media image --workflow=<raw.json>)",
+   "n_attempts": 3,
+   "accepted": 3,
+   "sampling_executed": 3,
+   "wall_ms": {
+    "n": 3,
+    "values": [
+     3227,
+     3558,
+     4047
+    ],
+    "median": 3558,
+    "range": [
+     3227,
+     4047
+    ]
+   },
+   "total_wall_ms": {
+    "n": 3,
+    "values": [
+     3227,
+     3558,
+     4047
+    ],
+    "median": 3558,
+    "range": [
+     3227,
+     4047
+    ]
+   },
+   "plan_wall_ms": null,
+   "comfy_duration_ms": {
+    "n": 3,
+    "values": [
+     3194,
+     3521,
+     4001
+    ],
+    "median": 3521,
+    "range": [
+     3194,
+     4001
+    ]
+   },
+   "server_executed_s": {
+    "n": 3,
+    "values": [
+     2.53,
+     2.6,
+     3.36
+    ],
+    "median": 2.6,
+    "range": [
+     2.53,
+     3.36
+    ]
+   },
+   "calls_posts_plus_polls": {
+    "n": 3,
+    "values": [
+     12,
+     13,
+     16
+    ],
+    "median": 13,
+    "range": [
+     12,
+     16
+    ]
+   },
+   "poll_count": {
+    "n": 3,
+    "values": [
+     11,
+     12,
+     15
+    ],
+    "median": 12,
+    "range": [
+     11,
+     15
+    ]
+   },
+   "vram_peak_mib": {
+    "n": 3,
+    "values": [
+     4456,
+     4458,
+     4697
+    ],
+    "median": 4458,
+    "range": [
+     4456,
+     4697
+    ]
+   },
+   "post_body_bytes_reconstructed": {
+    "n": 3,
+    "values": [
+     941,
+     941,
+     941
+    ],
+    "median": 941,
+    "range": [
+     941,
+     941
+    ]
+   },
+   "warm_only_excluding_seq1_cold": {
+    "n": 3,
+    "wall_ms": {
+     "n": 3,
+     "values": [
+      3227,
+      3558,
+      4047
+     ],
+     "median": 3558,
+     "range": [
+      3227,
+      4047
+     ]
+    },
+    "comfy_duration_ms": {
+     "n": 3,
+     "values": [
+      3194,
+      3521,
+      4001
+     ],
+     "median": 3521,
+     "range": [
+      3194,
+      4001
+     ]
+    },
+    "server_executed_s": {
+     "n": 3,
+     "values": [
+      2.53,
+      2.6,
+      3.36
+     ],
+     "median": 2.6,
+     "range": [
+      2.53,
+      3.36
+     ]
+    }
+   }
+  }
+ },
+ "acceptance": {
+  "route_A": "3/3 artifacts accepted (receipt+decode+provenance) and 3/3 sampling-executed",
+  "route_B": "3/3 artifacts accepted (receipt+decode+provenance) and 3/3 sampling-executed",
+  "quality_equivalent": true,
+  "note": "all six provenance reports: artifact_digest measured over inspected bytes == receipt blake3, matches=true, model_digest observed_historical (provision_receipt:checkpoints, pinned checkpoint blake3), cinematic_approval=false, bitwise_deterministic_claim=false"
+ },
+ "recommendation": "Quality is equivalent (3/3 both routes under identical criteria), so a recommendation is allowed. Sampling itself is indistinguishable at n=3 (warm server executed medians A 2.72s vs B 2.6s, ranges overlapping; comfy duration medians A 3775ms vs B 3521ms over all attempts). The measured execution-path effort favors B on wall (run medians A 4428ms vs B 3558ms; totals incl. plan A 4982ms vs B 3558ms) because route A pays recipe plan (median 564ms) plus run revalidation, while observed calls tie (posts+polls medians A 13 vs B 13). Recommend B only for regenerating an already-authored fixed graph; keep A as the default agent route for new semantic work, because B's raw-JSON authoring effort was NOT measured here (script fixture authored the files) and A buys catalog-bound validation before execution. No route is recommended for other tasks without repeating the measurement.",
+ "acceptance_criteria": [
+  {
+   "id": "AC1",
+   "result": "PASS",
+   "detail": "3 paired attempts per route (seeds 25101/25102/25103 equal within pair, AB/BA/AB), same model/inputs/quality criteria/budget; see attempts[]"
+  },
+  {
+   "id": "AC2",
+   "result": "PASS with tokens NOT_RUN",
+   "detail": "median/range per route for wall, comfy duration, server executed, calls (posts+polls), VRAM peak, payload bytes; retries observed 0 (script) with product retry counter NOT_RUN (no such field in ComfyEvidence); tokens NOT_RUN with cause (see tokens)"
+  },
+  {
+   "id": "AC3",
+   "result": "PASS",
+   "detail": "recommendation issued only under demonstrated equivalent quality (3/3 accepted+executed both routes); same artifact bytes reused for decode+receipt+provenance (no regeneration); one binary build and one server start, provisioning reused, zero downloads"
+  }
+ ],
+ "results": [
+  "RESULT package_validate PASS copied creative-package valid offline",
+  "RESULT port_free_before PASS loopback port 8199 free before start",
+  "RESULT provisioning PASS existing SAI-232 active instance reused: bed21e5e66dcddab1de2acee8023c994c11263ba1abf21100ac5ee579c28598d",
+  "RESULT server_start PASS ComfyUI answering loopback http://127.0.0.1:8199 (single start for all attempts)",
+  "RESULT runtime_identity PASS doctor available on real endpoint",
+  "RESULT model_identity PASS catalog lists pinned checkpoint",
+  "RESULT attempt_p1A_acceptance PASS pair 1 seed 25101 route A (job=1 decode=1 prov=1 exit=0)",
+  "RESULT attempt_p1A_executed PASS adopted=False posts=1 executed_s=20.10 cached=[]",
+  "RESULT attempt_p1B_acceptance PASS pair 1 seed 25101 route B (job=1 decode=1 prov=1 exit=0)",
+  "RESULT attempt_p1B_executed PASS adopted=False posts=1 executed_s=3.36 cached=['4', '5', '7']",
+  "RESULT attempt_p2B_acceptance PASS pair 2 seed 25102 route B (job=1 decode=1 prov=1 exit=0)",
+  "RESULT attempt_p2B_executed PASS adopted=False posts=1 executed_s=2.53 cached=['4', '5', '6', '7']",
+  "RESULT attempt_p2A_acceptance PASS pair 2 seed 25102 route A (job=1 decode=1 prov=1 exit=0)",
+  "RESULT attempt_p2A_executed PASS adopted=False posts=1 executed_s=3.03 cached=['4', '5', '7']",
+  "RESULT attempt_p3A_acceptance PASS pair 3 seed 25103 route A (job=1 decode=1 prov=1 exit=0)",
+  "RESULT attempt_p3A_executed PASS adopted=False posts=1 executed_s=2.42 cached=['4', '5', '6', '7']",
+  "RESULT attempt_p3B_acceptance PASS pair 3 seed 25103 route B (job=1 decode=1 prov=1 exit=0)",
+  "RESULT attempt_p3B_executed PASS adopted=False posts=1 executed_s=2.60 cached=['4', '5', '7']",
+  "RESULT server_stop PASS server stopped, loopback port released",
+  "RESULT source_intact PASS approved source + consumer package hashes unchanged"
+ ],
+ "script": "scripts/certify-agent-effort.sh (bash -n + shellcheck clean; exit 0 on the recorded run)",
+ "raw_run": "<real>/runs-sai251/ (summary.json, attempts, receipts, slices, server.log, PNG copies; outside the repo, digests only committed here)",
+ "honest_limits": [
+  "n=3 per route: medians/ranges are descriptive only; no significance claim. Pair-1 delta (B-A -18245ms wall) is the cold model-load order artifact (seq1 = p1A executed 20.10s incl. load), attributed to order, not route; warm-only aggregates exclude seq1",
+  "Route separation uses one trailing space in B's prompt text plus filename_prefix saiakera-raw (declared equivalent-not-identical intention). Its CLIP-token effect was not isolated; both routes fully executed sampling every attempt. PNGs embed prompt metadata, so cross-route digests/sizes differ (warm pairs differ by 5 bytes); no bit-equality or pixel-identity claim is made (bitwise_deterministic_claim=false throughout)",
+  "post_body_bytes reconstructed from bound graph + client_id (sorted compact JSON mirroring submit_once), not wire-captured; values A=936, B=941 bytes (graph diff = trailing space + longer filename_prefix)",
+  "Product retry counter NOT_RUN: ComfyEvidence exposes no retry field and poll_count includes any retried GETs indistinguishably. Observed retries = 0 script retries, 0 traceback lines in attempt server-log slices, exit 0 on first try x6",
+  "Recipe-plan HTTP call count NOT_RUN (server log records generations only); plan wall measured instead (A median 564ms). Calls metric = POSTs (server got-prompt deltas, 1 per attempt) + poll_count from receipts, per task allowance",
+  "VRAM peaks are 0.5s nvidia-smi samples sliced by attempt windows (6-40 samples each), including pre-existing desktop baseline (2250MiB before); intra-sample transients are missed",
+  "Agent authoring effort excluded: B raw files were pre-authored by the script fixture and A's semantic request is flags; LLM authoring time/tokens are NOT_RUN (see tokens). Effort measured = execution-path CLI/HTTP/GPU work from prepared inputs",
+  "Single host/stack only (RTX 4060 Ti, driver 620.85.02, ComfyUI 0.49.3, torch 2.14.1+cu126). Runtime, model and PNGs live only under the sibling sai244-real tree; deleting it returns this certification to BLOCKED by design. ComfyUI writes its own output PNGs inside the provisioned workspace output/ during operation; this script writes only runs-sai251/",
+  "Zero src/ changes (script + evidence only); cargo test NOT_RUN for this slice by the one-build budget (no product code changed to regress)"
+ ],
+ "reproduce": [
+  "CARGO_TARGET_DIR=<real>/runs-sai251/cargo-target cargo build --release --locked --bin saiakera && cp <real>/runs-sai251/cargo-target/release/saiakera <real>/runs-sai251/saiakera-bin  # once",
+  "scripts/certify-agent-effort.sh --real <real> --binary <real>/runs-sai251/saiakera-bin --port 8199",
+  "provisioned base (precondition, SAI-244): pinned SAI-232 instance under <real>/cache + consumer copy under <real>/consumer; this task downloads nothing"
+ ]
+}
