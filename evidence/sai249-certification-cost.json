@@ -1,0 +1,272 @@
+{
+  "schema": "saiakera.sai249-evidence.v1",
+  "task": "SAI-249 (A06, OPCIONAL) — Reduce repeated certification orchestration work (measurement; no refactor warranted)",
+  "date": "2026-12-24",
+  "base_revision": "ff96c36cf35977c4026e49c73487cd9ce2d42ee4 (origin/main at branch start; evidence committed in the SAI-249 commit on top of it)",
+  "branch": "feat/sai-249 (isolated worktree .worktrees/sai-249), single commit, no push",
+  "revision_attribution": "All measurements ran on the unmodified ff96c36 tree in the isolated worktree (CPU only; no GPU, no ComfyUI server, scripts/certify-gpu-journey.sh never run in real mode). Product sources are unchanged vs base (git diff --stat base -- src Cargo.toml Cargo.lock build.rs = 0 lines, verified), and this commit touches no product or script files: only this evidence JSON is added. The scratch measurement driver and its raw results stayed outside the repo (/tmp/sai249-meas-*/results.jsonl); the numbers below are computed from that file, not hand-copied.",
+  "host": {
+    "os": "Linux-7.3.6-ogc4.1.fc45.x86_64-x86_64-with-glibc2.44",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "sai242_harness_total_s": 375.06,
+    "sai243_harness_total_s": 89.656,
+    "note": "harness totals are the totals recorded in evidence/sai242-certification.json and evidence/sai243-media-journey.json; used only as denominators for share-of-harness"
+  },
+  "inventory": {
+    "method": "static count of executable cargo invocations in the three harnesses (echo/record strings excluded), same tree, normal path (retry excluded)",
+    "certify-clean-user.sh": {
+      "cargo_build_invocations": 2,
+      "detail": "line 630 release trio sai232_comfy_install+sai234_comfy_update+sai240_package --test-threads=2 (plus line 641 documented one-time rerun only on failure); line 664 release --features opensandbox sai237_media_codemode",
+      "cargo_test_invocations": 2,
+      "existing_reuse_seams": "--binary (60), --lesson-binary (62), --skip-build with target/release/saiakera (222-223); identity block (260-303) already runs version --json x2 + doctor --json + sha256sum on every binary, build or provided"
+    },
+    "certify-media-journey.sh": {
+      "cargo_build_invocations": 0,
+      "cargo_test_invocations": 6,
+      "detail": "line 160 journey sai243_media_journey (debug); run_focal (177) x5 at lines 196-200: --lib media_package, --lib media_recipe, --lib rehearsal_exchange, --lib media_provenance, --test sai240_package (debug). No release build by SAI-243 constraint; debug binary reused only as doctor probe (269-298)"
+    },
+    "certify-gpu-journey.sh": {
+      "cargo_build_invocations": 0,
+      "cargo_test_invocations": 0,
+      "detail": "binary from --binary (42) else $REAL/saiakera-bin else target/release/saiakera (86-90), BLOCKED exit 1 when absent; sha256 + --version recorded in timings (93-94). No cargo work exists to eliminate; real-server legs are separate by design"
+    },
+    "exact_overlap": "sai240_package is the only target executed by two harnesses: certify-clean-user.sh in RELEASE inside the trio, certify-media-journey.sh in DEBUG standalone. Different profiles/artifacts/grouping/evidence semantics (see overlap_analysis). No other target repeats across harnesses; within certify-clean-user.sh baseline/lesson are distinct feature sets."
+  },
+  "measurements": {
+    "pairing": "same tree ff96c36, same locked inputs, interleaved warm pairs (build then probe, separate-focals then combined) to cancel drift; N>=3 for every warm median; cold values listed raw with their distinct preconditions (not median-pooled across unlike conditions)",
+    "release_build_mcp": {
+      "cold_first_ever_no_target_dir_s": 167.486,
+      "cold_wiped_release_reruns": {
+        "n": 2,
+        "values_s": [
+          50.842,
+          51.985
+        ],
+        "median_s": 51.413,
+        "range_s": [
+          50.842,
+          51.985
+        ]
+      },
+      "note": "the 167.486s first-ever build (no target/ existed) vs 50.842/51.985s wiped-release reruns (warm page cache for registry sources) differ by precondition; the delta is NOT attributed causally to anything but the declared condition difference",
+      "warm_noop": {
+        "n": 3,
+        "values_s": [
+          0.128,
+          0.136,
+          0.131
+        ],
+        "median_s": 0.131,
+        "range_s": [
+          0.128,
+          0.136
+        ]
+      },
+      "compiling_units_cold": 42,
+      "compiling_units_warm": 0
+    },
+    "release_build_lesson_mcp_vector_render": {
+      "first_switch_from_mcp_artifacts_s": 178.961,
+      "cold_direct_after_release_wipe_s": 53.025,
+      "note": "two unlike preconditions listed raw, no pooled median: switch-first compiles the vector-render feature set against present mcp artifacts (23 units); cold-direct after wipe compiles everything with warm page cache (64 units)",
+      "warm_noop": {
+        "n": 3,
+        "values_s": [
+          0.162,
+          0.172,
+          0.146
+        ],
+        "median_s": 0.162,
+        "range_s": [
+          0.146,
+          0.172
+        ]
+      },
+      "switch_back_to_mcp_s": 0.14,
+      "note_switch_back": "both feature artifact sets coexist in target/ after their first builds; switching features back is a 0.140s no-op, so feature-flip recompilation is a one-time-per-target cost, not a per-run repeat"
+    },
+    "verified_probe_alternatives": {
+      "full_probe_version_doctor_sha_mcp": {
+        "n": 3,
+        "values_s": [
+          0.677,
+          0.721,
+          0.782
+        ],
+        "median_s": 0.721,
+        "range_s": [
+          0.677,
+          0.782
+        ]
+      },
+      "full_probe_version_doctor_sha_lesson": {
+        "n": 3,
+        "values_s": [
+          0.829,
+          0.762,
+          0.756
+        ],
+        "median_s": 0.762,
+        "range_s": [
+          0.756,
+          0.829
+        ]
+      },
+      "minimal_probe_version_sha_mcp": {
+        "n": 3,
+        "values_s": [
+          0.074,
+          0.074,
+          0.074
+        ],
+        "median_s": 0.074,
+        "range_s": [
+          0.074,
+          0.074
+        ]
+      },
+      "minimal_probe_version_only_mcp_s": {
+        "n": 3,
+        "values_s": [
+          0.002,
+          0.002,
+          0.002
+        ],
+        "median_s": 0.002,
+        "range_s": [
+          0.002,
+          0.002
+        ]
+      },
+      "note": "probe = subprocess version --json + doctor --json feature-shape check + sha256sum (the acceptance check a shared-binary path would need). Minimal probe omits doctor/features. All probes ran on copies built exactly as build_one installs them; build_revision observed ff96c36cf35977c4026e49c73487cd9ce2d42ee4, mcp/vector_render shapes correct per binary"
+    },
+    "media_focal_lib_filters_debug": {
+      "separate_4_invocations_total": {
+        "n": 3,
+        "values_s": [
+          1.336,
+          1.284,
+          1.359
+        ],
+        "median_s": 1.336,
+        "range_s": [
+          1.284,
+          1.359
+        ]
+      },
+      "combined_1_invocation_4_filters": {
+        "n": 3,
+        "values_s": [
+          0.82,
+          0.851,
+          0.874
+        ],
+        "median_s": 0.851,
+        "range_s": [
+          0.82,
+          0.874
+        ]
+      },
+      "tests_passed_separate": {
+        "media_package": 6,
+        "media_recipe": 8,
+        "rehearsal_exchange": 5,
+        "media_provenance": 17
+      },
+      "tests_passed_combined": 36,
+      "equivalence": "36 passed combined == 6+8+5+17 separate; 0 compiling units in both; saving is pure cargo-process startup/fingerprint overhead",
+      "cold_debug_first_invocation_s": 223.849
+    },
+    "sai240_dual_profile": {
+      "debug_standalone_first_s": 5.868,
+      "debug_standalone_warm": {
+        "n": 2,
+        "values_s": [
+          0.176,
+          0.17
+        ],
+        "median_s": 0.173,
+        "range_s": [
+          0.17,
+          0.176
+        ]
+      },
+      "release_trio_first_s": 147.559,
+      "release_trio_warm_passing_s": 4.201,
+      "tests": "debug sai240 alone = 2 passed; release trio = 20 passed (sai232+sai234+sai240) matching SAI-242 evidence"
+    }
+  },
+  "first_failure": "Exactly one non-zero run in 40+ measured invocations: F_warm_release_trio_1 rc=101 (17 passed, 1 failed) — the documented sai232/sai234 fake-tool probe flake under parallel load that certify-clean-user.sh lines 635-641 already reruns once by design; the immediate rerun F_warm_release_trio_2 passed 20/20. No build invocation failed; all cold/warm builds and probes rc=0. Recorded here rather than discarded; it does not affect any median (warm trio is not a decision input).",
+  "nonzero_runs": [
+    {
+      "label": "F_warm_release_trio_1",
+      "rc": 101,
+      "wall_s": 4.172
+    }
+  ],
+  "savings_analysis": {
+    "candidate_A_shared_release_binary_via_verified_probe": {
+      "upper_bound_saving_if_probe_replaced_warm_build": "0.114s per certify-clean-user.sh run (2 binaries x (warm median 0.131s - minimal-probe median 0.074s)); the full feature-verifying probe (0.721s mcp) is SLOWER than the warm cargo build it would replace, and the identity block already pays version+doctor+sha on every binary today, so even the minimal-probe bound double-counts work already done",
+      "share_of_harness": "0.11s against the 375.06s SAI-242 harness total (<0.1%); against a fully-warm rerun (builds 0.29s of legs) still <1%. Cargo's own fingerprint check (0.131s median, 0 compiling units) already IS the optimized hash verification of locked inputs; bash cannot beat it",
+      "verdict": "no material saving; rejected (would add a drift/revision acceptance path — build_revision vs HEAD ancestor + src/Cargo.toml/Cargo.lock/build.rs drift-empty, fail-closed rebuild — that costs more than it saves and risks stale-binary acceptance)"
+    },
+    "candidate_B_combine_media_lib_focals": {
+      "saving_median_s": 0.485,
+      "share_of_sai243_harness": "0.54%",
+      "verdict": "real but immaterial (<10% rule; 0.5s absolute vs 223.849s cold debug compile). Combining also degrades per-leg attribution: each filter currently owns a log + RESULT leg (lines 172-200), and a combined PASS would mask a filter matching zero tests unless new empty-selection parsing is added — complexity exceeding the saving. Rejected"
+    },
+    "candidate_C_share_sai240_across_profiles": {
+      "verdict": "not equivalent work: release trio leg (certify-clean-user AC2, --test-threads=2, 20 tests) vs debug standalone leg (certify-media-journey AC3; that harness is forbidden a release build by its SAI-243 constraint). Reusing one profile's PASS for the other would fabricate evidence. Warm debug leg costs 0.173s median anyway. Rejected by design"
+    },
+    "candidate_D_gpu_harness": "0 cargo invocations; nothing repeated to eliminate. Its binary reuse (target/release or $REAL bin) already shares without building. Not run in real mode by task constraint (CPU-only, no server); --help smoke only",
+    "decision": "MEASUREMENT ONLY — no script changed. Every candidate saving is <10% of its harness (builds <0.1% warm, focals 0.54%) or negative (full probe), i.e. noise-level at harness scale; forcing a refactor would add fail-closed acceptance machinery (revision/drift/feature verification) whose own cost exceeds the entire saving. Per the task condition, the deliverable is this measurement in a docs commit."
+  },
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "criterion": "Compare wall time cold/warm, first failure, real targets and build invocations under matched inputs",
+      "result": "PASS",
+      "detail": "inventory + paired cold/warm tables above (same ff96c36 tree and locked commands; warm N=3 interleaved pairs, cold mcp N=3 listed raw by precondition, first failure recorded verbatim)"
+    },
+    {
+      "id": "AC2",
+      "criterion": "Missing required target, failed probe or stale evidence still fail closed; unknown routes conservative",
+      "result": "PASS",
+      "detail": "no runtime path changed, so today's fail-closed behavior is preserved byte-for-byte: certify-clean-user.sh --skip-build without a binary records base/lesson identity NOT_RUN (lines 284/302) and a failed build records FAIL (220/232); certify-media-journey.sh --skip-tests records NOT_RUN legs (156/189-194) and missing measurements never PASS (322); certify-gpu-journey.sh without any binary exits 1 BLOCKED (90). No script reads a prior evidence JSON as input (only --out defaults), so stale evidence can never be reused as PASS. No new reuse path was introduced — the rejected candidates are documented precisely so a future implementation must re-derive the conservative acceptance (revision ancestor + empty product drift + feature shape, else rebuild)"
+    },
+    {
+      "id": "AC3",
+      "criterion": "Preserve release certification and PipelineK; report measured saving without attributing noisy deltas causally",
+      "result": "PASS",
+      "detail": "scripts/gates.sh, scripts/release-pipeline.sh and all three certify scripts untouched (this commit adds only this JSON); gates.sh reuse_compute memoization and the release pipeline are intact. Savings reported as medians+ranges from >=3 interleaved warm pairs with raw values; the cold-build variance (167.486s first-ever vs ~51s wiped-release) is reported as a precondition difference (warm page cache), explicitly not attributed as a causal saving of any change (there is none)"
+    }
+  ],
+  "dod": [
+    {
+      "id": "DoD1",
+      "result": "PASS",
+      "detail": "this file: evidence per criterion (inventory, paired cold/warm medians+ranges, first failure, savings verdicts)"
+    },
+    {
+      "id": "DoD2",
+      "result": "PASS",
+      "detail": "existing contracts/gates intact: git diff vs ff96c36 for this commit = only evidence/sai249-certification-cost.json added; bash -n ok x3, --help rc=0 x3, shellcheck clean on certify-clean-user.sh and certify-media-journey.sh, certify-gpu-journey.sh findings pre-existing and unchanged (script untouched): {\"SC2181\": 2, \"SC2015\": 10, \"SC2086\": 1}"
+    }
+  ],
+  "honest_limits": [
+    "Cold builds are N=1 per distinct precondition (first-ever 167.486s; wiped-release 50.842/51.985s for mcp; lesson switch-first 178.961s vs cold-direct 53.025s) because a true cold build is defined by its precondition (no target dir vs wiped release dir vs present other-feature artifacts) and page-cache warmth, which also changed between runs. Unlike-condition values are listed raw and never pooled into a causal claim; every decision rests on the N=3 interleaved warm pairs, whose conditions match exactly.",
+    "Full-harness wall times (375.06s SAI-242, 89.656s SAI-243) are taken from the committed SAI-242/243 evidence of their runs, not re-measured here: re-running either harness end-to-end was out of scope for profiling ONE repeated invocation, and the gpu harness must not run in real mode on this CPU-only task (no GPU/server) — it was inventoried statically and smoked with --help only.",
+    "The one flaked warm release-trio run (rc=101, documented probe-flake family) is included in nonzero_runs; its wall time (4.172s) coincides with the passing rerun (4.201s), so timing conclusions are unaffected, but a harness-level PASS was never claimed from it.",
+    "Probe timings measure subprocess version/doctor/sha256sum on this host; doctor additionally probes ffmpeg/ffprobe/disk with bounded timeouts, which is part of why the full probe costs 0.72s. On a host where cargo's fingerprint misses (touched sources), the warm build is a real compile and the calculus differs — that case is a source change, where sharing a binary would be wrong by construction (drift check fails closed to a rebuild).",
+    "This commit adds measurement evidence only; it does not certify any product behavior. If a future task implements verified binary sharing, the acceptance rule to implement is the conservative one recorded under AC2/candidate_A, with its own paired measurement."
+  ],
+  "reproduce": [
+    "cargo build --release --locked --features mcp --bin saiakera        # cold (empty target/release) then warm x3",
+    "cargo build --release --locked --features mcp,vector-render --bin saiakera  # lesson feature set, warm x3",
+    "<bin> version --json; <bin> doctor --json; sha256sum <bin>          # full verify-probe x3 per binary",
+    "cargo test --locked --lib <media_package|media_recipe|rehearsal_exchange|media_provenance>  # x3 cycles",
+    "cargo test --locked --lib -- media_package media_recipe rehearsal_exchange media_provenance  # combined x3 (36 passed == 6+8+5+17)",
+    "cargo test --locked --test sai240_package; cargo test --release --locked --test sai232_comfy_install --test sai234_comfy_update --test sai240_package -- --test-threads=2",
+    "bash scripts/certify-{clean-user,media-journey,gpu-journey}.sh --help  # smoke, rc=0 each (gpu harness: help only, no real run)"
+  ]
+}
