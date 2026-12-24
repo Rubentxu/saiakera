@@ -1,0 +1,98 @@
+{
+  "schema": "saiakera.creative-package.v1",
+  "package_id": "night-portrait-sd15",
+  "package_version": "1",
+  "summary": "Night portrait creative extension package over the comfy-image capability (SAI-257 example)",
+  "recipe_id": "night-portrait",
+  "recipe_version": "1",
+  "capability": "comfy-image-v1",
+  "recipe_workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "recipe_file": {
+    "file": "recipe.json",
+    "blake3": "9ecb24a64a2de1a8bb5a75a9fde82ee12f5ed37732cfec7d1765d119d51e53a5"
+  },
+  "blueprint_file": {
+    "file": "blueprint.json",
+    "blake3": "2cd3858f7295823d050540534729c5ea0e5453ac5a9181335eea9908b77d8ad2"
+  },
+  "blueprint_workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "blueprint_source_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "model_lock_file": {
+    "file": "model-lock.json",
+    "blake3": "7fda8da4f420f5fc2ceadfc6bb7c031c36dd37f99e22e532191191a05691e7ef"
+  },
+  "model_profile_digest": "2d629ba2a3dd9d4362a88ce57ae61ba2e7442afbf66fcc1b1bd01a92c8528a84",
+  "preview_request_file": {
+    "file": "preview-request.json",
+    "blake3": "6b851e03791eef3feb5755b5bf08df7cc237eebd541be62c537a7da40186a915"
+  },
+  "guide_file": {
+    "file": "GUIDE.md",
+    "blake3": "3182d5a0fd54044c958016569e77f8d27d34b76281437b7eb4071f45b7d3ae0b"
+  },
+  "runtime_requirements": {
+    "capability": "comfy-image-v1",
+    "comfyui_version": "0.49.3",
+    "comfy_cli_pinned": "1.33.0",
+    "python_series": "3.12",
+    "install_channels": [
+      "install_plan_sai232",
+      "runtime_lock_sai230"
+    ]
+  },
+  "lock_refs": [
+    {
+      "kind": "runtime_lock_sai230",
+      "schema": "saiakera.comfy-runtime-lock.v1",
+      "lock_digest": "",
+      "platform": "unknown",
+      "python": "unknown",
+      "torch": "unknown"
+    },
+    {
+      "kind": "creative_profile_sai235",
+      "schema": "saiakera.model-creative-profile.v1",
+      "lock_digest": "2d629ba2a3dd9d4362a88ce57ae61ba2e7442afbf66fcc1b1bd01a92c8528a84",
+      "platform": "unknown",
+      "python": "unknown",
+      "torch": "unknown"
+    }
+  ],
+  "licenses": [
+    {
+      "component": "recipe",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "blueprint",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "guide",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "preview_request",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "model_lock",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "runtime_lock",
+      "license": "unknown",
+      "redistribution": "reference_only"
+    },
+    {
+      "component": "model:v1-5-pruned-emaonly.safetensors",
+      "license": "CreativeML OpenRAIL-M",
+      "redistribution": "reference_only"
+    }
+  ]
+}

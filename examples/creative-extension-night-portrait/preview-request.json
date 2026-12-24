@@ -1,0 +1,10 @@
+{
+  "prompt": "night portrait of a violinist under a single warm street lamp, deep blue shadows, gentle rim light, thoughtful expression",
+  "negative_prompt": "blurry, daylight, flat lighting, noisy",
+  "model": "v1-5-pruned-emaonly.safetensors",
+  "seed": 257,
+  "steps": 20,
+  "cfg": 7.0,
+  "width": 512,
+  "height": 512
+}

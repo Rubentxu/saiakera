@@ -1,0 +1,287 @@
+{
+  "schema": "saiakera.comfy-blueprint.v1",
+  "source_kind": "api_prompt",
+  "source_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "source": {
+    "3": {
+      "class_type": "KSampler",
+      "inputs": {
+        "cfg": "{{saiakera.cfg}}",
+        "denoise": 1.0,
+        "latent_image": [
+          "5",
+          0
+        ],
+        "model": [
+          "4",
+          0
+        ],
+        "negative": [
+          "7",
+          0
+        ],
+        "positive": [
+          "6",
+          0
+        ],
+        "sampler_name": "euler",
+        "scheduler": "normal",
+        "seed": "{{saiakera.seed}}",
+        "steps": "{{saiakera.steps}}"
+      }
+    },
+    "4": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "{{saiakera.model}}"
+      }
+    },
+    "5": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "batch_size": 1,
+        "height": "{{saiakera.height}}",
+        "width": "{{saiakera.width}}"
+      }
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "4",
+          1
+        ],
+        "text": "{{saiakera.prompt}}"
+      }
+    },
+    "7": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "4",
+          1
+        ],
+        "text": "{{saiakera.negative}}"
+      }
+    },
+    "8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "3",
+          0
+        ],
+        "vae": [
+          "4",
+          2
+        ]
+      }
+    },
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "saiakera",
+        "images": [
+          "8",
+          0
+        ]
+      }
+    }
+  },
+  "catalog_revision": "",
+  "prompt": {
+    "3": {
+      "class_type": "KSampler",
+      "inputs": {
+        "cfg": "{{saiakera.cfg}}",
+        "denoise": 1.0,
+        "latent_image": [
+          "5",
+          0
+        ],
+        "model": [
+          "4",
+          0
+        ],
+        "negative": [
+          "7",
+          0
+        ],
+        "positive": [
+          "6",
+          0
+        ],
+        "sampler_name": "euler",
+        "scheduler": "normal",
+        "seed": "{{saiakera.seed}}",
+        "steps": "{{saiakera.steps}}"
+      }
+    },
+    "4": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "{{saiakera.model}}"
+      }
+    },
+    "5": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "batch_size": 1,
+        "height": "{{saiakera.height}}",
+        "width": "{{saiakera.width}}"
+      }
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "4",
+          1
+        ],
+        "text": "{{saiakera.prompt}}"
+      }
+    },
+    "7": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "4",
+          1
+        ],
+        "text": "{{saiakera.negative}}"
+      }
+    },
+    "8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "3",
+          0
+        ],
+        "vae": [
+          "4",
+          2
+        ]
+      }
+    },
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "saiakera",
+        "images": [
+          "8",
+          0
+        ]
+      }
+    }
+  },
+  "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "ports": [
+    {
+      "name": "3#0",
+      "node_id": "3",
+      "output_index": 0,
+      "port_type": "unknown",
+      "status": "unknown"
+    },
+    {
+      "name": "4#0",
+      "node_id": "4",
+      "output_index": 0,
+      "port_type": "unknown",
+      "status": "unknown"
+    },
+    {
+      "name": "4#1",
+      "node_id": "4",
+      "output_index": 1,
+      "port_type": "unknown",
+      "status": "unknown"
+    },
+    {
+      "name": "4#2",
+      "node_id": "4",
+      "output_index": 2,
+      "port_type": "unknown",
+      "status": "unknown"
+    },
+    {
+      "name": "5#0",
+      "node_id": "5",
+      "output_index": 0,
+      "port_type": "unknown",
+      "status": "unknown"
+    },
+    {
+      "name": "6#0",
+      "node_id": "6",
+      "output_index": 0,
+      "port_type": "unknown",
+      "status": "unknown"
+    },
+    {
+      "name": "7#0",
+      "node_id": "7",
+      "output_index": 0,
+      "port_type": "unknown",
+      "status": "unknown"
+    },
+    {
+      "name": "8#0",
+      "node_id": "8",
+      "output_index": 0,
+      "port_type": "unknown",
+      "status": "unknown"
+    }
+  ],
+  "requirements": {
+    "schema": "saiakera.comfy-graph-requirements.v1",
+    "catalog_revision": "",
+    "nodes": [
+      {
+        "node_id": "3",
+        "class_type": "KSampler",
+        "status": "unknown"
+      },
+      {
+        "node_id": "4",
+        "class_type": "CheckpointLoaderSimple",
+        "status": "unknown"
+      },
+      {
+        "node_id": "5",
+        "class_type": "EmptyLatentImage",
+        "status": "unknown"
+      },
+      {
+        "node_id": "6",
+        "class_type": "CLIPTextEncode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "7",
+        "class_type": "CLIPTextEncode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "8",
+        "class_type": "VAEDecode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "9",
+        "class_type": "SaveImage",
+        "status": "unknown"
+      }
+    ],
+    "unresolved": [
+      "node \"3\" class \"KSampler\" has no observed node package or schema",
+      "node \"4\" class \"CheckpointLoaderSimple\" has no observed node package or schema",
+      "node \"5\" class \"EmptyLatentImage\" has no observed node package or schema",
+      "node \"6\" class \"CLIPTextEncode\" has no observed node package or schema",
+      "node \"7\" class \"CLIPTextEncode\" has no observed node package or schema",
+      "node \"8\" class \"VAEDecode\" has no observed node package or schema",
+      "node \"9\" class \"SaveImage\" has no observed node package or schema"
+    ]
+  }
+}

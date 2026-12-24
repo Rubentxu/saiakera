@@ -1,0 +1,215 @@
+{
+  "schema": "saiakera.comfy-media-recipe.v1",
+  "recipe_id": "night-portrait",
+  "recipe_version": "1",
+  "capability": "comfy-image-v1",
+  "summary": "Night portrait from a short semantic request: the approved built-in SD1.5 workflow parameterized by typed inputs (prompt, checkpoint model, seed, steps, cfg, size), specialized for a sitter lit by warm practical light against deep night shadows",
+  "inputs": [
+    {
+      "name": "prompt",
+      "ty": "string",
+      "required": true,
+      "limits": "short semantic request describing the sitter and the night light; at most 8192 bytes"
+    },
+    {
+      "name": "negative_prompt",
+      "ty": "string",
+      "required": false,
+      "limits": "at most 8192 bytes; empty by default"
+    },
+    {
+      "name": "model",
+      "ty": "string",
+      "required": true,
+      "limits": "checkpoint filename the server catalogs"
+    },
+    {
+      "name": "seed",
+      "ty": "integer",
+      "required": false,
+      "limits": "0..65535 in v1, generative seed field; default 42"
+    },
+    {
+      "name": "steps",
+      "ty": "integer",
+      "required": false,
+      "limits": "1..65535; default 20"
+    },
+    {
+      "name": "cfg",
+      "ty": "number",
+      "required": false,
+      "limits": "finite, 0..100; default 7.0"
+    },
+    {
+      "name": "width",
+      "ty": "integer",
+      "unit": "px",
+      "required": false,
+      "limits": "16..8192; default 512"
+    },
+    {
+      "name": "height",
+      "ty": "integer",
+      "unit": "px",
+      "required": false,
+      "limits": "16..8192; default 512"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "image",
+      "ty": "saiakera.jobs-report.v1 artifact",
+      "required": true,
+      "limits": "verified image bytes behind the job artifact handle"
+    },
+    {
+      "name": "job",
+      "ty": "saiakera.jobs-report.v1",
+      "required": true
+    },
+    {
+      "name": "comfy_evidence",
+      "ty": "saiakera.comfy-evidence.v1",
+      "required": true,
+      "limits": "server version, prompt id, workflow digest, duration"
+    }
+  ],
+  "workflow": {
+    "3": {
+      "class_type": "KSampler",
+      "inputs": {
+        "cfg": "{{saiakera.cfg}}",
+        "denoise": 1.0,
+        "latent_image": [
+          "5",
+          0
+        ],
+        "model": [
+          "4",
+          0
+        ],
+        "negative": [
+          "7",
+          0
+        ],
+        "positive": [
+          "6",
+          0
+        ],
+        "sampler_name": "euler",
+        "scheduler": "normal",
+        "seed": "{{saiakera.seed}}",
+        "steps": "{{saiakera.steps}}"
+      }
+    },
+    "4": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "{{saiakera.model}}"
+      }
+    },
+    "5": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "batch_size": 1,
+        "height": "{{saiakera.height}}",
+        "width": "{{saiakera.width}}"
+      }
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "4",
+          1
+        ],
+        "text": "{{saiakera.prompt}}"
+      }
+    },
+    "7": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "4",
+          1
+        ],
+        "text": "{{saiakera.negative}}"
+      }
+    },
+    "8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "3",
+          0
+        ],
+        "vae": [
+          "4",
+          2
+        ]
+      }
+    },
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "saiakera",
+        "images": [
+          "8",
+          0
+        ]
+      }
+    }
+  },
+  "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "requirements": {
+    "schema": "saiakera.comfy-graph-requirements.v1",
+    "catalog_revision": "",
+    "nodes": [
+      {
+        "node_id": "3",
+        "class_type": "KSampler",
+        "status": "unknown"
+      },
+      {
+        "node_id": "4",
+        "class_type": "CheckpointLoaderSimple",
+        "status": "unknown"
+      },
+      {
+        "node_id": "5",
+        "class_type": "EmptyLatentImage",
+        "status": "unknown"
+      },
+      {
+        "node_id": "6",
+        "class_type": "CLIPTextEncode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "7",
+        "class_type": "CLIPTextEncode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "8",
+        "class_type": "VAEDecode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "9",
+        "class_type": "SaveImage",
+        "status": "unknown"
+      }
+    ],
+    "models": [
+      {
+        "status": "unknown",
+        "detail": "model is bound from the typed `model` input at plan time; the template names no literal checkpoint"
+      }
+    ],
+    "unresolved": [
+      "no catalog snapshot observed for the descriptor; node packages unknown"
+    ]
+  }
+}

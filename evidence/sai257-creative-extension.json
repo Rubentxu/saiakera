@@ -1,0 +1,195 @@
+{
+ "schema": "saiakera.sai257-creative-extension-evidence.v1",
+ "task": "SAI-257 (B06) - Demonstrate an installed creative extension consumed without engine changes",
+ "date": "2026-12-24",
+ "base_revision": "d2ae577662161541a43eac41392588018303a2b8 (origin/main); branch feat/sai-257 in worktree ../.worktrees/sai-257, single commit, no push",
+ "final_commit": "the single feat(media) commit carrying this file",
+ "binary": {
+  "build_command": "CARGO_TARGET_DIR=<real>/runs-sai257/cargo-target cargo build --release --locked --bin saiakera (run once, 2m39s; copied to <real>/runs-sai257/saiakera-bin)",
+  "features": "default (none)",
+  "version": "saiakera 0.1.0 (d2ae577662161541a43eac41392588018303a2b8)",
+  "sha256": "bc452fc82aaae6a652e84a226f02da579e0f84574be42ae0fcf350826539d43a",
+  "reuse_note": "The runs-sai251 binary (91d2fbd, sha256 92a99ca0821d571395ed583fd41fabf21bbf99490f665f96fc9cf3a36f7c819a) was NOT reused for the certification run: its tree predates SAI-251..254 (incl. the SAI-252 seed-field change), so its hash does not bind this tree. It was used only for offline assembly pre-checks (package validate/preview, profiles resolve) before the fresh build; every certification leg below ran the d2ae577 binary. Both binaries report the same package manifest_digest 922c2cab4bd7d155b2b2fc262eadcad421596b3ccee3287f75d4d6a3da58e1b9, corroborating that the engine surface used here is unchanged."
+ },
+ "package": {
+  "directory": "examples/creative-extension-night-portrait/ (6 files, 24347 bytes total)",
+  "package_id": "night-portrait-sd15",
+  "package_version": "1",
+  "recipe_id": "night-portrait",
+  "recipe_version": "1",
+  "capability": "comfy-image-v1",
+  "manifest_digest": "922c2cab4bd7d155b2b2fc262eadcad421596b3ccee3287f75d4d6a3da58e1b9",
+  "manifest_file_blake3": "b552faf73f334d7527bb9e7a4e652ebcd7aceec2342851e751b63b796f4fb024",
+  "files": {
+   "manifest.json": "typed manifest saiakera.creative-package.v1 (recipes/blueprint/model-lock/preview/guide refs with Blake3, runtime requirements, lock refs, 7-entry license inventory); 3063 bytes, blake3 b552faf73f334d7527bb9e7a4e652ebcd7aceec2342851e751b63b796f4fb024",
+   "recipe.json": "own executable recipe night-portrait v1 (saiakera.comfy-media-recipe.v1) over comfy-image-v1: own identity/summary/input wording, same approved built-in SD1.5 workflow template, workflow_digest 4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548; 4897 bytes, blake3 9ecb24a64a2de1a8bb5a75a9fde82ee12f5ed37732cfec7d1765d119d51e53a5",
+   "blueprint.json": "SAI-229 blueprint of the same graph referenced verbatim from the existing composition (byte-identical to the SAI-240 package blueprint); source_digest == workflow_digest == 4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548; 6024 bytes, blake3 2cd3858f7295823d050540534729c5ea0e5453ac5a9181335eea9908b77d8ad2",
+   "model-lock.json": "own SAI-235 creative profile night-portrait-sd15 v1 bound to recipe night-portrait v1 (requirements_digest 9e346551fc9e805146276561a79ac1959a52223f9ec1e2b46dc131bb68d01b10), pinning v1-5-pruned-emaonly.safetensors by Blake3 2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae + size 4265146304, CreativeML OpenRAIL-M accepted; profile_digest 2d629ba2a3dd9d4362a88ce57ae61ba2e7442afbf66fcc1b1bd01a92c8528a84; 1951 bytes, blake3 7fda8da4f420f5fc2ceadfc6bb7c031c36dd37f99e22e532191191a05691e7ef",
+   "preview-request.json": "own typed SAI-231 authoring request: night-portrait prompt (violinist under a warm street lamp, deep blue shadows), negative 'blurry, daylight, flat lighting, noisy', seed 257, steps 20, cfg 7.0, 512x512, lock-pinned checkpoint; 326 bytes, blake3 6b851e03791eef3feb5755b5bf08df7cc237eebd541be62c537a7da40186a915",
+   "GUIDE.md": "own instruction half, kept separate from the executable recipe; documents clean-consumer steps, the honest runtime lock state, licenses, and the F1 execution limit below; 8086 bytes, blake3 3182d5a0fd54044c958016569e77f8d27d34b76281437b7eb4071f45b7d3ae0b"
+  },
+  "distinction_from_sai240": "SAI-240 ships package portrait-sd15 / recipe character-portrait v1 with a dawn lighthouse-keeper preview (seed 7). This extension ships package night-portrait-sd15 / recipe night-portrait v1 with its own summary, input wording, preview prompt/negative/seed, own model-lock profile identity and digest (2d629ba2... vs 96e72fc7...), and its own GUIDE. Shared by design, as existing contracts allow: the approved workflow template + blueprint graph (digest 4785120f...) and the pinned checkpoint reference. No engine file was created or modified to author it.",
+  "licenses": "7 entries: recipe/blueprint/guide/preview_request/model_lock = MIT OR Apache-2.0 redistributable (in-package); runtime_lock = unknown reference_only (honestly unpinned, mirrors the model lock platform ref); model:v1-5-pruned-emaonly.safetensors = CreativeML OpenRAIL-M reference_only"
+ },
+ "assembly": {
+  "method": "Assembled offline from existing contracts only: recipe.json written in the SAI-231 descriptor shape with the extension's own id/summary over the approved template; blueprint.json referenced verbatim; model-lock.json in the SAI-235 profile shape with own profile_id bound to night-portrait v1; preview-request.json in the SAI-231 request shape; GUIDE.md authored as prose; manifest.json pins every file by Blake3. Canonical digest derivation (sorted-key canonical JSON + Blake3, the media_models canonical_digest) was first verified against the two known SAI-240 digests (profile 96e72fc7a5ce4c36eb1d1ebdf9dd461b6919bb62b15b9e53524039bf6275e6ca, requirements 9e346551fc9e805146276561a79ac1959a52223f9ec1e2b46dc131bb68d01b10), then applied to the new profile (2d629ba2...) and cross-checked with the engine's own door: `media profiles resolve --profile-file=model-lock.json --catalog=none` reports profile_id night-portrait-sd15, profile_digest 2d629ba2a3dd9d4362a88ce57ae61ba2e7442afbf66fcc1b1bd01a92c8528a84, recipe night-portrait v1.",
+  "engine_changes_for_assembly": "none"
+ },
+ "clean_install": {
+  "consumer_dir": "<real>/consumer-sai257 (outside the repo; a previous copy would be set aside timestamped, never deleted silently)",
+  "method": "cp -R examples/creative-extension-night-portrait/. <consumer>/ (the whole install; no registry, no network, no script)",
+  "identical_to_source": "diff -r committed package vs consumer copy: clean (no differences); 6 inventoried files only"
+ },
+ "offline_legs": {
+  "validate": "PASS - `media package validate <consumer>` exit 0, status valid, 11 checks pass (manifest_schema, no_script_routes, recipe_digest, blueprint_binding, model_lock_binding, preview_request, lock_refs, licenses, no_embedded_assets, install_channels, runtime_not_observed), files_verified 5, licenses_complete true, embeds_no_assets true, runtime.status not_observed",
+  "preview_offline": "PASS - `media package preview <consumer> --catalog=none` exit 0, execution not_run, readiness unknown (snapshot-less), plan.recipe_id night-portrait v1, plan_digest c5d5ff0f41ad3aceae4bb9e2ebfe8424dbc5473f09126a2fd861fbf1843f0d5b, template_digest 4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548, bound workflow_digest 19ed319b922cdb401bf61e434e9d66d5e8ff4204c8b95cb33ed628f1fb2dabd3",
+  "preview_live_catalog": "PASS - after capturing the served /object_info (2974332 bytes) from the live server, `media package preview <consumer> --catalog=<file>` exit 0 with readiness ready under catalog revision 830d82d818c83eb7... (the extension's own recipe judged against the observed snapshot)"
+ },
+ "negatives": [
+  {
+   "id": "runtime_absent",
+   "result": "PASS (honest report)",
+   "detail": "With the server stopped (port verified free first), `media doctor --endpoint=http://127.0.0.1:8199 --timeout-ms=500` reported available=false, status=unavailable, code=comfy_backend_unavailable. No fallback was claimed and no generation leg proceeded on a fake/absent backend."
+  },
+  {
+   "id": "tampered_guide_byte",
+   "result": "PASS (refused)",
+   "detail": "One byte appended to a copy's GUIDE.md: validate exit 1, code comfy_package_digest_mismatch, message names guide_file, manifest pin 3182d5a0... vs measured 1be46646..., path guide_file. Empty stdout."
+  },
+  {
+   "id": "broken_manifest",
+   "result": "PASS (refused)",
+   "detail": "manifest.json replaced with '{broken': validate exit 1, code comfy_package_invalid_request ('the package manifest does not parse: key must be a string at line 1 column 2'), path manifest."
+  }
+ ],
+ "real_run": {
+  "runtime": "SAI-232 active instance bed21e5e66dcddab1de2acee8023c994c11263ba1abf21100ac5ee579c28598d reused from <real>/cache (no implicit provisioning in this script; absent instance is BLOCKED with the remedy printed). ComfyUI 0.49.3 from the provisioned workspace .venv (Python 3.12.14, torch 2.14.1+cu126), loopback http://127.0.0.1:8199, started only for this run and stopped after (port verified free). Doctor live: available=true, status=available, server_version 0.49.3, device cuda:0 NVIDIA GeForce RTX 4060 Ti. Catalog lists the lock-pinned checkpoint.",
+  "device": {
+   "gpu": "NVIDIA GeForce RTX 4060 Ti, 16380 MiB, driver 620.85.02 (exclusive to this run)",
+   "vram_before_mib_used": 1988,
+   "vram_after_mib_used": 1979,
+   "vram_peak_mib_sampled": 4867,
+   "vram_samples": 46,
+   "sampling": "nvidia-smi memory.used every 0.5s across doctor..provenance window; peak is the max sample and includes pre-existing desktop usage (~2.0 GiB baseline)"
+  },
+  "generation_recipe_run": {
+   "kind": "REAL (comfyui backend, first generation after server start = cold)",
+   "route": "media recipe plan (shipped character-portrait recipe) with the extension's preview-request parameters read from the installed copy, then media recipe run. Asserted in-script: the builtin-door plan's template_digest equals the extension manifest's recipe_workflow_digest (4785120f...), so the bound graph is the extension's graph; only the recipe_id recorded in the job evidence is the shipped character-portrait (see finding F1).",
+   "params": {"prompt": "night portrait of a violinist under a single warm street lamp, deep blue shadows, gentle rim light, thoughtful expression", "negative_prompt": "blurry, daylight, flat lighting, noisy", "model": "v1-5-pruned-emaonly.safetensors", "seed": 257, "steps": 20, "cfg": 7.0, "width": 512, "height": 512},
+   "wall_ms": 19602,
+   "comfy_duration_ms": 19072,
+   "server_log_executed_s": 18.22,
+   "poll_count": 71,
+   "prompt_id": "dda5894d-ac7c-4cb6-9c0c-3aeacddc34b1",
+   "adopted_existing": false,
+   "job_id": "job-00f51ddc08e675a93a6befb51cecea6f",
+   "plan_digest": "ba48891700bd12aa81352b742479807c562dd40734c79d206adcf6009e251075",
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "handle_blake3": "63b0a380a891e3c7e75f8cd1d2a97af1b4e216b197cd7029b9d7e20f65fc21f9"
+  },
+  "generation_extension_template": {
+   "kind": "REAL submission, labelled execution-cache hit",
+   "route": "media image --workflow=<workflow template extracted from the installed copy's recipe.json> with the same typed parameters, fresh job store, server history cleared first (documented POST /history {clear:true}). Distinct prompt_id and adopted_existing=false prove a genuine second submission; ComfyUI served all 7 nodes from its execution cache (server log 'executed in 0.00 seconds'), so this leg proves the extension's own template graph submits and completes through the existing image door, but it is NOT a warm-sampling measurement and is not presented as one.",
+   "wall_ms": 672,
+   "comfy_duration_ms": 640,
+   "poll_count": 2,
+   "prompt_id": "8ee1e4f2-de4a-46b4-a733-5a8ac02bdec5",
+   "adopted_existing": false,
+   "server_reported_cached_nodes": ["3", "4", "5", "6", "7", "8", "9"],
+   "handle_blake3": "63b0a380a891e3c7e75f8cd1d2a97af1b4e216b197cd7029b9d7e20f65fc21f9 (byte-identical to the recipe-run artifact: same bound graph and parameters)"
+  },
+  "http_calls": {"server_got_prompt_total": 2, "history": {"before_generations": 0, "after_f1_attempts": 0, "after_clear": 0, "after_generations": 1}},
+  "artifact": {
+   "source": "the recipe-run job artifact bytes (no regeneration for decode/receipt/provenance)",
+   "blake3": "63b0a380a891e3c7e75f8cd1d2a97af1b4e216b197cd7029b9d7e20f65fc21f9 (job handle == independent blake3 recomputed over the copied bytes == provenance artifact_digest)",
+   "sha256": "3d4da8a4ed8fead1dddfa85620e40a9b71f2a7362c05ba0c7359d8eff3dd6b8f",
+   "size_bytes": 468481,
+   "file": "PNG image data, 512 x 512, 8-bit/color RGB, non-interlaced",
+   "ffprobe": {"codec_name": "png", "width": 512, "height": 512},
+   "committed": false,
+   "location": "<real>/runs-sai257/night-portrait.png (outside the repo, like the SAI-244 artifacts)"
+  },
+  "job_receipt": "PASS - `job status <store> job-00f51ddc08e675a93a6befb51cecea6f` reports state complete.",
+  "provenance": {
+   "kind": "REAL, same artifact bytes, no regeneration",
+   "full": "PASS - `provenance <artifact> --receipt=run-recipe.json --provision-receipt=<real>/runs/install-apply.json --model-digest=2da04f4a...` exit 0",
+   "summary_sai247": "PASS - `provenance <artifact> --summary ...` exit 0; 4046 bytes; canonical-JSON sha256 pinned: 1af1791aad93846f7c321a70026f86349b10a6df1ebd3e086343bf1c4246efed (sorted keys, compact separators, computed by the certification script over the emitted summary document)",
+   "artifact_digest": {"status": "measured", "source": "inspected_artifact_bytes", "value": "63b0a380a891e3c7e75f8cd1d2a97af1b4e216b197cd7029b9d7e20f65fc21f9"},
+   "artifact_digest_matches_inspected": {"status": "measured", "value": true},
+   "model_digest": {"status": "observed_historical", "source": "provision_receipt:checkpoints", "value": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae"},
+   "seed_declared": 257,
+   "cinematic_approval": false
+  },
+  "source_intact": "PASS - sha256 of every committed package file and of the installed consumer copy identical before/after the whole certification (diff clean)."
+ },
+ "findings": [
+  {
+   "id": "F1",
+   "title": "External recipe ids cannot be planned or run through the CLI: the recipe registry is build-shipped only",
+   "kind": "contract gap (reported, not patched, per AC3)",
+   "attempts": [
+    "From the installed extension: `media recipe plan --recipe=night-portrait --prompt=... --model=... --seed=257 ... --endpoint=http://127.0.0.1:8199` -> exit 1, stdout empty, stderr {\"code\":\"comfy_recipe_unknown\",\"message\":\"recipe \\\"night-portrait\\\" is not shipped by this build; shipped recipes: character-portrait\",\"path\":\"recipe\"}.",
+    "The plan compiled by the package's own preview (extracted verbatim from `media package preview --catalog=none`, plan_digest c5d5ff0f...) fed to `media recipe run <plan> <fresh-store> --idempotency-key=sai257-ext-1 --expires=2027-12-31 --endpoint=...` -> exit 1, stdout empty, stderr {\"code\":\"comfy_recipe_unknown\",\"message\":\"plan recipe \\\"night-portrait\\\" is not shipped by this build; shipped recipes: character-portrait\",\"path\":\"recipe_id\"}; the job store stayed empty and the server history was unchanged (0->0): nothing was submitted."
+   ],
+   "root_cause_in_code": "media_recipes()/recipe_by_id() in src/media_recipe.rs return only the shipped portrait_recipe(); the CLI resolves --recipe and plan.recipe_id exclusively through that registry (media_recipe_by_id and the recipe-run branch in src/main.rs). The library door execute_recipe_plan takes an explicit descriptor, so a library consumer could run an external recipe today; no CLI/MCP/SDK surface registers a descriptor loaded from a package.",
+   "maximum_reachable_declared": "Author, validate, preview and bind the extension's own recipe (all PASS above); execute the identical bound graph through existing doors: (a) media recipe plan/run over the shipped character-portrait recipe with the extension's typed parameters (same template digest, asserted in-script; real cold generation above), and (b) media image --workflow=<extension recipe.json template> (real submission above, execution-cache hit labelled). The recipe_id recorded in job evidence on route (a) is character-portrait, not night-portrait; route (b) records no recipe id. Closing F1 needs an engine feature (registering package-loaded descriptors at the CLI recipe door, digest-bound like the package manifest), which is explicitly out of scope here: zero src/ changes.",
+   "also_documented_in": "examples/creative-extension-night-portrait/GUIDE.md, section 'Execution limit found while consuming this package (SAI-257)'"
+  }
+ ],
+ "rejected_attempts_recorded_honestly": [
+  "Certification run 1 (discarded): the consumer script copied the package with `cp <src>/. <dst>/` without -R; this host's cp omitted the directory, the install was empty, and every downstream leg failed closed (validate/preview refusals, FileNotFoundError on preview-request.json, exit 1). Runtime/doctor legs that did run were PASS and the server stopped cleanly. Fixed in the script only (cp -R), rerun as the recorded run above. No engine behaviour was involved."
+ ],
+ "scope_proof": {
+  "claim": "Zero engine changes: no file under src/, sdk/, or any pre-existing scripts/ file is created or modified by this commit. New files only: the extension package directory, the new consumer certification script, and this evidence file.",
+  "verification": "git diff --cached --stat origin/main on the staged tree immediately before the single commit: 8 files changed, 1520 insertions(+), 0 deletions, namely evidence/sai257-creative-extension.json, examples/creative-extension-night-portrait/{GUIDE.md, blueprint.json, manifest.json, model-lock.json, preview-request.json, recipe.json} and scripts/certify-creative-extension.sh (new consumer script). git diff --cached --name-only origin/main -- src/ sdk/ is empty, and under scripts/ only the new certify-creative-extension.sh appears: no pre-existing engine file is modified. The post-commit `git diff --stat origin/main HEAD` is reported alongside the commit in the delivery note."
+ },
+ "verification": {
+  "rust_existing_suite": "cargo test --release --locked --lib media_package (CARGO_TARGET_DIR=<real>/runs-sai257/cargo-target): 6/6 PASS (ac1_ac2_valid_package_loads_with_separated_recipe_and_guide, ac3_ac5_tampered_digests_and_missing_licenses_refuse, ac3_embedded_assets_and_undeclared_files_refuse, ac4_preview_compiles_offline_with_honest_not_run, ac5_script_keys_and_script_channels_refuse, ac5_escaping_references_refuse). No new Rust tests: no src/ change exists for them to cover.",
+  "script_checks": "bash -n PASS; shellcheck --severity=warning PASS (clean); full shellcheck reports only info-level SC2015 (the A&&B||C result idiom, same pattern as scripts/certify-gpu-journey.sh which carries the same infos).",
+  "package_validation_real_binary": "HEAD release binary: media package validate on the committed package and on the clean consumer copy both exit 0 / status valid with manifest_digest 922c2cab...; media package preview --catalog=none exit 0 (execution not_run).",
+  "certification_run": "scripts/certify-creative-extension.sh exit 0, 21/21 RESULT legs PASS (see results array); raw outputs retained under <real>/runs-sai257/ (results.txt, timings.txt, certify-summary.json, doctor[-absent].json, run-*.json, provenance*.json, ffprobe-artifact.json, server.log)."
+ },
+ "results": [
+  "RESULT clean_install PASS consumer copy identical to committed package, outside repo",
+  "RESULT negative_runtime_absent PASS doctor reports unavailable/comfy_backend_unavailable with server off; no fallback claimed",
+  "RESULT package_validate PASS installed extension validates offline (no network, no install)",
+  "RESULT package_preview_offline PASS offline preview compiles extension recipe night-portrait v1, execution not_run",
+  "RESULT negative_tampered_guide PASS one appended byte refused as comfy_package_digest_mismatch",
+  "RESULT negative_broken_manifest PASS broken manifest refused with structured code before parse",
+  "RESULT provisioning PASS existing SAI-232 active instance reused",
+  "RESULT server_start PASS ComfyUI answering loopback http://127.0.0.1:8199",
+  "RESULT runtime_identity PASS doctor available on real endpoint",
+  "RESULT model_identity PASS catalog lists pinned checkpoint",
+  "RESULT package_preview_live_catalog PASS extension recipe ready against live catalog snapshot",
+  "RESULT finding_f1_recipe_plan_refused PASS extension recipe id refused at plan: comfy_recipe_unknown (registry ships character-portrait only)",
+  "RESULT finding_f1_recipe_run_refused PASS extension plan refused at run before any store/submission; history unchanged (0->0)",
+  "RESULT recipe_plan_extension_params PASS plan over shipped recipe binds the extension template digest identically",
+  "RESULT generation_recipe_run PASS real generation through recipe run (comfyui backend), extension parameters",
+  "RESULT generation_extension_template PASS real generation through media image over the extension recipe.json template",
+  "RESULT artifact_decode PASS ffprobe decodes PNG 512x512; independent blake3 equals job handle",
+  "RESULT job_receipt PASS job status complete for the recipe-run job",
+  "RESULT provenance_same_artifact PASS provenance (full + SAI-247 summary pinned 1af1791aad93846f7c321a70026f86349b10a6df1ebd3e086343bf1c4246efed) over same bytes; approval stays false",
+  "RESULT source_intact PASS committed extension package and installed copy hashes unchanged",
+  "RESULT server_stop PASS server stopped, loopback port released"
+ ],
+ "acceptance": {
+  "AC1": "PASS - night-portrait-sd15 was assembled solely from pre-existing contracts (SAI-231 recipe shape + approved template, SAI-229 blueprint referenced verbatim, SAI-235 model lock pinned by digest, SAI-231 preview request), installed by copying into a clean directory outside the repo, and discovered/validated/previewed offline from that copy (validate valid, preview not_run, live-catalog preview ready).",
+  "AC2": "PASS at the maximum reachable with existing contracts, declared: the clean consumer reached a real accepted result with GPU generation (cold recipe run 19072 ms comfy / 19602 ms wall, server executed 18.22 s; ffprobe-decoded PNG; job receipt complete; provenance linked over the same bytes) using only the installed extension plus existing surfaces. The one unreachable step is executing under the extension's own recipe id through the CLI (finding F1, comfy_recipe_unknown at both plan and run); the identical bound graph ran instead via the shipped recipe door with extension parameters (template digest asserted equal) and via media image over the extension's own template. No MOCK leg exists in this evidence.",
+  "AC3": "PASS - the commit touches no file under src/, sdk/, or any pre-existing engine script (see scope_proof); the contract gap encountered while consuming (F1) is documented above with the concrete attempts and exact refusals, and the extension GUIDE.md tells third-party consumers the same limit instead of hiding it."
+ },
+ "honest_limits": [
+  "F1 bounds the claim: 'consumed without engine changes' is demonstrated up to execution of the extension's identical bound graph through pre-existing doors; running under recipe id night-portrait through the CLI is NOT_RUN/refused (comfy_recipe_unknown) until an engine registers package-loaded recipe descriptors. This evidence does not present the builtin-door recipe_id as the extension's.",
+  "The media-image leg is a ComfyUI execution-cache hit (0.00 s server execution, all nodes cached) by construction (identical bound graph after a history clear); it proves submission/completion of the extension template, not warm sampling speed. The cold recipe-run leg carries the real sampling time.",
+  "Runtime, model bytes, job stores and the generated PNG live only under the sibling sai244-real tree (outside the repo); deleting it returns the machine to BLOCKED for the generation legs until re-provisioned via SAI-232. No weights or artifacts are committed.",
+  "The runtime-lock reference remains honestly unpinned (SAI-230 capture is a consumer-platform act); the certification reused the SAI-244-provisioned instance and verified it through doctor/catalog/provenance instead of inventing a lock.",
+  "VRAM peak is a 0.5 s nvidia-smi sample maximum including pre-existing desktop usage (~2.0 GiB baseline); timings are this host/GPU/driver only (RTX 4060 Ti, driver 620.85.02, torch 2.14.1+cu126).",
+  "Visual quality of the night portrait was not evaluated by a human or a model judge; provenance reports seed/prompt as declared from the PNG text chunks and cinematic_approval stays false. The guarantee demonstrated is provenance/identity of a real generation, not perception."
+ ],
+ "reproduce": [
+  "Share a provisioned runtime first (SAI-232 instance under <real>/cache with the SD1.5 checkpoint; scripts/certify-gpu-journey.sh provisions it when absent)",
+  "CARGO_TARGET_DIR=<real>/runs-sai257/cargo-target cargo build --release --locked --bin saiakera && cp <real>/runs-sai257/cargo-target/release/saiakera <real>/runs-sai257/saiakera-bin",
+  "scripts/certify-creative-extension.sh --real <real> --binary <real>/runs-sai257/saiakera-bin --port 8199   # installs the extension to <real>/consumer-sai257, runs offline legs + negatives, starts the server, attempts F1 doors, generates for real, decodes, receipts, provenance, stops the server",
+  "Expected exit 0 with 21/21 RESULT PASS; raw outputs under <real>/runs-sai257/"
+ ],
+ "script": "scripts/certify-creative-extension.sh (consumer-only; modifies no existing script; reuses the SAI-232 instance or exits BLOCKED, never provisions implicitly)"
+}
